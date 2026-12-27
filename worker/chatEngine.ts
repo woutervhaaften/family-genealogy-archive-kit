@@ -1,5 +1,5 @@
 /**
- * Multi-Step Agentic Chat Engine for the AI Family Archivist with Claude.ai-style Interleaved SSE Streaming.
+ * Multi-Step Agentic Chat Engine for Archivist (Family Archivist) with Claude.ai-style Interleaved SSE Streaming.
  *
  * Streams ordered events:
  *   - `event: text_delta`  -> { blockId, delta }
@@ -14,6 +14,7 @@
  */
 
 import { buildAllowedSets } from './chatSearch';
+import { loadVerifiedChatAttachments, type VerifiedChatAttachment } from './contributions';
 import {
   ANTHROPIC_TOOLS,
   CitationRegistry,
@@ -86,15 +87,22 @@ export function getAvailableArchivistModels(env: ChatWorkerEnv): ArchivistModels
     },
   ];
 
-  const envModel = env.ARCHIVIST_MODEL?.trim();
-  const envOpt = envModel ? models.find((m) => m.id === envModel && m.available) : undefined;
-  const defaultTextModel = envOpt
-    ? envOpt.id
-    : hasAnthropic
-      ? 'claude-sonnet-5-6'
-      : hasGemini
-        ? 'gemini-3.1-pro-preview'
-        : 'claude-sonnet-5-6';
+  const override = env.ARCHIVIST_MODEL?.trim();
+  // Only an operator-configured model may extend the client selection list.
+  if (override && /^(claude|gemini)-[a-z0-9._-]+$/.test(override) && !models.some((m) => m.id === override)) {
+    const provider = override.startsWith('claude-') ? 'anthropic' : 'gemini';
+    models.push({
+      id: override,
+      label: formatHumanModelLabel(override),
+      provider,
+      available: provider === 'anthropic' ? hasAnthropic : hasGemini,
+      supportsReasoning: true,
+      descriptionNl: 'Ingesteld door de beheerder',
+      descriptionEn: 'Configured by the administrator',
+    });
+  }
+  const defaultTextModel = models.find((m) => m.available && m.id === override)?.id
+    ?? (hasAnthropic || !hasGemini ? 'claude-sonnet-5-6' : 'gemini-3.1-pro-preview');
 
   return {
     models,
@@ -196,14 +204,10 @@ function buildSystemPrompt(
   voiceMode: boolean,
   activePersonSummary: string | null,
 ): string {
-  const branchFilmsHint = [
-    viewer.allowedTrees.includes('van-der-meer') ? 'van-der-meer (Van der Meer)' : null,
-    viewer.allowedTrees.includes('de-vries') ? 'de-vries (De Vries)' : null,
-    viewer.allowedTrees.includes('bakker') ? 'bakker (Bakker)' : null,
-    viewer.allowedTrees.includes('jansen') ? 'jansen (Jansen)' : null,
-  ]
-    .filter(Boolean)
-    .join('; ');
+  const branchFilmsHint = filtered.config?.branches
+    .filter((branch) => viewer.allowedTrees.includes(branch.treeScope))
+    .map((branch) => branch.id)
+    .join(', ') || viewer.allowedTrees.join(', ');
 
   const viewerLine =
     lang === 'nl'
@@ -232,14 +236,14 @@ WERKWIJZE (BELANGRIJK):
    - Persoon openen: [[person:EXACT_ID|Volledige Naam]]
    - Takfilm starten: [[film:branch:BRANCH_ID|Bekijk takfilm ...]] (beschikbaar: ${branchFilmsHint})
    - Persoonsfilm starten: [[film:person:EXACT_ID|Bekijk levensfilm ...]]
-   - Document openen: [[doc:URL|Documentnaam]]${voiceRule}`;
+9. **Correcties, herinneringen & documenten vastleggen (\`submit_archive_suggestion\`):** Als een familielid een foutje meldt, een nieuwe herinnering/persoon/datum deelt, of een foto/document uploadt, help hen warm en actief door de suggestie vast te leggen via \`submit_archive_suggestion\` (met het bijbehorende \`attachment_id\` als ze iets hebben geüpload). Zeg NOOIT dat het live archief al is gewijzigd — leg altijd vriendelijk uit dat de suggestie klaarstaat in de beoordelingsinbox van de beheerder voor goedkeuring.${voiceRule}`;
   }
 
-  return `You are the Family Archivist, the warm, wise guide to this private family tree.
+  return `You are the Archivist, the warm, wise family archivist of this private family tree.
 ${viewerLine}
 
 WORKFLOW (IMPORTANT):
-1. Use your archive tools (\`hybrid_search_archive\`, \`get_person_dossier\`, \`trace_lineage\`, \`search_sources_and_documents\`, \`read_document_content\`, \`query_family_tree\`, \`get_place_history\`) to verify every fact, date, count, kinship link, and source. Use \`read_document_content\` to read full primary source copies, stories, chapters, or transcripts, and \`query_family_tree\` for exact counts and filtered lists.
+1. Use your archive tools (\`hybrid_search_archive\`, \`get_person_dossier\`, \`trace_lineage\`, \`search_sources_and_documents\`, \`read_document_content\`, \`query_family_tree\`, \`get_place_history\`, \`submit_archive_suggestion\`) to verify every fact, date, count, kinship link, and source. Use \`read_document_content\` to read full primary source copies, stories, chapters, or transcripts, and \`query_family_tree\` for exact counts and filtered lists.
 2. Before calling your first tool, naturally write one brief, warm sentence (e.g. "Let me check the family archives for that." or "I'll pull up the dossier and source records for you.") so the reader sees your thinking step by step. Keep it concise (1 sentence).
 3. Be purposeful with tools: 1 to 3 targeted calls are usually enough (e.g. \`hybrid_search_archive\` followed by \`get_person_dossier\` or \`read_document_content\`). Once you have the dossier and key sources, write your complete, warm, well-grounded answer immediately.
 4. Ground EVERY fact, year, address, name, and quote STRICTLY in tool results. NEVER invent any person, date, or relationship!
@@ -250,7 +254,8 @@ WORKFLOW (IMPORTANT):
    - Open person: [[person:EXACT_ID|Full Name]]
    - Play branch film: [[film:branch:BRANCH_ID|Watch branch film ...]] (available: ${branchFilmsHint})
    - Play person film: [[film:person:EXACT_ID|Watch life film ...]]
-   - Open document: [[doc:URL|Document title]]${voiceRule}`;
+   - Open document: [[doc:URL|Document title]]
+9. **Submitting corrections, memories & uploads (\`submit_archive_suggestion\`):** When a family member shares a correction, memory, new relative, date, or uploads a photo/document, warmly help them record it via \`submit_archive_suggestion\` (passing \`attachment_id\` if they attached a file). NEVER claim the live archive was modified immediately — always explain that it is queued in the admin review inbox for approval.${voiceRule}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -381,6 +386,7 @@ async function runAnthropicLoop(
   systemPrompt: string,
   priorHist: Array<{ role: string; text: string }>,
   question: string,
+  verifiedAttachments: VerifiedChatAttachment[],
   toolCtx: ToolExecutionContext,
   state: TurnState,
   emit: SseEmitter,
@@ -399,13 +405,40 @@ async function runAnthropicLoop(
   const thinkingBudget =
     voiceMode || reasoningEffort === 'low' ? 0 : reasoningEffort === 'high' ? 6144 : 2048;
 
+  // Build user turn content (with optional multimodal vision blocks for uploaded images)
+  const buildInitialUserContent = (): unknown => {
+    if (verifiedAttachments.length === 0) return question;
+    const blocks: Array<Record<string, unknown>> = [];
+    const attSummaryLines: string[] = [];
+    for (const att of verifiedAttachments) {
+      attSummaryLines.push(
+        `- Uploaded file: "${att.filename}" (${att.mimeType}, ${Math.round(att.byteSize / 1024)} KB, attachment_id=${att.attachmentId}, tree_scope=${att.treeScope})${att.textPreview ? `\n  Text preview:\n${att.textPreview.slice(0, 3000)}` : ''}`,
+      );
+      if (att.isImage) {
+        blocks.push({
+          type: 'image',
+          source: {
+            type: 'base64',
+            media_type: att.mimeType,
+            data: att.dataBase64,
+          },
+        });
+      }
+    }
+    blocks.push({
+      type: 'text',
+      text: `${question}\n\n[VERIFIED USER ATTACHMENTS]\n${attSummaryLines.join('\n')}`,
+    });
+    return blocks;
+  };
+
   for (const model of Array.from(new Set(fallbackAliases))) {
     const messages: Array<{ role: 'user' | 'assistant'; content: unknown }> = [
       ...priorHist.map((h) => ({
         role: (h.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
         content: h.text.slice(0, 1400),
       })),
-      { role: 'user', content: question },
+      { role: 'user', content: buildInitialUserContent() },
     ];
 
     let tryNextAlias = false;
@@ -418,7 +451,7 @@ async function runAnthropicLoop(
           phase: 'writing',
           label:
             toolCtx.lang === 'nl'
-              ? 'Archivaris verwerkt de archiefstukken…'
+              ? 'De archivaris verwerkt de archiefstukken…'
               : 'Archivist is reviewing the records…',
         });
       }
@@ -430,7 +463,7 @@ async function runAnthropicLoop(
           : t,
       );
 
-      // Attach a single rolling ephemeral cache breakpoint to the latest user / tool_result turn.
+      // Attach a single rolling ephemeral cache breakpoint to the latest user / tool_result turn
       // Total breakpoints = 3 (last tool + system + latest user/tool_result), strictly <= Anthropic's max 4.
       const buildCachedMessages = () => {
         const lastUserIdx = (() => {
@@ -699,6 +732,7 @@ async function runGeminiLoop(
   systemPrompt: string,
   priorHist: Array<{ role: string; text: string }>,
   question: string,
+  verifiedAttachments: VerifiedChatAttachment[],
   toolCtx: ToolExecutionContext,
   state: TurnState,
   emit: SseEmitter,
@@ -717,13 +751,34 @@ async function runGeminiLoop(
     ),
   );
 
+  const buildInitialGeminiParts = (): Array<Record<string, unknown>> => {
+    if (verifiedAttachments.length === 0) return [{ text: question }];
+    const parts: Array<Record<string, unknown>> = [];
+    const attLines: string[] = [];
+    for (const att of verifiedAttachments) {
+      attLines.push(
+        `- Uploaded file: "${att.filename}" (${att.mimeType}, ${Math.round(att.byteSize / 1024)} KB, attachment_id=${att.attachmentId}, tree_scope=${att.treeScope})${att.textPreview ? `\n  Text preview:\n${att.textPreview.slice(0, 3000)}` : ''}`,
+      );
+      if (att.isImage || att.mimeType === 'application/pdf') {
+        parts.push({
+          inlineData: {
+            mimeType: att.mimeType,
+            data: att.dataBase64,
+          },
+        });
+      }
+    }
+    parts.push({ text: `${question}\n\n[VERIFIED USER ATTACHMENTS]\n${attLines.join('\n')}` });
+    return parts;
+  };
+
   for (const gModel of candidateModels) {
     const contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> = [
       ...priorHist.map((h) => ({
         role: (h.role === 'assistant' ? 'model' : 'user') as 'user' | 'model',
         parts: [{ text: h.text.slice(0, 1400) }],
       })),
-      { role: 'user', parts: [{ text: question }] },
+      { role: 'user', parts: buildInitialGeminiParts() },
     ];
 
     const isGemini3Pro = gModel.includes('3.1-pro') || gModel === 'gemini-pro-latest';
@@ -755,7 +810,7 @@ async function runGeminiLoop(
           phase: 'writing',
           label:
             toolCtx.lang === 'nl'
-              ? 'Archivaris verwerkt de archiefstukken…'
+              ? 'De archivaris verwerkt de archiefstukken…'
               : 'Archivist is reviewing the records…',
         });
       }
@@ -972,6 +1027,8 @@ export async function runAgenticChat(params: EngineParams): Promise<ChatDonePayl
       ? rawHist.slice(0, -1)
       : rawHist;
 
+  const verifiedAttachments = await loadVerifiedChatAttachments(env.DB, viewer, body.attachments);
+
   const citationsRegistry = new CitationRegistry();
   const toolCtx: ToolExecutionContext = {
     env,
@@ -984,6 +1041,10 @@ export async function runAgenticChat(params: EngineParams): Promise<ChatDonePayl
     lang,
     activePersonId: body.activePersonId,
     citations: citationsRegistry,
+    viewerEmail: viewer.email,
+    viewerName: viewer.name,
+    viewerRole: viewer.role,
+    conversationId,
   };
 
   const state = new TurnState(emit);
@@ -994,7 +1055,7 @@ export async function runAgenticChat(params: EngineParams): Promise<ChatDonePayl
   // Immediately emit live status so the UI never appears frozen while awaiting first token
   await emit('status', {
     phase: 'thinking',
-    label: lang === 'nl' ? 'Archivaris denkt even na…' : 'Archivist is thinking…',
+    label: lang === 'nl' ? 'De archivaris denkt even na…' : 'Archivist is thinking…',
   });
 
   let outcome: { providerLabel: string; modelUsed: string } | null = null;
@@ -1006,6 +1067,7 @@ export async function runAgenticChat(params: EngineParams): Promise<ChatDonePayl
       systemPrompt,
       priorHist,
       question,
+      verifiedAttachments,
       toolCtx,
       state,
       emit,
@@ -1021,6 +1083,7 @@ export async function runAgenticChat(params: EngineParams): Promise<ChatDonePayl
         systemPrompt,
         priorHist,
         question,
+        verifiedAttachments,
         toolCtx,
         state,
         emit,
@@ -1036,6 +1099,7 @@ export async function runAgenticChat(params: EngineParams): Promise<ChatDonePayl
       systemPrompt,
       priorHist,
       question,
+      verifiedAttachments,
       toolCtx,
       state,
       emit,

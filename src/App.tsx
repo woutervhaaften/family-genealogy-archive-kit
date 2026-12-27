@@ -1,5 +1,4 @@
-/// <reference types="vite/client" />
-import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import React, { Suspense, lazy, useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   ChevronDown,
   Search,
@@ -18,29 +17,99 @@ import {
   Film,
   Play,
   BookOpen,
+  MessageSquarePlus,
+  Smartphone,
 } from 'lucide-react';
 import { Artifact, FamilyArchiveDataset, LineageBranch } from './types/genealogy';
 import { FanChartView } from './components/FanChartView';
 import { PersonDrawer } from './components/PersonDrawer';
-import { PersonFullPage } from './components/PersonFullPage';
-import { ArtifactsView } from './components/ArtifactsView';
-import { ArtifactLightbox } from './components/ArtifactLightbox';
-import { StoriesView } from './components/StoriesView';
-import { TimelineView } from './components/TimelineView';
-import { PlacesView } from './components/PlacesView';
-import { SummaryView } from './components/SummaryView';
-import { CommandSearch } from './components/CommandSearch';
-import { AboutModal } from './components/AboutModal';
-import { AccessManagerModal, TreeScopeId, TreeScopeInfo } from './components/AccessManagerModal';
-import { ArchivistWidget } from './components/ArchivistWidget';
-import { StoryFilmPlayer } from './components/StoryFilmPlayer';
-import {
-  BRANCH_FILM_CATALOG,
-  composeBranchFilm,
-  composePersonFilm,
-} from './utils/filmComposer';
+import type {
+  AdminTabKey,
+  TreeScopeId,
+  TreeScopeInfo,
+} from './components/AccessManagerModal';
+import { getBranchFilmCatalog } from './utils/branchFilmCatalog';
 import { findAllAncestralPaths, findDescendantPath, TreeOrientation } from './utils/treeLayout';
-import { BRANCH_PALETTE, pickLang, useLanguage } from './utils/i18n';
+import { pickLang, useLanguage } from './utils/i18n';
+import { AnalyticsConfig, initTelemetry, resetTelemetry, trackEvent } from './utils/telemetry';
+import {
+  ArchiveConfigProvider,
+  ArchiveSiteConfig,
+  getArchivistName,
+  useArchiveConfig,
+} from './utils/archiveConfig';
+import { clearSwCaches, registerServiceWorker, usePwaInstall } from './utils/pwa';
+
+// Lazy-loaded secondary tabs, modals, film engine & chat workspace
+const PwaInstallBanner = lazy(() => import('./components/PwaInstallBanner'));
+const PersonFullPage = lazy(() =>
+  import('./components/PersonFullPage').then((m) => ({ default: m.PersonFullPage }))
+);
+const ArtifactsView = lazy(() =>
+  import('./components/ArtifactsView').then((m) => ({ default: m.ArtifactsView }))
+);
+const ArtifactLightbox = lazy(() =>
+  import('./components/ArtifactLightbox').then((m) => ({ default: m.ArtifactLightbox }))
+);
+const StoriesView = lazy(() =>
+  import('./components/StoriesView').then((m) => ({ default: m.StoriesView }))
+);
+const TimelineView = lazy(() =>
+  import('./components/TimelineView').then((m) => ({ default: m.TimelineView }))
+);
+const PlacesView = lazy(() =>
+  import('./components/PlacesView').then((m) => ({ default: m.PlacesView }))
+);
+const SummaryView = lazy(() =>
+  import('./components/SummaryView').then((m) => ({ default: m.SummaryView }))
+);
+const CommandSearch = lazy(() =>
+  import('./components/CommandSearch').then((m) => ({ default: m.CommandSearch }))
+);
+const AboutModal = lazy(() =>
+  import('./components/AboutModal').then((m) => ({ default: m.AboutModal }))
+);
+const AccessManagerModal = lazy(() =>
+  import('./components/AccessManagerModal').then((m) => ({ default: m.AccessManagerModal }))
+);
+const ContributionModal = lazy(() =>
+  import('./components/ContributionModal').then((m) => ({ default: m.ContributionModal }))
+);
+const InviteClaimView = lazy(() =>
+  import('./components/InviteClaimView').then((m) => ({ default: m.InviteClaimView }))
+);
+const loadArchivistWidget = () =>
+  import('./components/ArchivistWidget').then((m) => ({ default: m.ArchivistWidget }));
+const ArchivistWidget = lazy(loadArchivistWidget);
+const FilmPlayerModal = lazy(() =>
+  import('./components/FilmPlayerModal').then((m) => ({ default: m.FilmPlayerModal }))
+);
+
+function ViewLoadingFallback({ label }: { label: string }) {
+  return (
+    <div className="flex h-full w-full items-center justify-center bg-[#F9F8F4] text-xs text-[#7B756A]">
+      <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#1B433B]" />
+      <span>{label}</span>
+    </div>
+  );
+}
+
+function OverlayLoadingFallback() {
+  return (
+    <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-[#1C1A17]/10 backdrop-blur-[1px]">
+      <div className="pill-shadow inline-flex items-center gap-2 rounded-full bg-white/95 px-4 py-2 text-xs text-[#5C5850]">
+        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1B433B]" />
+        <span>Laden…</span>
+      </div>
+    </div>
+  );
+}
+
+type ArchiveDatasetWithConfig = FamilyArchiveDataset & {
+  config?: Partial<ArchiveSiteConfig> | null;
+  curatedFilms?: unknown;
+  filmAudioManifest?: unknown;
+};
 
 type TabKey = 'tree' | 'stories' | 'artifacts' | 'timeline' | 'places' | 'summary';
 type TreeViewMode = 'fan' | 'pedigree' | 'descendants';
@@ -85,6 +154,7 @@ interface ViewerIdentity {
   defaultRootId?: string | null;
   avatarUrl?: string | null;
   treeScopesMeta?: TreeScopeInfo[];
+  analytics?: AnalyticsConfig | null;
 }
 
 /** A few archive records arrive with source-style fields; fill in what the artifact views rely on. */
@@ -116,8 +186,198 @@ function getUserInitials(name: string, email: string): string {
 }
 
 export function App() {
-  const { lang, setLang, t } = useLanguage();
+  useEffect(() => {
+    void registerServiceWorker();
+  }, []);
+
+  const inviteToken = useMemo(() => {
+    const m = window.location.pathname.match(/^\/uitnodiging\/([^/?#]+)/i);
+    if (!m?.[1]) return null;
+    try {
+      return decodeURIComponent(m[1]);
+    } catch {
+      return m[1];
+    }
+  }, []);
+
+  if (inviteToken) {
+    return (
+      <Suspense fallback={<ViewLoadingFallback label="Uitnodiging laden…" />}>
+        <InviteClaimView token={inviteToken} />
+      </Suspense>
+    );
+  }
+  return <ArchiveApp />;
+}
+
+function ArchiveApp() {
   const initParams = useMemo(() => new URLSearchParams(window.location.search), []);
+  const [archive, setArchive] = useState<ArchiveDatasetWithConfig | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [viewer, setViewer] = useState<ViewerIdentity | null>(null);
+  const [initialRootId, setInitialRootId] = useState<string>('');
+  const [initialMaxGenerations, setInitialMaxGenerations] = useState<number>(16);
+
+  // Load viewer identity and server-filtered archive strictly via authenticated API
+  useEffect(() => {
+    let cancelled = false;
+    async function boot() {
+      try {
+        const dev = import.meta.env.DEV;
+        const request = (path: string) =>
+          fetch(path, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+            .catch((error: unknown) => {
+              if (dev) return null;
+              throw error;
+            });
+        const [meRes, archRes] = await Promise.all([request('/api/auth/me'), request('/api/archive')]);
+        if (cancelled) return;
+        if (archRes?.status === 401 || meRes?.status === 401) {
+          window.location.href = '/login';
+          return;
+        }
+
+        // A missing Vite route can return the HTML app shell with a 200 status.
+        const hasData = (res: Response) =>
+          res.ok && !res.headers.get('content-type')?.includes('text/html');
+        let archData: ArchiveDatasetWithConfig;
+        let meData: ViewerIdentity | null = null;
+        if (archRes && hasData(archRes)) {
+          archData = await archRes.json();
+          if (meRes && hasData(meRes)) meData = await meRes.json();
+        } else if (import.meta.env.DEV && (!archRes || archRes.status === 404 || archRes.ok)) {
+          const [{ familyArchive }, { default: demo }, { default: films }, { default: audio }] = await Promise.all([
+            import('./data/familyArchive'),
+            import('../config/archive-config.example.json'),
+            import('./data/curatedFilms.json'),
+            import('./data/filmAudioManifest.json'),
+          ]);
+          archData = {
+            ...familyArchive,
+            curatedFilms: films.films,
+            filmAudioManifest: audio.clips,
+            config: {
+              site: demo.site,
+              branches: demo.branches,
+              treeScopes: demo.tree_scopes,
+              perspectives: demo.perspectives as ArchiveSiteConfig['perspectives'],
+            },
+          };
+        } else {
+          throw new Error('Kon de stamboomgegevens niet laden.');
+        }
+
+        if (cancelled) return;
+        setArchive({ ...archData, artifacts: archData.artifacts.map(normalizeArtifact) });
+        if (meData && typeof meData.email === 'string') {
+          setViewer(meData);
+          initTelemetry(meData, meData.analytics);
+        }
+        const configTitle = archData.config?.site?.titleNl || archData.meta?.title;
+        if (configTitle) {
+          document.title = configTitle;
+        }
+        const resolvedRoot = [
+          initParams.get('root'),
+          archData.config?.site?.defaultRootId,
+          archData.meta.defaultRootId,
+        ].find((id) => id && archData.people.some((p) => p.id === id));
+        setInitialRootId(resolvedRoot || archData.people[0]?.id || '');
+        setInitialMaxGenerations(
+          Math.min(17, Math.max(8, archData.meta.stats.maxGenerations || 16))
+        );
+      } catch (err: unknown) {
+        if (!cancelled) {
+          setLoadError(err instanceof Error ? err.message : 'Laden mislukt.');
+        }
+      }
+    }
+    boot();
+    return () => {
+      cancelled = true;
+    };
+  }, [initParams]);
+
+  const refreshArchive = useCallback(async () => {
+    try {
+      const archRes = await fetch('/api/archive', {
+        credentials: 'same-origin',
+        cache: 'no-cache',
+      });
+      if (!archRes.ok) return;
+      const archData = (await archRes.json()) as ArchiveDatasetWithConfig;
+      setArchive({ ...archData, artifacts: archData.artifacts.map(normalizeArtifact) });
+    } catch {
+      // Ignore transient refresh errors; user can still continue seamlessly.
+    }
+  }, []);
+
+  if (loadError) {
+    return (
+      <div className="flex h-screen w-screen flex-col items-center justify-center bg-[#F9F8F4] px-6 text-center text-[#1C1A17]">
+        <h1 className="font-serif-editorial text-2xl italic">Stamboom niet beschikbaar</h1>
+        <p className="mt-2 max-w-md text-xs text-[#6B665D]">{loadError}</p>
+        <button
+          onClick={() => window.location.reload()}
+          className="mt-4 rounded-full bg-[#1C1A17] px-4 py-2 text-xs font-medium text-[#FAF9F5]"
+        >
+          Opnieuw proberen
+        </button>
+      </div>
+    );
+  }
+
+  if (!archive || !initialRootId) {
+    return (
+      <div className="flex h-screen w-screen items-center justify-center bg-[#F9F8F4] text-xs text-[#7B756A]">
+        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+        Stamboom laden…
+      </div>
+    );
+  }
+
+  return (
+    <ArchiveConfigProvider config={archive.config}>
+      <ArchiveShell
+        archive={archive}
+        viewer={viewer}
+        initParams={initParams}
+        initialRootId={initialRootId}
+        initialMaxGenerations={initialMaxGenerations}
+        onRefreshArchive={refreshArchive}
+      />
+    </ArchiveConfigProvider>
+  );
+}
+
+interface ArchiveShellProps {
+  archive: ArchiveDatasetWithConfig;
+  viewer: ViewerIdentity | null;
+  initParams: URLSearchParams;
+  initialRootId: string;
+  initialMaxGenerations: number;
+  onRefreshArchive: () => Promise<void>;
+}
+
+function ArchiveShell({
+  archive,
+  viewer,
+  initParams,
+  initialRootId,
+  initialMaxGenerations,
+  onRefreshArchive,
+}: ArchiveShellProps) {
+  const { lang, setLang, t } = useLanguage();
+  const {
+    site,
+    branches: configBranches,
+    perspectives,
+    treeScopes: configTreeScopes,
+    getPerspectives,
+    getTreeScopeMeta,
+  } = useArchiveConfig();
+  const pwa = usePwaInstall();
+
   const initialTab = (['tree', 'stories', 'artifacts', 'timeline', 'places', 'summary'].includes(
     initParams.get('tab') || ''
   )
@@ -152,15 +412,11 @@ export function App() {
     }
   }, []);
 
-  const [archive, setArchive] = useState<FamilyArchiveDataset | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [viewer, setViewer] = useState<ViewerIdentity | null>(null);
-
   const [activeTab, setActiveTab] = useState<TabKey>(initialTab);
-  const [rootId, setRootId] = useState<string>('');
+  const [rootId, setRootId] = useState<string>(initialRootId);
   const [treeViewMode, setTreeViewMode] = useState<TreeViewMode>(initialMode);
   const [treeOrientation, setTreeOrientation] = useState<TreeOrientation>(initialOrientation);
-  const [maxGenerations, setMaxGenerations] = useState<number>(16);
+  const [maxGenerations, setMaxGenerations] = useState<number>(initialMaxGenerations);
   const [pedigreeGenerations, setPedigreeGenerations] = useState<number>(4);
   const [selectedPersonId, setSelectedPersonId] = useState<string | null>(
     initialPathPersonId || initParams.get('person')
@@ -188,88 +444,104 @@ export function App() {
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(initParams.get('about') === '1');
-  const [accessOpen, setAccessOpen] = useState(initParams.get('admin') === '1');
+  const initialAdminParam = initParams.get('admin');
+  const [accessOpen, setAccessOpen] = useState(Boolean(initialAdminParam && initialAdminParam !== '0'));
+  const [adminInitialTab, setAdminInitialTab] = useState<AdminTabKey>(
+    initialAdminParam === 'invites' ||
+      initialAdminParam === 'contributions' ||
+      initialAdminParam === 'activity'
+      ? initialAdminParam
+      : 'members'
+  );
+  const [contributionOpen, setContributionOpen] = useState(false);
+  const [pendingContributionsCount, setPendingContributionsCount] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const historyInitializedRef = useRef(false);
   const lastHistoryKeyRef = useRef<string>('');
   const restoringHistoryKeyRef = useRef<string | null>(null);
 
-  // Use the Worker when available. Only Vite development can load the bundled demo.
-  useEffect(() => {
-    let cancelled = false;
-    async function boot() {
-      try {
-        const dev = import.meta.env.DEV;
-        const request = (path: string) =>
-          fetch(path, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
-            .catch((error: unknown) => {
-              if (dev) return null;
-              throw error;
-            });
-        const [meRes, archRes] = await Promise.all([request('/api/auth/me'), request('/api/archive')]);
-        if (cancelled) return;
-        if (archRes?.status === 401 || meRes?.status === 401) {
-          window.location.href = '/login';
-          return;
-        }
-
-        // A missing Vite route can return the HTML app shell with a 200 status.
-        const hasData = (res: Response) =>
-          res.ok && !res.headers.get('content-type')?.includes('text/html');
-        let archData: FamilyArchiveDataset;
-        let meData: ViewerIdentity | null = null;
-        if (archRes && hasData(archRes)) {
-          archData = await archRes.json();
-          if (meRes && hasData(meRes)) meData = await meRes.json();
-        } else if (dev && (!archRes || archRes.status === 404 || archRes.ok)) {
-          archData = (await import('./data/familyArchive')).familyArchive;
-        } else {
-          throw new Error('Kon de stamboomgegevens niet laden.');
-        }
-
-        if (cancelled) return;
-        setArchive({ ...archData, artifacts: archData.artifacts.map(normalizeArtifact) });
-        if (meData && typeof meData.email === 'string') setViewer(meData);
-        const resolvedRoot = [initParams.get('root'), archData.meta.defaultRootId, 'demo-root']
-          .find((id) => id && archData.people.some((p) => p.id === id));
-        setRootId(resolvedRoot || archData.people[0]?.id || 'demo-root');
-        setMaxGenerations(Math.min(17, Math.max(8, archData.meta.stats.maxGenerations || 16)));
-      } catch (err: unknown) {
-        if (!cancelled) {
-          setLoadError(err instanceof Error ? err.message : 'Laden mislukt.');
-        }
-      }
-    }
-    boot();
-    return () => {
-      cancelled = true;
-    };
-  }, [initParams]);
-
   const peopleById = useMemo(
-    () => new Map((archive?.people || []).map((p) => [p.id, p])),
-    [archive]
+    () => new Map(archive.people.map((p) => [p.id, p])),
+    [archive.people]
   );
   const artifactsById = useMemo(
-    () => new Map((archive?.artifacts || []).map((a) => [a.id, a])),
-    [archive]
+    () => new Map(archive.artifacts.map((a) => [a.id, a])),
+    [archive.artifacts]
   );
   const sourcesById = useMemo(
-    () => new Map((archive?.sources || []).map((s) => [s.id, s])),
-    [archive]
+    () => new Map(archive.sources.map((s) => [s.id, s])),
+    [archive.sources]
   );
   const eventsById = useMemo(
-    () => new Map((archive?.events || []).map((e) => [e.id, e])),
-    [archive]
+    () => new Map(archive.events.map((e) => [e.id, e])),
+    [archive.events]
   );
+
+  const allowedPersonIds = useMemo(() => new Set(peopleById.keys()), [peopleById]);
+  const rootPresets = useMemo(() => {
+    const fromConfig = getPerspectives(allowedPersonIds).filter(
+      (p) => !viewer || !p.requiredScopes?.length || p.requiredScopes.every((id) => viewer.allowedTrees.includes(id)),
+    );
+    if (perspectives.length > 0) {
+      return fromConfig.map((pr) => ({
+        id: pr.id,
+        label: pr.labelEn || pr.labelNl,
+        labelNl: pr.labelNl,
+        labelEn: pr.labelEn,
+        subtitle: pr.subtitleEn || pr.subtitleNl,
+        subtitleNl: pr.subtitleNl,
+        subtitleEn: pr.subtitleEn,
+        personId: pr.personId,
+        mode: pr.mode,
+      }));
+    }
+    return archive.meta.rootPresets.filter((p) => allowedPersonIds.has(p.personId));
+  }, [getPerspectives, perspectives, allowedPersonIds, archive.meta.rootPresets, viewer]);
+
+  const resolvedTreeScopesMeta = useMemo<TreeScopeInfo[]>(() => {
+    if (configTreeScopes.length > 0) {
+      return configTreeScopes.map((s) => ({
+        id: s.id,
+        label: pickLang(lang, s.labelNl, s.labelEn, s.id),
+        shortLabel: pickLang(lang, s.shortLabelNl, s.shortLabelEn, s.labelNl || s.id),
+        description: pickLang(lang, s.descriptionNl, s.descriptionEn, ''),
+      }));
+    }
+    return viewer?.treeScopesMeta || [];
+  }, [configTreeScopes, lang, viewer?.treeScopesMeta]);
+
+  // Quietly load unread pending contribution count for administrators
+  const refreshPendingContributions = useCallback(async () => {
+    if (viewer?.role !== 'admin') return;
+    try {
+      const res = await fetch('/api/admin/contributions?status=pending', {
+        credentials: 'same-origin',
+      });
+      if (!res.ok) return;
+      const json = (await res.json()) as { pendingCount?: number };
+      if (typeof json.pendingCount === 'number') {
+        setPendingContributionsCount(json.pendingCount);
+      }
+    } catch {
+      // ignore non-fatal badge fetch errors
+    }
+  }, [viewer?.role]);
+
+  useEffect(() => {
+    refreshPendingContributions();
+  }, [refreshPendingContributions]);
 
   // Global Cmd+K / Ctrl+K shortcut for search
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setSearchOpen((v) => !v);
+        setSearchOpen((v) => {
+          const next = !v;
+          if (next) trackEvent('search', { targetType: 'modal', targetLabel: 'command_search' });
+          return next;
+        });
       }
     };
     window.addEventListener('keydown', onKey);
@@ -328,7 +600,7 @@ export function App() {
     };
   }, [rootMenuOpen, filmMenuOpen, profileMenuOpen, genMenuOpen, viewMenuOpen]);
 
-  // Dismiss any open header/toolbar dropdown whenever the active tab changes
+  // Dismiss any open header/toolbar dropdown whenever the active tab changes + track tab_view
   useEffect(() => {
     setFilmMenuOpen(false);
     setRootMenuOpen(false);
@@ -336,7 +608,27 @@ export function App() {
     setGenMenuOpen(false);
     setViewMenuOpen(false);
     if (activeTab !== 'places') setPlaceDrawerOpen(false);
-  }, [activeTab]);
+    if (archive) {
+      trackEvent('tab_view', { targetType: 'tab', targetId: activeTab, targetLabel: activeTab });
+    }
+  }, [activeTab, archive]);
+
+  // Track person views when the selected person changes
+  const lastTrackedPersonRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!selectedPerson) {
+      lastTrackedPersonRef.current = null;
+      return;
+    }
+    if (lastTrackedPersonRef.current === selectedPerson.id) return;
+    lastTrackedPersonRef.current = selectedPerson.id;
+    trackEvent('person_view', {
+      targetType: 'person',
+      targetId: selectedPerson.id,
+      targetLabel: selectedPerson.displayName,
+      metadata: { view: personFullPageOpen ? 'full_page' : 'drawer', branch: selectedPerson.branch },
+    });
+  }, [selectedPerson, personFullPageOpen]);
 
   // PersonDrawer and the Place Detail Sheet share the same right-hand slot (430px wide, 16px inset)
   const rightDrawerOpen =
@@ -392,8 +684,8 @@ export function App() {
 
   // Synchronize URL, tab title, and real browser history (pushState) across tabs, people, full page & artifacts
   useEffect(() => {
-    if (!archive) return;
-    const baseTitle = archive.meta?.title || 'Stamboom Van der Meer & De Vries (Demo)';
+    const baseTitle =
+      pickLang(lang, site.titleNl, site.titleEn, archive.meta?.title || 'Stamboom') || 'Stamboom';
     document.title = selectedPerson ? `${selectedPerson.displayName} — ${baseTitle}` : baseTitle;
 
     const resolvedPersonId = selectedPerson ? selectedPerson.id : null;
@@ -438,17 +730,26 @@ export function App() {
       lastHistoryKeyRef.current = stateKey;
       window.history.pushState(nextState, '', targetUrl);
     }
-  }, [archive, activeTab, selectedPerson, personFullPageOpen, activeArtifact]);
+  }, [archive, site.titleNl, site.titleEn, lang, activeTab, selectedPerson, personFullPageOpen, activeArtifact]);
 
   const handleSelectPerson = useCallback((id: string) => {
     setSelectedPersonId(id);
   }, []);
 
   // `list` is the filtered set the artifact was opened from, so the lightbox steps through that set.
-  const handleOpenArtifact = useCallback((id: string, list?: Artifact[]) => {
-    setActiveArtifactId(id);
-    setArtifactContextList(list && list.length > 0 ? list : null);
-  }, []);
+  const handleOpenArtifact = useCallback(
+    (id: string, list?: Artifact[]) => {
+      setActiveArtifactId(id);
+      setArtifactContextList(list && list.length > 0 ? list : null);
+      const art = artifactsById.get(id) || list?.find((a) => a.id === id);
+      trackEvent('artifact_view', {
+        targetType: 'artifact',
+        targetId: id,
+        targetLabel: art ? pickLang(lang, art.titleNl, art.titleEn, art.title) : id,
+      });
+    },
+    [artifactsById, lang],
+  );
 
   const handleShowInTree = useCallback(
     (id: string) => {
@@ -470,38 +771,51 @@ export function App() {
     setSelectedPersonId(id);
   }, []);
 
-  const handlePresetPick = (preset: FamilyArchiveDataset['meta']['rootPresets'][number]) => {
+  const handlePresetPick = (presetId: string) => {
+    const preset = rootPresets.find((p) => p.id === presetId);
+    if (!preset) return;
     setRootId(preset.personId);
     setTreeViewMode((cur) => (preset.mode === 'descendants' ? 'descendants' : cur === 'descendants' ? 'fan' : cur));
     setActiveTab('tree');
     setRootMenuOpen(false);
   };
 
-  const handlePlayPersonFilm = useCallback((personId: string) => {
-    setFilmMenuOpen(false);
-    setActiveFilm({ kind: 'person', personId });
-  }, []);
+  const handlePlayPersonFilm = useCallback(
+    (personId: string) => {
+      setFilmMenuOpen(false);
+      setActiveFilm({ kind: 'person', personId });
+      const p = peopleById.get(personId);
+      trackEvent('film_play', {
+        targetType: 'person_film',
+        targetId: personId,
+        targetLabel: p?.displayName || personId,
+      });
+    },
+    [peopleById],
+  );
 
   const handlePlayBranchFilm = useCallback((branch: LineageBranch) => {
     setFilmMenuOpen(false);
     setActiveFilm({ kind: 'branch', branch });
+    trackEvent('film_play', {
+      targetType: 'branch_film',
+      targetId: branch,
+      targetLabel: branch,
+    });
   }, []);
 
   const availableBranchFilms = useMemo(() => {
-    if (!archive) return [];
     const presentBranches = new Set(archive.people.map((p) => p.branch));
-    return BRANCH_FILM_CATALOG.filter((b) => presentBranches.has(b.branch));
-  }, [archive]);
+    return getBranchFilmCatalog(configBranches).filter((b) => presentBranches.has(b.branch));
+  }, [archive.people, configBranches]);
 
-  const activeFilmScript = useMemo(() => {
-    if (!archive || !activeFilm) return null;
-    if (activeFilm.kind === 'person') {
-      const p = peopleById.get(activeFilm.personId);
-      if (!p) return null;
-      return composePersonFilm(p, archive, peopleById, sourcesById, artifactsById, rootId, lang);
-    }
-    return composeBranchFilm(activeFilm.branch, archive, lang);
-  }, [archive, activeFilm, peopleById, sourcesById, artifactsById, rootId, lang]);
+  const [archivistMounted, setArchivistMounted] = useState(false);
+
+  const hasValidActiveFilm = useMemo(() => {
+    if (!archive || !activeFilm) return false;
+    if (activeFilm.kind === 'person') return peopleById.has(activeFilm.personId);
+    return availableBranchFilms.some((film) => film.branch === activeFilm.branch);
+  }, [archive, activeFilm, peopleById, availableBranchFilms]);
 
   const stepZoom = (delta: number) => {
     if (activeTab === 'places') {
@@ -513,58 +827,40 @@ export function App() {
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    setArchivistMounted(false);
     try {
-      const toRemove: string[] = [];
-      for (let i = 0; i < window.localStorage.length; i++) {
-        const k = window.localStorage.key(i);
-        if (k && (k.startsWith('archivist_history_') || k.startsWith('archivist_model_prefs_'))) {
-          toRemove.push(k);
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const key = localStorage.key(i);
+        if (key?.startsWith('archivist_history_') || key?.startsWith('archivist_model_prefs_')) {
+          localStorage.removeItem(key);
         }
       }
-      for (const k of toRemove) window.localStorage.removeItem(k);
     } catch {
-      // ignore storage errors
+      // Restricted browser storage must not block server logout.
     }
-    fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).finally(() => {
+    resetTelemetry();
+    try {
+      await clearSwCaches().catch(() => {});
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    } finally {
       window.location.href = '/login';
-    });
+    }
   };
-
-  if (loadError) {
-    return (
-      <div className="flex h-screen w-screen flex-col items-center justify-center bg-[#F9F8F4] px-6 text-center text-[#1C1A17]">
-        <h1 className="font-serif-editorial text-2xl italic">Stamboom niet beschikbaar</h1>
-        <p className="mt-2 max-w-md text-xs text-[#6B665D]">{loadError}</p>
-        <button
-          onClick={() => window.location.reload()}
-          className="mt-4 rounded-full bg-[#1C1A17] px-4 py-2 text-xs font-medium text-[#FAF9F5]"
-        >
-          Opnieuw proberen
-        </button>
-      </div>
-    );
-  }
-
-  if (!archive || !rootId) {
-    return (
-      <div className="flex h-screen w-screen items-center justify-center bg-[#F9F8F4] text-xs text-[#7B756A]">
-        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-        Stamboom laden…
-      </div>
-    );
-  }
 
   const isPedigree = treeViewMode === 'pedigree';
   const shownGenerations = isPedigree ? pedigreeGenerations : maxGenerations;
   const currentRootPerson = peopleById.get(rootId);
   const scopeLabelById = new Map(
-    (viewer?.treeScopesMeta || []).map((s) => [s.id, s.shortLabel]),
+    resolvedTreeScopesMeta.map((s) => [s.id, s.shortLabel]),
   );
+  const shortTreeLabel =
+    pickLang(lang, site.shortTitleNl, site.shortTitleEn, t('Stamboom', 'Family Tree')) ||
+    t('Stamboom', 'Family Tree');
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#F9F8F4] text-[#1C1A17]">
-      {/* TOP-LEFT FLOATING PILL: "Stamboom v" */}
+      {/* TOP-LEFT FLOATING PILL: Dynamic site short title v */}
       <div className="fixed top-3 left-3 z-30 flex items-center gap-1.5 sm:top-4 sm:left-4 sm:gap-2">
         <div className="relative" data-dropdown-root="root">
           <button
@@ -579,7 +875,7 @@ export function App() {
             className="pill-shadow inline-flex items-center gap-2 rounded-full bg-white/95 px-3 py-1.5 whitespace-nowrap backdrop-blur-md transition hover:bg-white sm:px-4 sm:py-2"
           >
             <span className="font-serif-editorial text-[15px] italic tracking-tight text-[#1C1A17] sm:text-[17px]">
-              {t('Stamboom', 'Family Tree')}
+              {shortTreeLabel}
             </span>
             <ChevronDown className="h-3.5 w-3.5 text-[#7B756A]" />
           </button>
@@ -589,12 +885,12 @@ export function App() {
               <div className="px-4 py-1.5 text-[10px] font-semibold tracking-wider text-[#8C867B] uppercase">
                 {t('Wissel van perspectief', 'Switch perspective')}
               </div>
-              {archive.meta.rootPresets.map((preset) => {
+              {rootPresets.map((preset) => {
                 const active = preset.personId === rootId;
                 return (
                   <button
-                    key={preset.id || preset.personId}
-                    onClick={() => handlePresetPick(preset)}
+                    key={preset.id}
+                    onClick={() => handlePresetPick(preset.id)}
                     className={`flex w-full flex-col px-4 py-2 text-left transition ${
                       active ? 'bg-[#F4F2EC]' : 'hover:bg-[#FAF9F5]'
                     }`}
@@ -730,7 +1026,10 @@ export function App() {
         </div>
 
         <button
-          onClick={() => setSearchOpen(true)}
+          onClick={() => {
+            setSearchOpen(true);
+            trackEvent('search', { targetType: 'modal', targetLabel: 'command_search' });
+          }}
           aria-label={t('Zoeken', 'Search')}
           className={`pill-shadow inline-flex h-9 w-9 items-center justify-center gap-2.5 rounded-full bg-white/95 text-xs text-[#5C5850] backdrop-blur-md transition hover:bg-white hover:text-[#1C1A17] ${
             rightDrawerOpen ? '' : 'lg:w-auto lg:px-3.5'
@@ -746,6 +1045,21 @@ export function App() {
             </>
           )}
         </button>
+
+        {/* Direct Family Contribution Button (all authenticated users) */}
+        {viewer && (
+          <button
+            onClick={() => setContributionOpen(true)}
+            title={t('Correctie, verhaal of foto bijdragen', 'Share a correction, story, or photo')}
+            aria-label={t('Bijdragen', 'Contribute')}
+            className={`pill-shadow hidden h-9 items-center justify-center gap-1.5 rounded-full bg-white/95 text-xs font-medium text-[#265D5A] backdrop-blur-md transition hover:bg-white hover:text-[#1B4744] md:inline-flex ${
+              rightDrawerOpen ? 'w-9' : 'w-9 xl:w-auto xl:px-3'
+            }`}
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
+            {!rightDrawerOpen && <span className="hidden xl:inline">{t('Bijdragen', 'Contribute')}</span>}
+          </button>
+        )}
 
         {/* Below md this lives in the profile menu; it stays visible when there is no profile pill */}
         <button
@@ -770,16 +1084,28 @@ export function App() {
                 setGenMenuOpen(false);
                 setViewMenuOpen(false);
               }}
-              className={`pill-shadow flex items-center gap-1.5 rounded-full bg-[#F3F2EE]/95 py-1 pr-2 pl-1 text-left backdrop-blur-md transition hover:bg-white sm:pl-1.5 ${
+              className={`pill-shadow relative flex items-center gap-1.5 rounded-full bg-[#F3F2EE]/95 py-1 pr-2 pl-1 text-left backdrop-blur-md transition hover:bg-white sm:pl-1.5 ${
                 rightDrawerOpen ? 'sm:pr-2.5' : 'sm:pr-2.5 lg:gap-2.5 lg:pr-3.5'
               }`}
               aria-label="Account & rechten"
             >
+              {viewer.role === 'admin' && pendingContributionsCount > 0 && (
+                <span
+                  title={t(
+                    `${pendingContributionsCount} openstaande bijdragen`,
+                    `${pendingContributionsCount} pending contributions`,
+                  )}
+                  className="absolute -top-1 -right-1 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-[#B5543A] px-1 text-[9.5px] font-bold text-white ring-2 ring-[#F9F8F4]"
+                >
+                  {pendingContributionsCount}
+                </span>
+              )}
               {viewer.avatarUrl ? (
                 <img
                   src={viewer.avatarUrl}
                   alt={viewer.name}
                   referrerPolicy="no-referrer"
+                  decoding="async"
                   className="h-7 w-7 rounded-full border border-[#DFDAD0] object-cover"
                 />
               ) : (
@@ -818,13 +1144,12 @@ export function App() {
                   </div>
                   <div className="mt-0.5 truncate text-[11px] text-[#6B665D]">{viewer.email}</div>
                   <div className="mt-2 flex flex-wrap gap-1">
-                    {viewer.allowedTrees.map((scope) => (
+                    {viewer.allowedTrees.map((sc) => (
                       <span
-                        key={scope}
-                        style={{ backgroundColor: BRANCH_PALETTE[scope].tint, color: BRANCH_PALETTE[scope].accent }}
-                        className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                        key={sc}
+                        className="rounded-full bg-[#EFF7F4] px-2 py-0.5 text-[10px] font-medium text-[#245748]"
                       >
-                        {scopeLabelById.get(scope) || BRANCH_PALETTE[scope].labelNl}
+                        {scopeLabelById.get(sc) || getTreeScopeMeta(sc, lang).shortLabel || sc}
                       </span>
                     ))}
                   </div>
@@ -834,12 +1159,44 @@ export function App() {
                   <button
                     onClick={() => {
                       setProfileMenuOpen(false);
+                      setAdminInitialTab(pendingContributionsCount > 0 ? 'contributions' : 'members');
                       setAccessOpen(true);
                     }}
-                    className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-xs font-medium text-[#1C1A17] transition hover:bg-[#FAF9F5]"
+                    className="flex w-full items-center justify-between gap-2.5 px-4 py-2.5 text-left text-xs font-medium text-[#1C1A17] transition hover:bg-[#FAF9F5]"
                   >
-                    <Shield className="h-3.5 w-3.5 text-[#2E6254]" />
-                    {t('Rechten & familie beheren', 'Manage access & family')}
+                    <span className="flex items-center gap-2.5">
+                      <Shield className="h-3.5 w-3.5 text-[#2E6254]" />
+                      {t('Rechten & familie beheren', 'Manage access & family')}
+                    </span>
+                    {pendingContributionsCount > 0 && (
+                      <span className="rounded-full bg-[#B5543A] px-1.5 py-0.2 text-[10px] font-semibold text-white">
+                        {pendingContributionsCount}
+                      </span>
+                    )}
+                  </button>
+                )}
+
+                <button
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    setContributionOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-xs font-medium text-[#265D5A] transition hover:bg-[#FAF9F5]"
+                >
+                  <MessageSquarePlus className="h-3.5 w-3.5" />
+                  {t('Correctie, verhaal of foto bijdragen', 'Share a correction, story, or photo')}
+                </button>
+
+                {(pwa.canInstallNative || (pwa.isIos && !pwa.isStandalone) || pwa.showMenuAction) && (
+                  <button
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      void pwa.triggerInstallOrGuide();
+                    }}
+                    className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-xs font-medium text-[#1B433B] transition hover:bg-[#FAF9F5]"
+                  >
+                    <Smartphone className="h-3.5 w-3.5 text-[#265D5A]" />
+                    {t('App installeren', 'Install app')}
                   </button>
                 )}
 
@@ -889,67 +1246,97 @@ export function App() {
         )}
 
         {activeTab === 'stories' && (
-          <StoriesView
-            stories={archive.stories}
-            places={archive.places}
-            peopleById={peopleById}
-            artifactsById={artifactsById}
-            onSelectPerson={handleSelectPerson}
-            onOpenArtifact={handleOpenArtifact}
-            initialStoryId={initParams.get('story')}
-            selectedPersonId={selectedPersonId}
-            onReaderOpenChange={setStoryReaderOpen}
-          />
+          <Suspense fallback={<ViewLoadingFallback label={t('Verhalen laden…', 'Loading stories…')} />}>
+            <StoriesView
+              stories={archive.stories}
+              places={archive.places}
+              peopleById={peopleById}
+              artifactsById={artifactsById}
+              onSelectPerson={handleSelectPerson}
+              onOpenArtifact={handleOpenArtifact}
+              initialStoryId={initParams.get('story')}
+              selectedPersonId={selectedPersonId}
+              onReaderOpenChange={(open) => {
+                setStoryReaderOpen(open);
+                if (open) {
+                  const storyParam = new URLSearchParams(window.location.search).get('story') || '';
+                  const matched = storyParam
+                    ? archive.stories.find((s) => s.id === storyParam)
+                    : undefined;
+                  trackEvent('story_view', {
+                    targetType: 'story',
+                    targetId: matched?.id || storyParam || 'story_reader',
+                    targetLabel: matched
+                      ? pickLang(lang, matched.titleNl, matched.titleEn, matched.title)
+                      : storyParam || 'Story opened',
+                  });
+                }
+              }}
+            />
+          </Suspense>
         )}
 
         {activeTab === 'artifacts' && (
-          <ArtifactsView
-            artifacts={archive.artifacts}
-            pdfDossiers={archive.pdfDossiers}
-            sources={archive.sources}
-            peopleById={peopleById}
-            onOpenArtifact={handleOpenArtifact}
-            onSelectPerson={handleSelectPerson}
-            zoomPercent={zoomPercent}
-          />
+          <Suspense fallback={<ViewLoadingFallback label={t('Archiefstukken laden…', 'Loading artifacts…')} />}>
+            <ArtifactsView
+              artifacts={archive.artifacts}
+              pdfDossiers={archive.pdfDossiers}
+              sources={archive.sources}
+              peopleById={peopleById}
+              onOpenArtifact={handleOpenArtifact}
+              onSelectPerson={handleSelectPerson}
+              zoomPercent={zoomPercent}
+            />
+          </Suspense>
         )}
 
         {activeTab === 'timeline' && (
-          <TimelineView
-            stories={archive.stories}
-            allEvents={archive.events}
-            places={archive.places}
-            peopleById={peopleById}
-            artifactsById={artifactsById}
-            onSelectPerson={handleSelectPerson}
-            onOpenArtifact={handleOpenArtifact}
-            rightDrawerOpen={rightDrawerOpen}
-          />
+          <Suspense fallback={<ViewLoadingFallback label={t('Tijdlijn laden…', 'Loading timeline…')} />}>
+            <TimelineView
+              stories={archive.stories}
+              allEvents={archive.events}
+              places={archive.places}
+              peopleById={peopleById}
+              artifactsById={artifactsById}
+              onSelectPerson={handleSelectPerson}
+              onOpenArtifact={handleOpenArtifact}
+              rightDrawerOpen={rightDrawerOpen}
+            />
+          </Suspense>
         )}
 
         {activeTab === 'places' && (
-          <PlacesView
-            places={archive.places}
-            peopleById={peopleById}
-            eventsById={eventsById}
-            artifactsById={artifactsById}
-            stories={archive.stories}
-            rootId={rootId}
-            onSelectPerson={handleSelectPerson}
-            onDismissPerson={() => setSelectedPersonId(null)}
-            onOpenArtifact={handleOpenArtifact}
-            zoomPercent={zoomPercent}
-            onZoomChange={setZoomPercent}
-            onPlaceSelectionChange={setPlaceDrawerOpen}
-          />
+          <Suspense fallback={<ViewLoadingFallback label={t('Kaart laden…', 'Loading map…')} />}>
+            <PlacesView
+              places={archive.places}
+              peopleById={peopleById}
+              eventsById={eventsById}
+              artifactsById={artifactsById}
+              stories={archive.stories}
+              rootId={rootId}
+              onSelectPerson={handleSelectPerson}
+              onDismissPerson={() => setSelectedPersonId(null)}
+              onOpenArtifact={handleOpenArtifact}
+              zoomPercent={zoomPercent}
+              onZoomChange={setZoomPercent}
+              onPlaceSelectionChange={(open) => {
+                setPlaceDrawerOpen(open);
+                if (open) {
+                  trackEvent('place_view', { targetType: 'place', targetLabel: 'place_detail' });
+                }
+              }}
+            />
+          </Suspense>
         )}
 
         {activeTab === 'summary' && (
-          <SummaryView
-            dataset={archive}
-            artifactsById={artifactsById}
-            onOpenArtifact={handleOpenArtifact}
-          />
+          <Suspense fallback={<ViewLoadingFallback label={t('Kroniek laden…', 'Loading chronicle…')} />}>
+            <SummaryView
+              dataset={archive}
+              artifactsById={artifactsById}
+              onOpenArtifact={handleOpenArtifact}
+            />
+          </Suspense>
         )}
       </main>
 
@@ -1136,7 +1523,7 @@ export function App() {
       )}
 
       {/* BOTTOM-RIGHT CONTEXTUAL CONTROLS */}
-      {/* Beside the nav pill where that fits, otherwise in the row above it. The archivist launcher and the map
+      {/* Beside the nav pill where that fits, otherwise in the row above it. Archivist's launcher and the map
           controls are positioned around these offsets, so change them together. */}
       {activeTab !== 'summary' && activeTab !== 'stories' && (
         <div
@@ -1299,25 +1686,27 @@ export function App() {
 
       {/* PERSON DETAIL DRAWER OR FULL-PAGE BIOGRAPHY */}
       {selectedPerson && personFullPageOpen && (
-        <PersonFullPage
-          person={selectedPerson}
-          rootId={rootId}
-          peopleById={peopleById}
-          artifactsById={artifactsById}
-          sourcesById={sourcesById}
-          stories={archive.stories}
-          events={archive.events}
-          onClose={() => {
-            setPersonFullPageOpen(false);
-            setSelectedPersonId(null);
-          }}
-          onCollapseToDrawer={() => setPersonFullPageOpen(false)}
-          onSelectPerson={handleSelectPerson}
-          onShowInTree={handleShowInTree}
-          onSetAsRoot={handleSetAsRoot}
-          onPlayFilm={handlePlayPersonFilm}
-          onOpenArtifact={handleOpenArtifact}
-        />
+        <Suspense fallback={<OverlayLoadingFallback />}>
+          <PersonFullPage
+            person={selectedPerson}
+            rootId={rootId}
+            peopleById={peopleById}
+            artifactsById={artifactsById}
+            sourcesById={sourcesById}
+            stories={archive.stories}
+            events={archive.events}
+            onClose={() => {
+              setPersonFullPageOpen(false);
+              setSelectedPersonId(null);
+            }}
+            onCollapseToDrawer={() => setPersonFullPageOpen(false)}
+            onSelectPerson={handleSelectPerson}
+            onShowInTree={handleShowInTree}
+            onSetAsRoot={handleSetAsRoot}
+            onPlayFilm={handlePlayPersonFilm}
+            onOpenArtifact={handleOpenArtifact}
+          />
+        </Suspense>
       )}
 
       {selectedPerson && !personFullPageOpen && (
@@ -1339,88 +1728,189 @@ export function App() {
       )}
 
       {/* MOTION-DESIGN DOCUMENTARY FILM PLAYER (PER PERSON & PER BRANCH) */}
-      {activeFilmScript && (
-        <StoryFilmPlayer
-          script={activeFilmScript}
-          onClose={() => setActiveFilm(null)}
-          onOpenPerson={(pid) => setSelectedPersonId(pid)}
-          onPlayPersonFilm={handlePlayPersonFilm}
-        />
+      {hasValidActiveFilm && activeFilm && (
+        <Suspense fallback={<OverlayLoadingFallback />}>
+          <FilmPlayerModal
+            activeFilm={activeFilm}
+            archive={archive}
+            peopleById={peopleById}
+            sourcesById={sourcesById}
+            artifactsById={artifactsById}
+            rootId={rootId}
+            lang={lang}
+            onClose={() => setActiveFilm(null)}
+            onOpenPerson={(pid) => setSelectedPersonId(pid)}
+            onPlayPersonFilm={handlePlayPersonFilm}
+          />
+        </Suspense>
       )}
 
       {/* FULL-SCREEN DARK ARTIFACT LIGHTBOX */}
       {activeArtifact && (
-        <ArtifactLightbox
-          artifact={activeArtifact}
-          allArtifacts={
-            artifactContextList && artifactContextList.some((a) => a.id === activeArtifact.id)
-              ? artifactContextList
-              : archive.artifacts
-          }
-          archiveArtifacts={archive.artifacts}
-          peopleById={peopleById}
-          onClose={() => {
-            setActiveArtifactId(null);
-            setArtifactContextList(null);
-          }}
-          onSelectArtifact={setActiveArtifactId}
-          onSelectPerson={handleSelectPerson}
-        />
+        <Suspense fallback={<OverlayLoadingFallback />}>
+          <ArtifactLightbox
+            artifact={activeArtifact}
+            allArtifacts={
+              artifactContextList && artifactContextList.some((a) => a.id === activeArtifact.id)
+                ? artifactContextList
+                : archive.artifacts
+            }
+            archiveArtifacts={archive.artifacts}
+            peopleById={peopleById}
+            onClose={() => {
+              setActiveArtifactId(null);
+              setArtifactContextList(null);
+            }}
+            onSelectArtifact={setActiveArtifactId}
+            onSelectPerson={handleSelectPerson}
+          />
+        </Suspense>
       )}
 
       {/* COMMAND-K SEARCH */}
       {searchOpen && (
-        <CommandSearch
-          dataset={archive}
-          onClose={() => setSearchOpen(false)}
-          onSelectPerson={handleSelectPerson}
-          onOpenArtifact={handleOpenArtifact}
-          onJumpToTab={setActiveTab}
-        />
+        <Suspense fallback={<OverlayLoadingFallback />}>
+          <CommandSearch
+            dataset={archive}
+            onClose={() => setSearchOpen(false)}
+            onSelectPerson={handleSelectPerson}
+            onOpenArtifact={handleOpenArtifact}
+            onJumpToTab={setActiveTab}
+          />
+        </Suspense>
       )}
 
       {/* ABOUT & OPEN RESEARCH MODAL */}
-      {aboutOpen && <AboutModal dataset={archive} onClose={() => setAboutOpen(false)} />}
+      {aboutOpen && (
+        <Suspense fallback={<OverlayLoadingFallback />}>
+          <AboutModal dataset={archive} onClose={() => setAboutOpen(false)} />
+        </Suspense>
+      )}
 
-      {/* ADMIN ACCESS & PERMISSIONS MODAL */}
+      {/* DIRECT FAMILY CONTRIBUTION MODAL */}
+      {contributionOpen && viewer && (
+        <Suspense fallback={<OverlayLoadingFallback />}>
+          <ContributionModal
+            allowedTrees={viewer.allowedTrees}
+            treeScopesMeta={resolvedTreeScopesMeta}
+            people={archive.people}
+            initialPerson={selectedPerson}
+            onClose={() => setContributionOpen(false)}
+            onSubmitted={refreshPendingContributions}
+          />
+        </Suspense>
+      )}
+
+      {/* ADMIN ACCESS, WHATSAPP INVITES, CONTRIBUTIONS INBOX & ACTIVITY MODAL */}
       {accessOpen && viewer?.role === 'admin' && (
-        <AccessManagerModal
-          currentUserEmail={viewer.email}
-          onClose={() => setAccessOpen(false)}
-        />
+        <Suspense fallback={<OverlayLoadingFallback />}>
+          <AccessManagerModal
+            currentUserEmail={viewer.email}
+            people={archive.people}
+            initialTab={adminInitialTab}
+            onClose={() => setAccessOpen(false)}
+            onPendingCountChange={setPendingContributionsCount}
+            onArchiveUpdated={onRefreshArchive}
+          />
+        </Suspense>
       )}
 
-      {/* AI FAMILY ARCHIVIST FLOATING ASSISTANT (bottom-right) */}
-      {!activeFilmScript && !activeArtifact && (
-        <ArchivistWidget
-          viewerEmail={viewer?.email}
-          viewerName={viewer?.name}
-          allowedTrees={viewer?.allowedTrees}
-          activePersonId={selectedPerson?.id ?? null}
-          activePersonName={selectedPerson?.displayName ?? null}
-          compactBottom={
-            (personFullPageOpen && Boolean(selectedPerson)) || (activeTab === 'stories' && storyReaderOpen)
-          }
-          rightDrawerOpen={rightDrawerOpen}
-          mobileTreeBarActive={activeTab === 'tree' && !selectedPerson && !activeArtifact}
-          peopleById={peopleById}
-          artifactsById={artifactsById}
-          sourcesById={sourcesById}
-          pdfDossiers={archive.pdfDossiers}
-          onOpenPerson={(pid) => {
-            if (peopleById.has(pid)) {
-              setSelectedPersonId(pid);
-            }
-          }}
-          onOpenArtifact={(aid) => {
-            if (artifactsById.has(aid)) {
-              setActiveArtifactId(aid);
-            }
-          }}
-          onPlayBranchFilm={handlePlayBranchFilm}
-          onPlayPersonFilm={handlePlayPersonFilm}
-        />
+      {/* AI FAMILY ARCHIVIST FLOATING ASSISTANT (featherweight launcher; chat workspace lazy-loads on first click) */}
+      {!hasValidActiveFilm && !activeArtifact && (
+        archivistMounted ? (
+          <Suspense fallback={<OverlayLoadingFallback />}>
+            <ArchivistWidget
+              initialOpen
+              key={viewer?.email}
+              viewerName={viewer?.name}
+              viewerEmail={viewer?.email}
+              allowedTrees={viewer?.allowedTrees}
+              activePersonId={selectedPerson?.id ?? null}
+              activePersonName={selectedPerson?.displayName ?? null}
+              compactBottom={
+                (personFullPageOpen && Boolean(selectedPerson)) || (activeTab === 'stories' && storyReaderOpen)
+              }
+              rightDrawerOpen={rightDrawerOpen}
+              mobileTreeBarActive={activeTab === 'tree' && !selectedPerson && !activeArtifact}
+              peopleById={peopleById}
+              artifactsById={artifactsById}
+              sourcesById={sourcesById}
+              pdfDossiers={archive.pdfDossiers}
+              onOpenPerson={(pid) => {
+                if (peopleById.has(pid)) {
+                  setSelectedPersonId(pid);
+                }
+              }}
+              onOpenArtifact={(aid) => {
+                if (artifactsById.has(aid)) {
+                  setActiveArtifactId(aid);
+                }
+              }}
+              onPlayBranchFilm={handlePlayBranchFilm}
+              onPlayPersonFilm={handlePlayPersonFilm}
+              onTrackEvent={(eventType, payload) => trackEvent(eventType, payload)}
+            />
+          </Suspense>
+        ) : (() => {
+          const compactBottom =
+            (personFullPageOpen && Boolean(selectedPerson)) || (activeTab === 'stories' && storyReaderOpen);
+          const drawerOpenForLauncher = !compactBottom && (rightDrawerOpen || Boolean(selectedPerson?.id));
+          const mobileTreeBarActive = activeTab === 'tree' && !selectedPerson && !activeArtifact;
+          const launcherPosition = compactBottom
+            ? 'right-3 bottom-4 sm:right-5 sm:bottom-5'
+            : drawerOpenForLauncher
+              ? 'right-3 bottom-4 sm:right-[462px] sm:bottom-[196px] lg:bottom-[116px] min-[1540px]:bottom-[68px]'
+              : mobileTreeBarActive
+                ? 'right-3 bottom-[112px] sm:right-5 sm:bottom-[116px] md:bottom-[164px] lg:bottom-[68px]'
+                : 'right-3 bottom-[68px] sm:right-5';
+          const archivistName = getArchivistName(site, lang);
+          const archivistAvatar = site.archivist?.avatarUrl || '/archivist-avatar.svg';
+          return (
+            <button
+              type="button"
+              onClick={() => setArchivistMounted(true)}
+              onMouseEnter={() => { void loadArchivistWidget(); }}
+              onFocus={() => { void loadArchivistWidget(); }}
+              aria-expanded={false}
+              aria-label={lang === 'nl' ? `Vraag ${archivistName}` : `Ask ${archivistName}`}
+              title={lang === 'nl' ? `Vraag ${archivistName}` : `Ask ${archivistName}`}
+              className={`fixed z-40 ${launcherPosition} group flex h-11 w-11 items-center justify-center gap-2.5 sm:h-auto sm:w-auto sm:justify-start sm:pl-1.5 sm:pr-4 sm:py-1.5 rounded-full bg-[#1B1917] text-[#FAF8F3] shadow-[0_10px_28px_rgba(27,25,23,0.34)] hover:bg-[#272421] hover:shadow-[0_14px_34px_rgba(27,25,23,0.42)] active:scale-[0.98] transition-all duration-200 border border-white/10`}
+            >
+              <span className="relative flex shrink-0">
+                <img
+                  src={archivistAvatar}
+                  alt={archivistName}
+                  decoding="async"
+                  className="w-9 h-9 rounded-full object-cover ring-2 ring-[#D96B3B] group-hover:ring-[#E88456] transition-all"
+                />
+                <span
+                  aria-hidden="true"
+                  className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#1B1917] bg-[#3FA378] sm:hidden"
+                />
+              </span>
+              <span className="hidden sm:inline text-[14px] font-semibold tracking-tight whitespace-nowrap">
+                {lang === 'nl' ? `Vraag ${archivistName}` : `Ask ${archivistName}`}
+              </span>
+            </button>
+          );
+        })()
       )}
+
+      {/* MOBILE / DESKTOP PWA INSTALL BANNER & INSTALL GUIDE MODAL */}
+      <Suspense fallback={null}>
+        <PwaInstallBanner
+          suppressed={Boolean(
+            hasValidActiveFilm ||
+              activeArtifact ||
+              accessOpen ||
+              contributionOpen ||
+              searchOpen ||
+              aboutOpen ||
+              (personFullPageOpen && selectedPerson)
+          )}
+          className="!bottom-[calc(env(safe-area-inset-bottom,0px)+4.5rem)] sm:!bottom-[4.5rem]"
+        />
+      </Suspense>
     </div>
   );
 }

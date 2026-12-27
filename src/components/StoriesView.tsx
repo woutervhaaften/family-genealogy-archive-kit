@@ -4,27 +4,33 @@ import {
   ArrowRight,
   ArrowUpDown,
   BookOpen,
-  ChevronDown,
+  Calendar,
   Clock,
   Compass,
   ExternalLink,
   FileText,
   Flame,
+  GitBranch,
   Landmark,
   MapPin,
   Palette,
   RotateCcw,
   ScrollText,
   Search,
+  SlidersHorizontal,
   Sparkles,
   UserRound,
   X,
 } from 'lucide-react';
 import { Artifact, Lang, LineageBranch, Person, PlaceNode, TimelineStory } from '../types/genealogy';
 import { formatLifespan } from '../utils/treeLayout';
-import { BRANCH_LABELS, BRANCH_PALETTE, pickLang, useLanguage } from '../utils/i18n';
+import { TREE_SCOPES, pickLang, useLanguage } from '../utils/i18n';
 import { formatRecordDate, PersonAvatar, personName } from './PersonDrawer';
-import { BRANCH_KEYS, parseBranch, estimateReadingMinutes, RichStoryText, stripStoryMarkdown } from './RichStoryText';
+import { useArchiveConfig } from '../utils/archiveConfig';
+import { storyBranch, estimateReadingMinutes, RichStoryText, stripStoryMarkdown } from './RichStoryText';
+import { FilterActiveChip, FilterDropdown, FilterDropdownOption } from './FilterDropdown';
+import { HoverPreviewCard } from './chat/HoverPreviewCard';
+import { ArchiveLookupContext } from './chat/types';
 
 export interface StoriesViewProps {
   stories: TimelineStory[];
@@ -48,31 +54,103 @@ type StoryCategory =
   | 'discoveries-mysteries'
   | 'life-portraits';
 
-type BranchGroupKey = 'all' | LineageBranch;
-type SortKey = 'featured' | 'longest' | 'oldest' | 'newest' | 'title';
+type BranchGroupKey = 'all' | Exclude<LineageBranch, 'core'>;
+
+type PeriodKey =
+  | 'all'
+  | '16-17c'
+  | '18c'
+  | '19c'
+  | '1900-1939'
+  | '1940-1945'
+  | '1946-present';
+
+type TraitFilterKey = 'all' | 'long' | 'with-artifact' | 'primary-sources';
+type SortKey = 'featured' | 'oldest' | 'newest' | 'longest';
+
+type ExtendedStory = TimelineStory & {
+  imageUrl?: string;
+  sourceIds?: string[];
+};
+
+type ExtendedPlace = PlaceNode & {
+  imageUrl?: string;
+  photoUrl?: string;
+};
 
 interface ResolvedVisual {
   url: string;
   kind: 'artifact' | 'portrait' | 'place';
+  tier: 'explicit' | 'source-artifact' | 'place' | 'portrait';
   caption: string;
   artifactId?: string;
   personId?: string;
 }
 
 interface EnrichedStory {
-  story: TimelineStory;
+  story: ExtendedStory;
   canonicalBranch: LineageBranch;
-  branchGroups: Exclude<BranchGroupKey, 'all'>[];
   category: Exclude<StoryCategory, 'all'>;
   readingMinutes: number;
   wordCount: number;
+  hasArtifact: boolean;
+  hasPrimarySource: boolean;
+  sourceCountHint: number;
   featuredScore: number;
   linkedPeople: Person[];
-  visual: ResolvedVisual | null;
+  visualCandidates: ResolvedVisual[];
+  readerVisual: ResolvedVisual | null;
   searchHaystack: string;
 }
 
 const PAGE_SIZE = 24;
+
+const PERIOD_OPTIONS: {
+  key: PeriodKey;
+  labelNl: string;
+  labelEn: string;
+  matches: (year: number) => boolean;
+}[] = [
+  { key: 'all', labelNl: 'Alle periodes', labelEn: 'All eras', matches: () => true },
+  {
+    key: '16-17c',
+    labelNl: '16e–17e eeuw',
+    labelEn: '16th–17th century',
+    matches: (y) => y > 0 && y <= 1699,
+  },
+  {
+    key: '18c',
+    labelNl: '18e eeuw',
+    labelEn: '18th century',
+    matches: (y) => y >= 1700 && y <= 1799,
+  },
+  {
+    key: '19c',
+    labelNl: '19e eeuw',
+    labelEn: '19th century',
+    matches: (y) => y >= 1800 && y <= 1899,
+  },
+  {
+    key: '1900-1939',
+    labelNl: '1900–1939',
+    labelEn: '1900–1939',
+    matches: (y) => y >= 1900 && y <= 1939,
+  },
+  {
+    key: '1940-1945',
+    labelNl: '1940–1945 (WOII)',
+    labelEn: '1940–1945 (WWII)',
+    matches: (y) => y >= 1940 && y <= 1945,
+  },
+  {
+    key: '1946-present',
+    labelNl: '1946–heden',
+    labelEn: '1946–present',
+    matches: (y) => y >= 1946,
+  },
+];
+
+const PERIOD_BY_KEY = new Map(PERIOD_OPTIONS.map((p) => [p.key, p]));
 
 const CATEGORIES: {
   key: StoryCategory;
@@ -85,8 +163,8 @@ const CATEGORIES: {
 }[] = [
   {
     key: 'all',
-    labelNl: 'Alle verhalen',
-    labelEn: 'All stories',
+    labelNl: "Alle thema's",
+    labelEn: 'All themes',
     shortNl: 'Alle',
     shortEn: 'All',
     accent: '#1C1A17',
@@ -150,17 +228,21 @@ const CATEGORIES: {
 
 const CATEGORY_BY_KEY = new Map(CATEGORIES.map((c) => [c.key, c]));
 
+const PRIMARY_SOURCE_CITATION_RE =
+  /\b(archief|stadsarchief|nationaal archief|rijksarchief|tresoar|rkd|niod|delpher|hga|saa|rad|hco|akte|huwelijksakte|geboorteakte|overlijdensakte|doopboek|doopakte|bevolkingsregister|register|notaris|notarieel|inventaris|dossier|collectie|koninklijk besluit|staatscourant|wiewaswie|openarchieven|militie|testament|transcript|interview|brief|letter|record|certificate)\b/i;
+
+// Score subjects using bilingual vocabulary, independent of names, locations or story IDs.
 const CATEGORY_RULES: Record<Exclude<StoryCategory, 'all' | 'life-portraits'>, RegExp> = {
   'war-resistance':
-    /\b(woii|wwii|wereldoorlog|oorlog|war|wartime|verzet|resistance|bezetting|occupation|soldaat|soldier|bevrijding|liberation)\b/gi,
+    /\b(woii|wwii|wereldoorlog|world war|oorlog|war|wartime|verzet|resistance|razzia|onderduik\w*|bezetting|deportat\w*|gevangene|prisoner|soldaat|soldier|vluchteling|refugee|bombardement|bombing|bevrijding|liberation|vervolging|persecution)\b/gi,
   'art-music-science':
-    /\b(kunst|art|schilderij|painting|museum|muziek|music|concert|wetenschap|science|onderzoek|research|waterverf|watercolour|keramiek|ceramics)\b/gi,
+    /\b(kunst|art|schilder\w*|painter|painting|aquarel|watercolou?r|gallery|museum|architect\w*|muziek|music|viool|violin|piano|componist|composer|liederen|songs|wetenschap|science|onderzoeker|scientist|hoogleraar|professor|wiskunde|mathematics|gedicht|poem|concert|literatuur|tentoonstelling|exhibition|universiteit|university)\b/gi,
   'origins-migration':
-    /\b(herkomst|origins?|migratie|migration|emigratie|emigration|verhuizing|relocation|oversteek|crossing|geboorteplaats|birthplace)\b/gi,
+    /\b(herkomst|origins?|migrat\w*|emigr\w*|immigr\w*|verhui\w*|oversteek|crossing|geboorteplaats|birthplace|buitenland|abroad|reisroute|journey|reisbeschrijving|travel\w*)\b/gi,
   'craft-enterprise':
-    /\b(ambacht|craft|werf|shipyard|hout|timber|schip|ship|handel|trade|werkplaats|workshop|onderneming|enterprise|boekbinder|bookbinder)\b/gi,
+    /\b(waterbouw|waterschap|dijk|dyke|aannemer|contractor|schipper|skipper|koopvaardij|merchant|kapitein|captain|schip|schepen|ships?|scheepswerf|werf|shipyard|haven|harbou?r|timmerman|carpenter|boerderij|farm|fabriek|factory|ambacht|craft|gilde|guild|handel|trade|winkel|shop|werkplaats|workshop|ondernem\w*|enterprise|polder)\b/gi,
   'discoveries-mysteries':
-    /\b(vondst|discovery|raadsel|mystery|bewijs|proof|onbekend|unknown|verborgen|hidden|identiteit|identity|alias|open vragen|open questions)\b/gi,
+    /\b(doorgestreept|doorgehaald|cancelled|teruggevonden|naamswijziging|name change|open vragen|open questions|spelling|raadsel|myster\w*|bewijs|proof|ontdek\w*|discover\w*|reconstruct\w*|achternaam|surname|vondst|verborgen|onbekend|unknown|identiteit|identity|vervalst|forged|alias|schuilnaam)\b/gi,
 };
 
 function normToken(s: string): string {
@@ -170,14 +252,6 @@ function normToken(s: string): string {
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
-}
-
-function normalizeStoryBranch(raw?: string | null): LineageBranch {
-  return parseBranch(raw) ?? 'core';
-}
-
-function resolveBranchGroups(branch: LineageBranch, linkedPeople: Person[]): LineageBranch[] {
-  return [...new Set([branch, ...linkedPeople.map((person) => person.branch)])];
 }
 
 function countMatches(re: RegExp, text: string): number {
@@ -231,7 +305,6 @@ function classifyStoryCategory(story: TimelineStory): Exclude<StoryCategory, 'al
       Math.min(5, countMatches(re, bodyText)) * 1;
   }
 
-  // WWII era boost when war/resistance signals are present
   if (story.year >= 1940 && story.year <= 1945 && scores['war-resistance'] >= 3) {
     scores['war-resistance'] += 4.5;
   }
@@ -259,6 +332,85 @@ function formatCompactEra(story: TimelineStory, lang: Lang): string {
 }
 
 /* ------------------------------------------------------------------ */
+/* Museum-Editorial Typographic Card Cover (zero recycled portraits!)  */
+/* ------------------------------------------------------------------ */
+
+const EditorialCardPlate: React.FC<{
+  entry: EnrichedStory;
+  lang: Lang;
+  t: (nl: string, en: string) => string;
+}> = ({ entry, lang, t }) => {
+  const { getBranchMeta } = useArchiveConfig();
+  const { story, canonicalBranch, category, hasPrimarySource, sourceCountHint, linkedPeople } = entry;
+  const catMeta = CATEGORY_BY_KEY.get(category);
+  const CatIcon = catMeta?.icon ?? BookOpen;
+  const branchColor = getBranchMeta(canonicalBranch, lang).color;
+  const catAccent = catMeta?.accent ?? '#4C4840';
+  const branchShort = getBranchMeta(canonicalBranch, lang).shortLabel;
+  const displayYear = story.year ? String(story.year) : formatCompactEra(story, lang);
+  const eraDetail = formatCompactEra(story, lang);
+
+  return (
+    <div
+      className="relative flex h-full w-full flex-col justify-between overflow-hidden p-4 select-none"
+      style={{
+        background: `linear-gradient(140deg, ${branchColor}22 0%, #F5F2EA 54%, ${catAccent}16 100%)`,
+      }}
+    >
+      {/* Subtle museum-monograph inner hairline frame */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-2.5 rounded-xl border border-[#1C1A17]/[0.08]"
+      />
+
+      {/* Top micro-row: Theme icon + subtle era detail */}
+      <div className="relative z-10 flex items-center justify-between gap-2 px-1">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-white/75 px-2.5 py-0.5 text-[10.5px] font-medium text-[#3D3A34] ring-1 ring-[#1C1A17]/[0.07] backdrop-blur-xs">
+          <CatIcon className="h-3 w-3 shrink-0 text-[#5C5850]" />
+          <span className="truncate">{lang === 'nl' ? catMeta?.shortNl : catMeta?.shortEn}</span>
+        </span>
+        {hasPrimarySource && (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#FAF9F5]/80 px-2 py-0.5 text-[10px] font-medium text-[#5C5850] ring-1 ring-[#1C1A17]/[0.06]">
+            <ScrollText className="h-2.5 w-2.5 text-[#8C5E3C]" />
+            {sourceCountHint > 1
+              ? t(`${sourceCountHint} bronnen`, `${sourceCountHint} sources`)
+              : t('Oorspronkelijke bron', 'Primary source')}
+          </span>
+        )}
+      </div>
+
+      {/* Centerpiece: monumental archival Newsreader year + place */}
+      <div className="relative z-10 flex flex-col items-center justify-center px-3 text-center">
+        <span className="font-serif-editorial text-[42px] leading-none font-light tracking-[-0.025em] text-[#1C1A17]/82 tabular-nums">
+          {displayYear || '—'}
+        </span>
+        {(story.place || (eraDetail && eraDetail !== displayYear)) && (
+          <span className="mt-1.5 max-w-[85%] truncate text-[11px] font-medium tracking-wide text-[#5C5850]">
+            {story.place || eraDetail}
+          </span>
+        )}
+      </div>
+
+      {/* Bottom footer line: branch tint + people count */}
+      <div className="relative z-10 flex items-center justify-between gap-2 px-1 text-[10.5px] text-[#5C5850]">
+        <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
+          <span
+            className="h-2 w-2 shrink-0 rounded-full"
+            style={{ backgroundColor: branchColor }}
+          />
+          <span className="truncate">{branchShort}</span>
+        </span>
+        {linkedPeople.length > 0 && (
+          <span className="shrink-0 tabular-nums text-[#6B665D]">
+            {linkedPeople.length} {linkedPeople.length === 1 ? t('persoon', 'person') : t('personen', 'people')}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+};
+
+/* ------------------------------------------------------------------ */
 /* Editorial Story Reader Modal                                        */
 /* ------------------------------------------------------------------ */
 
@@ -268,7 +420,9 @@ interface StoryReaderModalProps {
   totalCount: number;
   prevEntry: EnrichedStory | null;
   nextEntry: EnrichedStory | null;
+  peopleById: Map<string, Person>;
   artifactsById: Map<string, Artifact>;
+  archiveLookup: ArchiveLookupContext;
   onClose: () => void;
   onNavigate: (storyId: string) => void;
   onSelectPerson: (personId: string) => void;
@@ -281,17 +435,21 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
   totalCount,
   prevEntry,
   nextEntry,
+  peopleById,
   artifactsById,
+  archiveLookup,
   onClose,
   onNavigate,
   onSelectPerson,
   onOpenArtifact,
 }) => {
   const { lang, t } = useLanguage();
+  const { getBranchMeta } = useArchiveConfig();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [imageFailed, setImageFailed] = useState(false);
 
-  const { story, canonicalBranch, category, readingMinutes, linkedPeople, visual } = entry;
+  const { story, canonicalBranch, category, readingMinutes, linkedPeople, readerVisual: visual } =
+    entry;
   const title = pickLang(lang, story.titleNl, story.titleEn, story.title);
   const subtitle = pickLang(lang, story.subtitleNl, story.subtitleEn, story.subtitle);
   const body = pickLang(lang, story.bodyNl, story.bodyEn, story.body);
@@ -299,12 +457,20 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
   const fullText = body || summary;
   const catMeta = CATEGORY_BY_KEY.get(category);
   const era = formatCompactEra(story, lang);
-  const branchColor = BRANCH_PALETTE[canonicalBranch].accent;
-  const branchShort = BRANCH_LABELS[canonicalBranch][lang];
+  const branchColor = getBranchMeta(canonicalBranch, lang).color;
+  const branchShort = getBranchMeta(canonicalBranch, lang).shortLabel;
 
   const backedArtifactId = story.artifactId || visual?.artifactId;
   const backedArtifact = backedArtifactId ? artifactsById.get(backedArtifactId) : undefined;
   const showVisual = !!visual && !imageFailed;
+
+  const handleOpenPersonFromReader = useCallback(
+    (pid: string) => {
+      onClose();
+      onSelectPerson(pid);
+    },
+    [onClose, onSelectPerson],
+  );
 
   useEffect(() => {
     setImageFailed(false);
@@ -313,7 +479,6 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // If ArtifactLightbox or another z-50 dialog is open above the reader, let it handle keys
       const top = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
       if (top && scrollRef.current && !scrollRef.current.contains(top)) return;
 
@@ -400,9 +565,7 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
         {/* Category, Branch, Era, Place & Reading Time */}
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-[#6B665D]">
           {catMeta && (
-            <span
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#E6E2D8] bg-white px-3 py-1 font-medium text-[#1C1A17]"
-            >
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E6E2D8] bg-white px-3 py-1 font-medium text-[#1C1A17]">
               <span
                 className="h-2 w-2 rounded-full"
                 style={{ backgroundColor: catMeta.accent }}
@@ -461,6 +624,7 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
                 <img
                   src={visual.url}
                   alt={visual.caption}
+                  decoding="async"
                   onError={() => setImageFailed(true)}
                   className={`max-h-[380px] w-full transition duration-500 group-hover:scale-[1.015] ${
                     visual.kind === 'artifact'
@@ -480,6 +644,7 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
                 <img
                   src={visual.url}
                   alt={visual.caption}
+                  decoding="async"
                   onError={() => setImageFailed(true)}
                   className="max-h-[300px] w-auto max-w-full rounded-lg bg-white object-contain shadow-[0_8px_22px_rgba(28,25,20,0.12)] ring-4 ring-white"
                 />
@@ -489,6 +654,7 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
                 <img
                   src={visual.url}
                   alt={visual.caption}
+                  decoding="async"
                   onError={() => setImageFailed(true)}
                   className={`max-h-[340px] w-full ${
                     visual.kind === 'artifact'
@@ -514,12 +680,21 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
           </figure>
         )}
 
-        {/* Formatted Editorial Prose — zero raw ** or # */}
+        {/* Formatted Editorial Prose with Hover-Portrait Person Linking */}
         <div className="mt-8 border-t border-[#E6E2D8] pt-7">
-          <RichStoryText text={fullText} variant="reader" leadFirstParagraph />
+          <RichStoryText
+            text={fullText}
+            variant="reader"
+            leadFirstParagraph
+            peopleById={peopleById}
+            priorityPeople={linkedPeople}
+            archiveLookup={archiveLookup}
+            lang={lang}
+            onSelectPerson={handleOpenPersonFromReader}
+          />
         </div>
 
-        {/* Linked People Portrait Pills */}
+        {/* Linked People Portrait Pills with HoverPreviewCard */}
         {linkedPeople.length > 0 && (
           <section className="mt-10 border-t border-[#E6E2D8] pt-7">
             <h2 className="text-[11px] font-semibold tracking-[0.12em] text-[#7B756A] uppercase">
@@ -529,31 +704,35 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
               {linkedPeople.map((p) => {
                 const life = formatLifespan(p, lang);
                 return (
-                  <button
+                  <HoverPreviewCard
                     key={p.id}
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onSelectPerson(p.id);
-                    }}
-                    className="group inline-flex items-center gap-2.5 rounded-full border border-[#E6E2D8] bg-white py-1.5 pr-3.5 pl-1.5 text-left transition hover:border-[#1F514C]/45 hover:bg-[#F5F2EB] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1F514C]"
+                    target={{ kind: 'person', id: p.id, personId: p.id, title: personName(p, lang) }}
+                    archive={archiveLookup}
+                    lang={lang}
+                    onActivate={() => handleOpenPersonFromReader(p.id)}
                   >
-                    <PersonAvatar
-                      person={p}
-                      className="h-8 w-8 ring-1 ring-[#E6E2D8]"
-                      textClassName="text-[11px] font-semibold"
-                    />
-                    <span className="min-w-0">
-                      <span className="block truncate text-xs font-medium text-[#1C1A17] group-hover:text-[#1F514C]">
-                        {personName(p, lang)}
-                      </span>
-                      {life && (
-                        <span className="block text-[10.5px] text-[#7B756A] tabular-nums">
-                          {life}
+                    <button
+                      type="button"
+                      onClick={() => handleOpenPersonFromReader(p.id)}
+                      className="group inline-flex items-center gap-2.5 rounded-full border border-[#E6E2D8] bg-white py-1.5 pr-3.5 pl-1.5 text-left transition hover:border-[#1F514C]/45 hover:bg-[#F5F2EB] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1F514C]"
+                    >
+                      <PersonAvatar
+                        person={p}
+                        className="h-8 w-8 ring-1 ring-[#E6E2D8]"
+                        textClassName="text-[11px] font-semibold"
+                      />
+                      <span className="min-w-0">
+                        <span className="block truncate text-xs font-medium text-[#1C1A17] group-hover:text-[#1F514C]">
+                          {personName(p, lang)}
                         </span>
-                      )}
-                    </span>
-                  </button>
+                        {life && (
+                          <span className="block text-[10.5px] text-[#7B756A] tabular-nums">
+                            {life}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  </HoverPreviewCard>
                 );
               })}
             </div>
@@ -649,8 +828,11 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
   onReaderOpenChange,
 }) => {
   const { lang, t } = useLanguage();
+  const { getBranchMeta } = useArchiveConfig();
   const [category, setCategory] = useState<StoryCategory>('all');
   const [branchFilter, setBranchFilter] = useState<BranchGroupKey>('all');
+  const [periodFilter, setPeriodFilter] = useState<PeriodKey>('all');
+  const [traitFilter, setTraitFilter] = useState<TraitFilterKey>('all');
   const [sortBy, setSortBy] = useState<SortKey>('featured');
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
@@ -663,51 +845,74 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
     if (selectedPersonId) setActiveStoryId(null);
   }, [selectedPersonId]);
 
-  const safeStories = useMemo(() => stories ?? [], [stories]);
-  const safePlaces = useMemo(() => places ?? [], [places]);
+  const safeStories = useMemo(() => (stories ?? []) as ExtendedStory[], [stories]);
+  const safePlaces = useMemo(() => (places ?? []) as ExtendedPlace[], [places]);
+
+  const archiveLookup = useMemo<ArchiveLookupContext>(
+    () => ({ peopleById, artifactsById }),
+    [peopleById, artifactsById],
+  );
 
   const markImageFailed = useCallback((url: string) => {
     setFailedImages((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
   }, []);
 
-  // Pre-index places with real historical hero images
-  const placesWithHero = useMemo(() => {
+  // Index all places with real historical images (heroImageUrl / imageUrl / photoUrl)
+  const placesWithImages = useMemo(() => {
     return safePlaces
-      .filter((pl) => !!pl.heroImageUrl)
       .map((pl) => {
+        const urls = Array.from(
+          new Set([pl.heroImageUrl, pl.imageUrl, pl.photoUrl].filter((u): u is string => Boolean(u))),
+        );
+        if (urls.length === 0) return null;
         const tokens = [pl.name, pl.nameNl, pl.nameEn, pl.region]
           .filter((x): x is string => !!x)
           .map((x) => normToken(x.split('(')[0]))
           .filter((x) => x.length >= 4);
         return {
           place: pl,
+          urls,
           tokens: Array.from(new Set(tokens)),
           personSet: new Set(pl.personIds ?? []),
         };
-      });
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
   }, [safePlaces]);
 
-  const branchHeroFallback = useMemo(() => {
-    const map: Partial<Record<LineageBranch, { url: string; caption: string }>> = {};
-    for (const { place } of placesWithHero) {
-      if (place.primaryBranch && !map[place.primaryBranch]) {
-        map[place.primaryBranch] = {
-          url: place.heroImageUrl!,
-          caption: pickLang(lang, place.nameNl, place.nameEn, place.name),
-        };
+  // Index artifacts by personId and by sourceId token for smart story matching
+  const { artifactsByPersonId, artifactsBySourceToken } = useMemo(() => {
+    const byPerson = new Map<string, Artifact[]>();
+    const bySource = new Map<string, Artifact[]>();
+    for (const art of artifactsById.values()) {
+      if (!art.imageUrl) continue;
+      for (const pid of art.linkedPersonIds ?? []) {
+        const list = byPerson.get(pid);
+        if (list) list.push(art);
+        else byPerson.set(pid, [art]);
+      }
+      // Map `scan-src-...` -> `src-...` sourceId linkage when present
+      if (art.id.startsWith('scan-')) {
+        const srcKey = art.id.slice(5);
+        const list = bySource.get(srcKey);
+        if (list) list.push(art);
+        else bySource.set(srcKey, [art]);
+      }
+      if (art.sourceUrl) {
+        const list = bySource.get(art.sourceUrl);
+        if (list) list.push(art);
+        else bySource.set(art.sourceUrl, [art]);
       }
     }
-    return map;
-  }, [placesWithHero, lang]);
+    return { artifactsByPersonId: byPerson, artifactsBySourceToken: bySource };
+  }, [artifactsById]);
 
-  // Enrich all visible stories deterministically
+  // Enrich all visible stories deterministically with ordered candidate visuals
   const enrichedStories = useMemo<EnrichedStory[]>(() => {
     return safeStories.map((story) => {
-      const canonicalBranch = normalizeStoryBranch(story.branch);
+      const canonicalBranch = storyBranch(story, peopleById);
       const linkedPeople = (story.linkedPersonIds ?? [])
         .map((id) => peopleById.get(id))
         .filter((p): p is Person => !!p);
-      const branchGroups = resolveBranchGroups(canonicalBranch, linkedPeople);
       const category = classifyStoryCategory(story);
 
       const localizedBody = pickLang(lang, story.bodyNl, story.bodyEn, story.body);
@@ -716,103 +921,176 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
       const wordCount = plainBody ? plainBody.split(/\s+/).filter(Boolean).length : 0;
       const readingMinutes = estimateReadingMinutes(localizedBody || localizedSummary);
 
-      // Resolve real visual: explicit artifact > thumbnail > verified portrait > matching place > linked person artifact > linked person place > branch place
-      let visual: ResolvedVisual | null = null;
+      // Build ordered visual candidates:
+      // 1. Explicit story.artifactId / story.imageUrl / story.thumbnailUrl
+      // 2. Artifacts matched via story.sourceIds or linked people (closest year, curated first)
+      // 3. Linked place historical images (matched by place/title tokens, then person places)
+      // 4. Verified linked-person portraits (only used in grid if not already shown!)
+      const candidates: ResolvedVisual[] = [];
+      const seenCandidateUrls = new Set<string>();
+      const pushCandidate = (cand: ResolvedVisual) => {
+        if (!cand.url || seenCandidateUrls.has(cand.url)) return;
+        seenCandidateUrls.add(cand.url);
+        candidates.push(cand);
+      };
 
+      // Tier 1: Explicit artifact or story image
       if (story.artifactId) {
         const art = artifactsById.get(story.artifactId);
         if (art?.imageUrl) {
-          visual = {
+          pushCandidate({
             url: art.imageUrl,
             kind: 'artifact',
+            tier: 'explicit',
             caption: pickLang(lang, art.titleNl, art.titleEn, art.title),
             artifactId: art.id,
-          };
+          });
         }
       }
-      if (!visual && story.thumbnailUrl) {
-        visual = {
+      if (story.imageUrl) {
+        pushCandidate({
+          url: story.imageUrl,
+          kind: 'artifact',
+          tier: 'explicit',
+          caption: pickLang(lang, story.titleNl, story.titleEn, story.title),
+        });
+      }
+      if (story.thumbnailUrl) {
+        pushCandidate({
           url: story.thumbnailUrl,
           kind: 'artifact',
+          tier: 'explicit',
           caption: pickLang(lang, story.titleNl, story.titleEn, story.title),
-        };
+        });
       }
-      if (!visual) {
-        for (const p of linkedPeople) {
-          if (p.portrait && p.portraitProvenance?.status !== 'inferred') {
-            visual = {
-              url: p.portrait,
-              kind: 'portrait',
-              caption: personName(p, lang),
-              personId: p.id,
-            };
-            break;
+
+      // Tier 2: Source-matched artifacts & closely dated person-linked artifacts
+      const matchedArtifacts: Artifact[] = [];
+      const seenArtIds = new Set<string>(story.artifactId ? [story.artifactId] : []);
+      for (const sid of story.sourceIds ?? []) {
+        const direct = artifactsById.get(sid);
+        if (direct?.imageUrl && !seenArtIds.has(direct.id)) {
+          seenArtIds.add(direct.id);
+          matchedArtifacts.push(direct);
+        }
+        for (const a of artifactsBySourceToken.get(sid) ?? []) {
+          if (a.imageUrl && !seenArtIds.has(a.id)) {
+            seenArtIds.add(a.id);
+            matchedArtifacts.push(a);
           }
         }
       }
-      if (!visual) {
-        const placeProbe = normToken(
-          `${story.place || ''} ${story.titleNl || story.title} ${story.summaryNl || story.summary}`,
-        );
-        if (placeProbe) {
-          for (const item of placesWithHero) {
-            if (item.tokens.some((tok) => placeProbe.includes(tok))) {
-              visual = {
-                url: item.place.heroImageUrl!,
-                kind: 'place',
-                caption: pickLang(lang, item.place.nameNl, item.place.nameEn, item.place.name),
-              };
-              break;
+      const personLinkedArtifacts: Artifact[] = [];
+      for (const p of linkedPeople) {
+        for (const aid of p.artifactIds ?? []) {
+          const art = artifactsById.get(aid);
+          if (art?.imageUrl && !seenArtIds.has(art.id)) {
+            seenArtIds.add(art.id);
+            personLinkedArtifacts.push(art);
+          }
+        }
+        for (const art of artifactsByPersonId.get(p.id) ?? []) {
+          if (art.imageUrl && !seenArtIds.has(art.id)) {
+            seenArtIds.add(art.id);
+            personLinkedArtifacts.push(art);
+          }
+        }
+      }
+      // Prefer artifacts closely dated to the story year (<= 15 years gap) and curated tier first
+      personLinkedArtifacts.sort((a, b) => {
+        const aGap = story.year && a.year ? Math.abs(a.year - story.year) : 999;
+        const bGap = story.year && b.year ? Math.abs(b.year - story.year) : 999;
+        const aClose = aGap <= 8 ? 0 : aGap <= 25 ? 1 : 2;
+        const bClose = bGap <= 8 ? 0 : bGap <= 25 ? 1 : 2;
+        if (aClose !== bClose) return aClose - bClose;
+        const aCur = a.tier !== 'scan' ? 0 : 1;
+        const bCur = b.tier !== 'scan' ? 0 : 1;
+        if (aCur !== bCur) return aCur - bCur;
+        return aGap - bGap;
+      });
+
+      for (const art of [...matchedArtifacts, ...personLinkedArtifacts.filter((a) => {
+        if (!story.year || !a.year) return a.tier !== 'scan';
+        return Math.abs(a.year - story.year) <= 25;
+      })]) {
+        pushCandidate({
+          url: art.imageUrl,
+          kind: 'artifact',
+          tier: 'source-artifact',
+          caption: pickLang(lang, art.titleNl, art.titleEn, art.title),
+          artifactId: art.id,
+        });
+      }
+
+      // Tier 3: Linked place historical images (place/title token match first, then person places)
+      const placeProbe = normToken(
+        `${story.place || ''} ${story.titleNl || story.title} ${story.summaryNl || story.summary}`,
+      );
+      if (placeProbe) {
+        for (const item of placesWithImages) {
+          if (item.tokens.some((tok) => placeProbe.includes(tok))) {
+            const cap = pickLang(lang, item.place.nameNl, item.place.nameEn, item.place.name);
+            for (const url of item.urls) {
+              pushCandidate({ url, kind: 'place', tier: 'place', caption: cap });
             }
           }
         }
       }
-      if (!visual) {
-        for (const p of linkedPeople) {
-          for (const aid of p.artifactIds ?? []) {
-            const art = artifactsById.get(aid);
-            if (art?.imageUrl) {
-              visual = {
-                url: art.imageUrl,
-                kind: 'artifact',
-                caption: pickLang(lang, art.titleNl, art.titleEn, art.title),
-                artifactId: art.id,
-              };
-              break;
+      for (const p of linkedPeople) {
+        for (const item of placesWithImages) {
+          if (item.personSet.has(p.id)) {
+            const cap = pickLang(lang, item.place.nameNl, item.place.nameEn, item.place.name);
+            for (const url of item.urls) {
+              pushCandidate({ url, kind: 'place', tier: 'place', caption: cap });
             }
           }
-          if (visual) break;
-        }
-      }
-      if (!visual) {
-        for (const p of linkedPeople) {
-          for (const item of placesWithHero) {
-            if (item.personSet.has(p.id)) {
-              visual = {
-                url: item.place.heroImageUrl!,
-                kind: 'place',
-                caption: pickLang(lang, item.place.nameNl, item.place.nameEn, item.place.name),
-              };
-              break;
-            }
-          }
-          if (visual) break;
-        }
-      }
-      if (!visual) {
-        const fb = branchHeroFallback[canonicalBranch];
-        if (fb) {
-          visual = { url: fb.url, kind: 'place', caption: fb.caption };
         }
       }
 
-      const hasMultiParagraph = /\n\s*\n/.test(localizedBody.trim());
+      // Tier 4: Verified portraits of linked people (strictly deduplicated at grid time!)
+      for (const p of linkedPeople) {
+        if (p.portrait && p.portraitProvenance?.status !== 'inferred') {
+          pushCandidate({
+            url: p.portrait,
+            kind: 'portrait',
+            tier: 'portrait',
+            caption: personName(p, lang),
+            personId: p.id,
+          });
+        }
+      }
+
+      const hasArtifact = Boolean(
+        (story.artifactId && artifactsById.has(story.artifactId)) || matchedArtifacts.length > 0,
+      );
+      const sourceIdsCount = (story.sourceIds ?? []).length;
+      const citationText = (story.sourceCitation ?? '').trim();
+      const hasPrimarySource =
+        sourceIdsCount > 0 || (Boolean(citationText) && PRIMARY_SOURCE_CITATION_RE.test(citationText));
+      const sourceCountHint =
+        sourceIdsCount > 0
+          ? sourceIdsCount
+          : citationText
+          ? Math.max(1, citationText.split(/[;·]/).filter((seg) => seg.trim().length > 6).length)
+          : 0;
+
+      const readerVisual = candidates[0] ?? null;
+      const hasMultiParagraph = /\n\n|\*\*|^#{1,4}\s/m.test(story.bodyNl || story.body || '');
       const featuredScore =
-        (story.artifactId && artifactsById.has(story.artifactId) ? 100 : 0) +
+        (hasArtifact ? 140 : 0) +
+        (hasPrimarySource ? 50 : 0) +
+        (readerVisual?.tier === 'explicit'
+          ? 70
+          : readerVisual?.tier === 'source-artifact'
+          ? 50
+          : readerVisual?.tier === 'place'
+          ? 30
+          : readerVisual
+          ? 15
+          : 0) +
         (hasMultiParagraph ? 60 : 0) +
-        (visual ? 30 : 0) +
-        Math.min(20, Math.floor(wordCount / 10)) +
-        Math.min(8, linkedPeople.length * 2);
+        Math.min(240, Math.round(wordCount * 0.4)) +
+        Math.min(40, linkedPeople.length * 6);
 
       const searchHaystack = normToken(
         [
@@ -839,57 +1117,145 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
       return {
         story,
         canonicalBranch,
-        branchGroups,
         category,
         readingMinutes,
         wordCount,
+        hasArtifact,
+        hasPrimarySource,
+        sourceCountHint,
         featuredScore,
         linkedPeople,
-        visual,
+        visualCandidates: candidates,
+        readerVisual,
         searchHaystack,
       };
     });
-  }, [safeStories, peopleById, artifactsById, placesWithHero, branchHeroFallback, lang]);
+  }, [
+    safeStories,
+    peopleById,
+    artifactsById,
+    artifactsByPersonId,
+    artifactsBySourceToken,
+    placesWithImages,
+    lang,
+  ]);
 
-  // Visible branch pills (respects allowedTrees: only show branches with visible stories)
-  const availableBranchGroups = useMemo(() => {
-    const counts = new Map<Exclude<BranchGroupKey, 'all'>, number>();
-    for (const item of enrichedStories) {
-      for (const bg of item.branchGroups) {
-        counts.set(bg, (counts.get(bg) ?? 0) + 1);
-      }
-    }
-    return BRANCH_KEYS.filter((key) => counts.has(key));
-  }, [enrichedStories]);
+  // Visible canonical branches (respects allowedTrees: only show branches with visible stories)
+  const availableBranchOptions = useMemo(() => {
+    const present = new Set(enrichedStories.map((item) => item.canonicalBranch));
+    return TREE_SCOPES.filter((key) => present.has(key)).map((key) => ({
+      key,
+      ...getBranchMeta(key, lang),
+    }));
+  }, [enrichedStories, getBranchMeta, lang]);
 
-  // Stories filtered by branch + search (used for category pill counts)
-  const baseFiltered = useMemo(() => {
+  const matchesSearch = useCallback(
+    (item: EnrichedStory, terms: string[]) =>
+      terms.length === 0 || terms.every((term) => item.searchHaystack.includes(term)),
+    [],
+  );
+
+  const matchesTrait = useCallback((item: EnrichedStory, trait: TraitFilterKey) => {
+    if (trait === 'all') return true;
+    if (trait === 'long') return item.readingMinutes >= 4;
+    if (trait === 'with-artifact') return item.hasArtifact;
+    if (trait === 'primary-sources') return item.hasPrimarySource;
+    return true;
+  }, []);
+
+  const searchTerms = useMemo(() => {
     const q = normToken(deferredQuery);
-    const terms = q ? q.split(' ').filter(Boolean) : [];
-    return enrichedStories.filter((item) => {
-      if (branchFilter !== 'all' && !item.branchGroups.includes(branchFilter)) return false;
-      if (terms.length > 0 && !terms.every((term) => item.searchHaystack.includes(term))) {
-        return false;
-      }
-      return true;
-    });
-  }, [enrichedStories, branchFilter, deferredQuery]);
+    return q ? q.split(' ').filter(Boolean) : [];
+  }, [deferredQuery]);
 
+  // Cross-faceted option counts for each dropdown so every count stays accurate
   const categoryCounts = useMemo(() => {
     const map = new Map<StoryCategory, number>();
-    map.set('all', baseFiltered.length);
-    for (const item of baseFiltered) {
+    const periodFn = PERIOD_BY_KEY.get(periodFilter)?.matches ?? (() => true);
+    let total = 0;
+    for (const item of enrichedStories) {
+      if (branchFilter !== 'all' && item.canonicalBranch !== branchFilter) continue;
+      if (!periodFn(item.story.year)) continue;
+      if (!matchesTrait(item, traitFilter)) continue;
+      if (!matchesSearch(item, searchTerms)) continue;
+      total += 1;
       map.set(item.category, (map.get(item.category) ?? 0) + 1);
     }
+    map.set('all', total);
     return map;
-  }, [baseFiltered]);
+  }, [enrichedStories, branchFilter, periodFilter, traitFilter, searchTerms, matchesTrait, matchesSearch]);
+
+  const branchCounts = useMemo(() => {
+    const map = new Map<BranchGroupKey, number>();
+    const periodFn = PERIOD_BY_KEY.get(periodFilter)?.matches ?? (() => true);
+    let total = 0;
+    for (const item of enrichedStories) {
+      if (category !== 'all' && item.category !== category) continue;
+      if (!periodFn(item.story.year)) continue;
+      if (!matchesTrait(item, traitFilter)) continue;
+      if (!matchesSearch(item, searchTerms)) continue;
+      total += 1;
+      const key = item.canonicalBranch;
+      if (key !== 'core') map.set(key, (map.get(key) ?? 0) + 1);
+    }
+    map.set('all', total);
+    return map;
+  }, [enrichedStories, category, periodFilter, traitFilter, searchTerms, matchesTrait, matchesSearch]);
+
+  const periodCounts = useMemo(() => {
+    const map = new Map<PeriodKey, number>();
+    let total = 0;
+    for (const item of enrichedStories) {
+      if (category !== 'all' && item.category !== category) continue;
+      if (branchFilter !== 'all' && item.canonicalBranch !== branchFilter) continue;
+      if (!matchesTrait(item, traitFilter)) continue;
+      if (!matchesSearch(item, searchTerms)) continue;
+      total += 1;
+      for (const po of PERIOD_OPTIONS) {
+        if (po.key !== 'all' && po.matches(item.story.year)) {
+          map.set(po.key, (map.get(po.key) ?? 0) + 1);
+        }
+      }
+    }
+    map.set('all', total);
+    return map;
+  }, [enrichedStories, category, branchFilter, traitFilter, searchTerms, matchesTrait, matchesSearch]);
+
+  const traitCounts = useMemo(() => {
+    const map = new Map<TraitFilterKey, number>();
+    const periodFn = PERIOD_BY_KEY.get(periodFilter)?.matches ?? (() => true);
+    let total = 0;
+    let longCount = 0;
+    let artifactCount = 0;
+    let primaryCount = 0;
+    for (const item of enrichedStories) {
+      if (category !== 'all' && item.category !== category) continue;
+      if (branchFilter !== 'all' && item.canonicalBranch !== branchFilter) continue;
+      if (!periodFn(item.story.year)) continue;
+      if (!matchesSearch(item, searchTerms)) continue;
+      total += 1;
+      if (item.readingMinutes >= 4) longCount += 1;
+      if (item.hasArtifact) artifactCount += 1;
+      if (item.hasPrimarySource) primaryCount += 1;
+    }
+    map.set('all', total);
+    map.set('long', longCount);
+    map.set('with-artifact', artifactCount);
+    map.set('primary-sources', primaryCount);
+    return map;
+  }, [enrichedStories, category, branchFilter, periodFilter, searchTerms, matchesSearch]);
 
   // Final filtered & sorted catalog
   const filteredStories = useMemo(() => {
-    const list =
-      category === 'all'
-        ? [...baseFiltered]
-        : baseFiltered.filter((item) => item.category === category);
+    const periodFn = PERIOD_BY_KEY.get(periodFilter)?.matches ?? (() => true);
+    const list = enrichedStories.filter((item) => {
+      if (category !== 'all' && item.category !== category) return false;
+      if (branchFilter !== 'all' && item.canonicalBranch !== branchFilter) return false;
+      if (!periodFn(item.story.year)) return false;
+      if (!matchesTrait(item, traitFilter)) return false;
+      if (!matchesSearch(item, searchTerms)) return false;
+      return true;
+    });
 
     list.sort((a, b) => {
       if (sortBy === 'featured') {
@@ -898,7 +1264,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
       }
       if (sortBy === 'longest') {
         if (b.wordCount !== a.wordCount) return b.wordCount - a.wordCount;
-        return (a.story.year || 9999) - (b.story.year || 9999);
+        return b.featuredScore - a.featuredScore;
       }
       if (sortBy === 'oldest') {
         const ay = a.story.year || 9999;
@@ -906,50 +1272,61 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
         if (ay !== by) return ay - by;
         return b.featuredScore - a.featuredScore;
       }
-      if (sortBy === 'newest') {
-        const ay = a.story.year || 0;
-        const by = b.story.year || 0;
-        if (ay !== by) return by - ay;
-        return b.featuredScore - a.featuredScore;
-      }
-      const at = pickLang(lang, a.story.titleNl, a.story.titleEn, a.story.title);
-      const bt = pickLang(lang, b.story.titleNl, b.story.titleEn, b.story.title);
-      return at.localeCompare(bt, lang === 'nl' ? 'nl' : 'en');
+      const ay = a.story.year || 0;
+      const by = b.story.year || 0;
+      if (ay !== by) return by - ay;
+      return b.featuredScore - a.featuredScore;
     });
 
     return list;
-  }, [baseFiltered, category, sortBy, lang]);
+  }, [enrichedStories, category, branchFilter, periodFilter, traitFilter, searchTerms, sortBy, matchesTrait, matchesSearch]);
 
-  // The featured list is already ranked. Give each branch a turn before repeating one.
+  // Lead with the strongest visible story, then favor distinct themes.
   const spotlight = useMemo(() => {
-    const [hero, ...remaining] = filteredStories;
+    if (enrichedStories.length === 0) {
+      return { hero: null as EnrichedStory | null, picks: [] as EnrichedStory[] };
+    }
+    const ranked = [...enrichedStories].sort(
+      (a, b) => b.featuredScore - a.featuredScore || b.wordCount - a.wordCount,
+    );
+
+    const hero = ranked[0] ?? null;
     const picks: EnrichedStory[] = [];
-    if (!hero) return { hero: null, picks };
-    const seen = new Set([hero.canonicalBranch]);
-    for (const item of remaining) {
-      if (seen.has(item.canonicalBranch)) continue;
-      seen.add(item.canonicalBranch);
+    const usedIds = new Set<string>(hero ? [hero.story.id] : []);
+    const usedCategories = new Set<string>(hero ? [hero.category] : []);
+
+    for (const item of ranked) {
+      if (picks.length >= 3) break;
+      if (usedIds.has(item.story.id)) continue;
+      if (!usedCategories.has(item.category)) {
+        picks.push(item);
+        usedIds.add(item.story.id);
+        usedCategories.add(item.category);
+      }
+    }
+    for (const item of ranked) {
+      if (picks.length >= 3) break;
+      if (usedIds.has(item.story.id)) continue;
       picks.push(item);
-      if (picks.length === 3) break;
+      usedIds.add(item.story.id);
     }
-    for (const item of remaining) {
-      if (picks.length === 3) break;
-      if (!picks.includes(item)) picks.push(item);
-    }
+
     return { hero, picks };
-  }, [filteredStories]);
+  }, [enrichedStories]);
 
   // Reset pagination when filters change
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
-  }, [category, branchFilter, sortBy, deferredQuery]);
+  }, [category, branchFilter, periodFilter, traitFilter, sortBy, deferredQuery]);
 
-  const showSpotlight =
-    category === 'all' &&
-    branchFilter === 'all' &&
-    sortBy === 'featured' &&
-    !deferredQuery.trim() &&
-    spotlight.hero !== null;
+  const hasActiveFilter =
+    category !== 'all' ||
+    branchFilter !== 'all' ||
+    periodFilter !== 'all' ||
+    traitFilter !== 'all' ||
+    Boolean(query.trim());
+
+  const showSpotlight = !hasActiveFilter && sortBy === 'featured' && spotlight.hero !== null;
 
   const spotlightIds = useMemo(() => {
     if (!showSpotlight) return new Set<string>();
@@ -959,7 +1336,6 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
     return s;
   }, [showSpotlight, spotlight]);
 
-  // Avoid repeating the 4 spotlight cards right below themselves in the default view
   const gridStories = useMemo(() => {
     if (!showSpotlight) return filteredStories;
     return filteredStories.filter((item) => !spotlightIds.has(item.story.id));
@@ -968,6 +1344,112 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
   const displayedStories = useMemo(
     () => gridStories.slice(0, visibleCount),
     [gridStories, visibleCount],
+  );
+
+  /**
+   * Grid-wide cover deduplication
+   * Assigns every visible Spotlight + Grid card the highest-priority candidate URL not
+   * yet used on an earlier card (explicit artifact > source/person artifact > place > portrait).
+   * Use a typographic plate when no unused image remains.
+   */
+  const cardVisualById = useMemo(() => {
+    const map = new Map<string, ResolvedVisual | null>();
+    const usedUrls = new Set<string>();
+    const ordered: EnrichedStory[] = [];
+    if (showSpotlight && spotlight.hero) {
+      ordered.push(spotlight.hero, ...spotlight.picks);
+    }
+    ordered.push(...displayedStories);
+
+    for (const item of ordered) {
+      let chosen: ResolvedVisual | null = null;
+      for (const cand of item.visualCandidates) {
+        if (failedImages[cand.url]) continue;
+        if (usedUrls.has(cand.url)) continue;
+        chosen = cand;
+        break;
+      }
+      if (chosen) {
+        usedUrls.add(chosen.url);
+      }
+      map.set(item.story.id, chosen);
+    }
+    return map;
+  }, [showSpotlight, spotlight, displayedStories, failedImages]);
+
+  // Dropdown options (uniform shared FilterDropdown)
+  const themeOptions = useMemo<FilterDropdownOption[]>(
+    () =>
+      CATEGORIES.map((c) => ({
+        value: c.key,
+        label: lang === 'nl' ? c.labelNl : c.labelEn,
+        dotColor: c.key === 'all' ? undefined : c.accent,
+        count: categoryCounts.get(c.key) ?? 0,
+      })),
+    [lang, categoryCounts],
+  );
+
+  const branchOptions = useMemo<FilterDropdownOption[]>(
+    () => [
+      {
+        value: 'all',
+        label: t('Alle takken', 'All branches'),
+        count: branchCounts.get('all') ?? 0,
+      },
+      ...availableBranchOptions.map((b) => ({
+        value: b.key,
+        label: b.shortLabel,
+        dotColor: b.color,
+        count: branchCounts.get(b.key) ?? 0,
+      })),
+    ],
+    [availableBranchOptions, branchCounts, lang, t],
+  );
+
+  const periodOptions = useMemo<FilterDropdownOption[]>(
+    () =>
+      PERIOD_OPTIONS.map((p) => ({
+        value: p.key,
+        label: lang === 'nl' ? p.labelNl : p.labelEn,
+        count: periodCounts.get(p.key) ?? 0,
+      })),
+    [lang, periodCounts],
+  );
+
+  const traitOptions = useMemo<FilterDropdownOption[]>(
+    () => [
+      {
+        value: 'all',
+        label: t('Alle verhalen', 'All stories'),
+        count: traitCounts.get('all') ?? 0,
+      },
+      {
+        value: 'long',
+        label: t('Uitgebreide verhalen (4+ min)', 'Long-form stories (4+ min)'),
+        count: traitCounts.get('long') ?? 0,
+      },
+      {
+        value: 'with-artifact',
+        label: t('Met archiefstuk', 'With archival document'),
+        count: traitCounts.get('with-artifact') ?? 0,
+      },
+      {
+        value: 'primary-sources',
+        label: t('Met oorspronkelijke bronnen', 'With primary sources'),
+        count: traitCounts.get('primary-sources') ?? 0,
+      },
+    ],
+    [traitCounts, t],
+  );
+
+  const sortOptions = useMemo<FilterDropdownOption[]>(
+    () => [
+      { value: 'featured', label: t('Uitgelicht', 'Featured') },
+      { value: 'oldest', label: t('Chronologisch (oud → nieuw)', 'Chronological (oldest → newest)') },
+      { value: 'newest', label: t('Chronologisch (nieuw → oud)', 'Chronological (newest → oldest)') },
+      { value: 'longest', label: t('Langste verhalen eerst', 'Longest stories first') },
+    ],
+    [t],
   );
 
   // Reader modal navigation list & current story
@@ -1002,20 +1484,100 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
     return min === max ? String(min) : `${min} – ${max}`;
   }, [enrichedStories]);
 
-  const hasActiveFilter = category !== 'all' || branchFilter !== 'all' || Boolean(query.trim());
-
   const resetFilters = () => {
     setCategory('all');
     setBranchFilter('all');
+    setPeriodFilter('all');
+    setTraitFilter('all');
     setQuery('');
     setSortBy('featured');
+  };
+
+  /** Reusable interactive person strip for story cards with HoverPreviewCard + click-through. */
+  const renderCardPeople = (
+    linkedPeople: Person[],
+    canonicalBranch: LineageBranch,
+    maxShown: number,
+  ) => {
+    if (linkedPeople.length === 0) {
+      return (
+        <span className="inline-flex items-center gap-1.5 truncate text-[11.5px] text-[#7B756A]">
+          <span
+            className="h-2 w-2 shrink-0 rounded-full"
+            style={{ backgroundColor: getBranchMeta(canonicalBranch, lang).color }}
+          />
+          {getBranchMeta(canonicalBranch, lang).shortLabel}
+        </span>
+      );
+    }
+
+    const shown = linkedPeople.slice(0, maxShown);
+    const extra = linkedPeople.length - shown.length;
+
+    return (
+      <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex shrink-0 -space-x-1.5">
+          {shown.map((p) => (
+            <HoverPreviewCard
+              key={p.id}
+              target={{ kind: 'person', id: p.id, personId: p.id, title: personName(p, lang) }}
+              archive={archiveLookup}
+              lang={lang}
+              onActivate={() => onSelectPerson(p.id)}
+            >
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectPerson(p.id);
+                }}
+                aria-label={personName(p, lang)}
+                className="relative block rounded-full transition hover:z-10 hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1F514C]"
+              >
+                <PersonAvatar
+                  person={p}
+                  className="h-6 w-6 border-2 border-white"
+                  textClassName="text-[9px] font-semibold"
+                />
+              </button>
+            </HoverPreviewCard>
+          ))}
+        </div>
+        <div className="flex min-w-0 items-center truncate text-[11.5px] text-[#6B665D]">
+          {shown.map((p, idx) => (
+            <React.Fragment key={p.id}>
+              {idx > 0 && <span aria-hidden="true" className="shrink-0 pr-1">,</span>}
+              <HoverPreviewCard
+                target={{ kind: 'person', id: p.id, personId: p.id, title: personName(p, lang) }}
+                archive={archiveLookup}
+                lang={lang}
+                onActivate={() => onSelectPerson(p.id)}
+                className="min-w-0 truncate"
+              >
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectPerson(p.id);
+                  }}
+                  className="max-w-full truncate text-left transition hover:text-[#1F514C] hover:underline"
+                >
+                  {personName(p, lang)}
+                </button>
+              </HoverPreviewCard>
+            </React.Fragment>
+          ))}
+          {extra > 0 && <span className="ml-1 shrink-0 text-[#8C867B]">+{extra}</span>}
+        </div>
+      </div>
+    );
   };
 
   return (
     <div className="relative h-full w-full overflow-y-auto bg-[#F9F8F4] pt-20 pb-32 text-[#1C1A17] sm:pt-24">
       <div className="mx-auto max-w-6xl px-4 sm:px-8">
         {/* Museum Reading-Room Masthead */}
-        <header className="pb-7 sm:pb-9">
+        <header className="pb-6 sm:pb-8">
           <p className="text-[11px] font-semibold tracking-[0.16em] text-[#6B665D] uppercase">
             {t('Familieverhalen · Leeszaal', 'Family Stories · Reading Room')}
           </p>
@@ -1026,12 +1588,12 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
               </h1>
               <p className="mt-2 max-w-2xl text-[14px] leading-relaxed text-[#5C5850] sm:text-[15px]">
                 {t(
-                  'Volg een familietak of kies een thema. Bij elk verhaal vind je de mensen en de stukken uit het archief die erbij horen.',
-                  'Follow a family branch or choose a theme. Each story brings together the people involved and the records they left behind.',
+                  'Verken de verhalen per thema of familietak en bekijk de bronnen achter elk verhaal.',
+                  'Explore stories by theme or family branch and follow the sources behind each one.',
                 )}
               </p>
             </div>
-            <div className="flex shrink-0 items-center gap-3 text-xs text-[#7B756A] tabular-nums">
+            <div className="flex shrink-0 items-center gap-2.5 text-xs text-[#7B756A] tabular-nums">
               <span className="rounded-full border border-[#E6E2D8] bg-white px-3 py-1 font-medium text-[#4C4840]">
                 {enrichedStories.length} {t('verhalen', 'stories')}
               </span>
@@ -1043,6 +1605,176 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
             </div>
           </div>
         </header>
+
+        {/* Uniform Sleek Dropdown Filter Toolbar (matches Places, Artifacts, Timeline, Chronicle) */}
+        <section
+          ref={catalogRef}
+          aria-label={t('Filter en zoek verhalen', 'Filter and search stories')}
+          className="mb-8 sm:mb-10"
+        >
+          <div className="rounded-2xl border border-[#E6E2D8] bg-white/95 p-3 shadow-[0_2px_14px_rgba(28,25,20,0.04)]">
+            <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center">
+              {/* Live Search Input */}
+              <div className="relative flex-1 lg:min-w-[220px]">
+                <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#8C867B]" />
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={t(
+                    'Zoek titel, persoon, plaats of bron…',
+                    'Search title, person, place or source…',
+                  )}
+                  aria-label={t('Zoek verhalen', 'Search stories')}
+                  className="h-10 w-full rounded-xl border border-[#E4DFD5] bg-[#FDFCF9] pr-9 pl-9 text-xs text-[#1C1A17] placeholder:text-[#7B756A] [&::-webkit-search-cancel-button]:hidden focus:border-[#1F514C] focus:bg-white focus:outline-none sm:h-9"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => setQuery('')}
+                    aria-label={t('Wis zoekopdracht', 'Clear search')}
+                    className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded-full p-1.5 text-[#6B665D] hover:bg-[#EFECE4] hover:text-[#1C1A17]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {/* 5 Uniform FilterDropdown Controls */}
+              <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center lg:flex-nowrap">
+                <FilterDropdown
+                  label={t('Thema', 'Theme')}
+                  ariaLabel={t('Filter op thema', 'Filter by theme')}
+                  icon={<BookOpen className="h-3.5 w-3.5" />}
+                  options={themeOptions}
+                  value={category}
+                  onChange={(v) => setCategory(v as StoryCategory)}
+                  allValue="all"
+                  panelTitle={t('Thema', 'Theme')}
+                  clearLabel={t('Alle', 'All')}
+                  className="sm:w-auto sm:max-w-[195px]"
+                />
+
+                {availableBranchOptions.length > 0 && (
+                  <FilterDropdown
+                    label={t('Familietak', 'Branch')}
+                    ariaLabel={t('Filter op familietak', 'Filter by family branch')}
+                    icon={<GitBranch className="h-3.5 w-3.5" />}
+                    options={branchOptions}
+                    value={branchFilter}
+                    onChange={(v) => setBranchFilter(v as BranchGroupKey)}
+                    allValue="all"
+                    panelTitle={t('Familietak', 'Family branch')}
+                    clearLabel={t('Alle', 'All')}
+                    className="sm:w-auto sm:max-w-[195px]"
+                  />
+                )}
+
+                <FilterDropdown
+                  label={t('Periode', 'Era')}
+                  ariaLabel={t('Filter op periode', 'Filter by era')}
+                  icon={<Calendar className="h-3.5 w-3.5" />}
+                  options={periodOptions}
+                  value={periodFilter}
+                  onChange={(v) => setPeriodFilter(v as PeriodKey)}
+                  allValue="all"
+                  panelTitle={t('Periode', 'Time period')}
+                  clearLabel={t('Alle', 'All')}
+                  className="sm:w-auto sm:max-w-[175px]"
+                />
+
+                <FilterDropdown
+                  label={t('Kenmerk', 'Type')}
+                  ariaLabel={t('Filter op kenmerk', 'Filter by story type')}
+                  icon={<SlidersHorizontal className="h-3.5 w-3.5" />}
+                  options={traitOptions}
+                  value={traitFilter}
+                  onChange={(v) => setTraitFilter(v as TraitFilterKey)}
+                  allValue="all"
+                  panelTitle={t('Kenmerk / type', 'Story type')}
+                  clearLabel={t('Alle', 'All')}
+                  align="right"
+                  className="sm:w-auto sm:max-w-[195px]"
+                />
+
+                <FilterDropdown
+                  label={t('Sorteren', 'Sort')}
+                  ariaLabel={t('Sorteer verhalen', 'Sort stories')}
+                  icon={<ArrowUpDown className="h-3.5 w-3.5" />}
+                  options={sortOptions}
+                  value={sortBy}
+                  onChange={(v) => setSortBy(v as SortKey)}
+                  allValue="featured"
+                  panelTitle={t('Sorteren', 'Sort by')}
+                  clearLabel={t('Uitgelicht', 'Featured')}
+                  align="right"
+                  className="col-span-2 sm:col-span-1 sm:w-auto sm:max-w-[205px]"
+                />
+              </div>
+            </div>
+
+            {/* Active Removable Filter Chips + 1-Click Reset */}
+            {(hasActiveFilter || sortBy !== 'featured') && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#F0ECE3] pt-2.5">
+                {category !== 'all' && (
+                  <FilterActiveChip
+                    label={
+                      lang === 'nl'
+                        ? CATEGORY_BY_KEY.get(category)?.labelNl || category
+                        : CATEGORY_BY_KEY.get(category)?.labelEn || category
+                    }
+                    dotColor={CATEGORY_BY_KEY.get(category)?.accent}
+                    removeLabel={t('Verwijder themafilter', 'Remove theme filter')}
+                    onRemove={() => setCategory('all')}
+                  />
+                )}
+                {branchFilter !== 'all' && (
+                  <FilterActiveChip
+                    label={getBranchMeta(branchFilter, lang).shortLabel}
+                    dotColor={getBranchMeta(branchFilter, lang).color}
+                    removeLabel={t('Verwijder takfilter', 'Remove branch filter')}
+                    onRemove={() => setBranchFilter('all')}
+                  />
+                )}
+                {periodFilter !== 'all' && (
+                  <FilterActiveChip
+                    label={
+                      lang === 'nl'
+                        ? PERIOD_BY_KEY.get(periodFilter)?.labelNl || periodFilter
+                        : PERIOD_BY_KEY.get(periodFilter)?.labelEn || periodFilter
+                    }
+                    removeLabel={t('Verwijder periodefilter', 'Remove era filter')}
+                    onRemove={() => setPeriodFilter('all')}
+                  />
+                )}
+                {traitFilter !== 'all' && (
+                  <FilterActiveChip
+                    label={
+                      traitOptions.find((o) => o.value === traitFilter)?.label || traitFilter
+                    }
+                    removeLabel={t('Verwijder kenmerkfilter', 'Remove type filter')}
+                    onRemove={() => setTraitFilter('all')}
+                  />
+                )}
+                {query.trim() && (
+                  <FilterActiveChip
+                    label={`“${query.trim()}”`}
+                    removeLabel={t('Wis zoekopdracht', 'Clear search')}
+                    onRemove={() => setQuery('')}
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="ml-auto inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium text-[#1F514C] transition hover:bg-[#F1F5F2]"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  {t('Wis filters', 'Clear filters')}
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
 
         {/* Featured / Uitgelicht Editorial Spotlight (default view) */}
         {showSpotlight && spotlight.hero && (
@@ -1060,7 +1792,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
               </span>
             </div>
 
-            {/* Hero Spotlight Feature Card */}
+            {/* #1 Hero Spotlight Feature Card */}
             {(() => {
               const hero = spotlight.hero;
               const hTitle = pickLang(lang, hero.story.titleNl, hero.story.titleEn, hero.story.title);
@@ -1070,9 +1802,8 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
               );
               const hCat = CATEGORY_BY_KEY.get(hero.category);
               const hEra = formatCompactEra(hero.story, lang);
-              const hHasImg = hero.visual && !failedImages[hero.visual.url];
-              // Portrait scans are square or upright; a landscape frame would cut off the chin
-              const hIsPortrait = Boolean(hHasImg) && hero.visual?.kind === 'portrait';
+              const hVisual = cardVisualById.get(hero.story.id) ?? null;
+              const hIsPortrait = hVisual?.kind === 'portrait';
               return (
                 <article
                   onClick={() => setActiveStoryId(hero.story.id)}
@@ -1093,32 +1824,37 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                   <div
                     className={`relative w-full overflow-hidden bg-[#EFECE4] ${
                       hIsPortrait
-                        ? 'aspect-square sm:aspect-[5/4] md:aspect-auto md:min-h-[400px]'
+                        ? 'aspect-square sm:aspect-[5/4] md:aspect-auto md:min-h-[380px]'
                         : 'aspect-[4/3] sm:aspect-[16/10] lg:aspect-auto lg:min-h-[340px]'
                     }`}
                   >
-                    {hHasImg && hero.visual ? (
+                    {hVisual ? (
                       <img
-                        src={hero.visual.url}
-                        alt={hero.visual.caption}
-                        onError={() => markImageFailed(hero.visual!.url)}
+                        src={hVisual.url}
+                        alt={hVisual.caption}
+                        decoding="async"
+                        onError={() => markImageFailed(hVisual.url)}
                         className={`absolute inset-0 h-full w-full object-cover transition duration-700 group-hover:scale-[1.03] ${
-                          hero.visual.kind === 'portrait' ? 'object-[center_35%]' : 'object-center'
+                          hVisual.kind === 'portrait' ? 'object-[center_32%]' : 'object-center'
                         }`}
                       />
                     ) : (
-                      <div className="absolute inset-0 flex items-center justify-center bg-[#EFECE4] text-[#9A9488]">
-                        <BookOpen className="h-10 w-10" />
+                      <div className="absolute inset-0">
+                        <EditorialCardPlate entry={hero} lang={lang} t={t} />
                       </div>
                     )}
-                    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#1C1A17]/40 to-transparent" />
-                    <span className="absolute top-3.5 left-3.5 inline-flex items-center gap-1.5 rounded-full bg-[#FAF9F5]/94 px-3 py-1 text-[11px] font-semibold text-[#1C1A17] backdrop-blur-xs">
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{ backgroundColor: hCat?.accent || '#1C1A17' }}
-                      />
-                      {lang === 'nl' ? hCat?.labelNl : hCat?.labelEn}
-                    </span>
+                    {hVisual && (
+                      <>
+                        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-[#1C1A17]/40 to-transparent" />
+                        <span className="absolute top-3.5 left-3.5 inline-flex items-center gap-1.5 rounded-full bg-[#FAF9F5]/94 px-3 py-1 text-[11px] font-semibold text-[#1C1A17] backdrop-blur-xs">
+                          <span
+                            className="h-2 w-2 rounded-full"
+                            style={{ backgroundColor: hCat?.accent || '#1C1A17' }}
+                          />
+                          {lang === 'nl' ? hCat?.labelNl : hCat?.labelEn}
+                        </span>
+                      </>
+                    )}
                   </div>
 
                   <div className="flex flex-col justify-between p-6 sm:p-8">
@@ -1127,9 +1863,9 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                         <span className="inline-flex items-center gap-1.5 font-medium text-[#4C4840]">
                           <span
                             className="h-2 w-2 rounded-full"
-                            style={{ backgroundColor: BRANCH_PALETTE[hero.canonicalBranch].accent }}
+                            style={{ backgroundColor: getBranchMeta(hero.canonicalBranch, lang).color }}
                           />
-                          {BRANCH_LABELS[hero.canonicalBranch][lang]}
+                          {getBranchMeta(hero.canonicalBranch, lang).shortLabel}
                         </span>
                         {hEra && (
                           <>
@@ -1147,9 +1883,9 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                           </>
                         )}
                         <span aria-hidden="true">·</span>
-                        <span className="inline-flex items-center gap-1">
+                        <span className="inline-flex items-center gap-1 tabular-nums">
                           <Clock className="h-3 w-3" />
-                          {hero.readingMinutes} min
+                          {hero.readingMinutes} {t('min lezen', 'min read')}
                         </span>
                       </div>
 
@@ -1163,32 +1899,10 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                     </div>
 
                     <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[#F0ECE3] pt-4">
-                      <div className="flex min-w-0 items-center gap-2">
-                        {hero.linkedPeople.slice(0, 3).map((p) => (
-                          <span key={p.id} className="inline-flex items-center gap-1.5">
-                            <PersonAvatar
-                              person={p}
-                              className="h-7 w-7 ring-1 ring-[#E6E2D8]"
-                              textClassName="text-[10px] font-semibold"
-                            />
-                            {hero.linkedPeople.length === 1 && (
-                              <span className="truncate text-xs font-medium text-[#4C4840]">
-                                {personName(p, lang)}
-                              </span>
-                            )}
-                          </span>
-                        ))}
-                        {hero.linkedPeople.length > 1 && (
-                          <span className="truncate text-xs text-[#6B665D]">
-                            {hero.linkedPeople
-                              .slice(0, 2)
-                              .map((p) => personName(p, lang))
-                              .join(', ')}
-                            {hero.linkedPeople.length > 2 ? ` +${hero.linkedPeople.length - 2}` : ''}
-                          </span>
-                        )}
+                      <div className="min-w-0 flex-1">
+                        {renderCardPeople(hero.linkedPeople, hero.canonicalBranch, 2)}
                       </div>
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-[#1F514C] px-4 py-2 text-xs font-medium text-white transition group-hover:bg-[#173E3A]">
+                      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#1F514C] px-4 py-2 text-xs font-medium text-white transition group-hover:bg-[#173E3A]">
                         {t('Lees verhaal', 'Read story')}
                         <ArrowRight className="h-3.5 w-3.5 transition group-hover:translate-x-0.5" />
                       </span>
@@ -1209,7 +1923,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                   );
                   const sCat = CATEGORY_BY_KEY.get(item.category);
                   const sEra = formatCompactEra(item.story, lang);
-                  const sHasImg = item.visual && !failedImages[item.visual.url];
+                  const sVisual = cardVisualById.get(item.story.id) ?? null;
                   return (
                     <article
                       key={item.story.id}
@@ -1225,20 +1939,19 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                       className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-[#E6E2D8] bg-white shadow-[0_3px_14px_rgba(28,25,20,0.04)] transition hover:-translate-y-0.5 hover:border-[#D4CCBD] hover:shadow-[0_8px_22px_rgba(28,25,20,0.08)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1F514C]"
                     >
                       <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#EFECE4]">
-                        {sHasImg && item.visual ? (
+                        {sVisual ? (
                           <img
-                            src={item.visual.url}
-                            alt={item.visual.caption}
+                            src={sVisual.url}
+                            alt={sVisual.caption}
                             loading="lazy"
-                            onError={() => markImageFailed(item.visual!.url)}
+                            decoding="async"
+                            onError={() => markImageFailed(sVisual.url)}
                             className={`h-full w-full object-cover transition duration-500 group-hover:scale-[1.03] ${
-                              item.visual.kind === 'portrait' ? 'object-[center_25%]' : 'object-center'
+                              sVisual.kind === 'portrait' ? 'object-[center_25%]' : 'object-center'
                             }`}
                           />
                         ) : (
-                          <div className="flex h-full w-full items-center justify-center text-[#A39E93]">
-                            <BookOpen className="h-7 w-7" />
-                          </div>
+                          <EditorialCardPlate entry={item} lang={lang} t={t} />
                         )}
                       </div>
                       <div className="flex flex-1 flex-col justify-between p-4 sm:p-5">
@@ -1267,11 +1980,11 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                             {sSummary}
                           </p>
                         </div>
-                        <div className="mt-3.5 flex items-center justify-between pt-2 text-[11.5px] font-medium text-[#1F514C]">
-                          <span className="truncate text-[#7B756A]">
-                            {(item.linkedPeople[0] && personName(item.linkedPeople[0], lang)) || item.story.place || ''}
-                          </span>
-                          <span className="inline-flex shrink-0 items-center gap-1">
+                        <div className="mt-3.5 flex items-center justify-between gap-2 border-t border-[#F2EFE8] pt-3">
+                          <div className="min-w-0 flex-1">
+                            {renderCardPeople(item.linkedPeople, item.canonicalBranch, 1)}
+                          </div>
+                          <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] font-medium text-[#1F514C]">
                             {t('Lezen', 'Read')}
                             <ArrowRight className="h-3 w-3 transition group-hover:translate-x-0.5" />
                           </span>
@@ -1285,168 +1998,23 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
           </section>
         )}
 
-        {/* Thematic Category Navigation + Branch Pills + Search & Sort Controls */}
-        <section ref={catalogRef} aria-label={t('Filter en zoek verhalen', 'Filter and search stories')}>
-          {/* Thematic Category Strip */}
-          <div className="no-scrollbar -mx-4 flex items-center gap-1.5 overflow-x-auto px-4 pb-2 sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0">
-            {CATEGORIES.map((cat) => {
-              const Icon = cat.icon;
-              const active = category === cat.key;
-              const count = categoryCounts.get(cat.key) ?? 0;
-              return (
-                <button
-                  key={cat.key}
-                  type="button"
-                  onClick={() => setCategory(cat.key)}
-                  aria-pressed={active}
-                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-medium whitespace-nowrap transition ${
-                    active
-                      ? 'border-[#1C1A17] bg-[#1C1A17] text-[#FAF9F5] shadow-xs'
-                      : 'border-[#E6E2D8] bg-white text-[#4C4840] hover:border-[#CBC4B6] hover:text-[#1C1A17]'
-                  }`}
-                >
-                  <Icon
-                    className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-[#EFECE4]' : 'text-[#8C867B]'}`}
-                  />
-                  <span>{lang === 'nl' ? cat.labelNl : cat.labelEn}</span>
-                  <span
-                    className={`ml-0.5 rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
-                      active ? 'bg-white/15 text-[#FAF9F5]' : 'bg-[#F4F2EC] text-[#7B756A]'
-                    }`}
-                  >
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Search, Branch Filter & Sort Toolbar */}
-          <div className="mt-3.5 flex flex-col gap-2.5 rounded-2xl border border-[#E6E2D8] bg-white/90 p-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-            {/* Search Input */}
-            <div className="relative flex-1 sm:min-w-[240px] sm:max-w-sm">
-              <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#8C867B]" />
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={t(
-                  'Zoek titel, persoon of plaats…',
-                  'Search title, person or place…',
+        {/* Section Result Header */}
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs text-[#7B756A]">
+          <p>
+            {showSpotlight
+              ? t(
+                  `Meer verhalen uit het archief (${gridStories.length})`,
+                  `More stories from the archive (${gridStories.length})`,
+                )
+              : t(
+                  `${filteredStories.length} ${filteredStories.length === 1 ? 'verhaal' : 'verhalen'} gevonden`,
+                  `${filteredStories.length} ${filteredStories.length === 1 ? 'story' : 'stories'} found`,
                 )}
-                aria-label={t('Zoek verhalen', 'Search stories')}
-                className="w-full rounded-full border border-[#E6E2D8] bg-[#FAF9F5] py-2 pr-9 pl-9 text-xs text-[#1C1A17] placeholder:text-[#7B756A] [&::-webkit-search-cancel-button]:hidden focus:border-[#1F514C] focus:bg-white focus:outline-none"
-              />
-              {query && (
-                <button
-                  type="button"
-                  onClick={() => setQuery('')}
-                  aria-label={t('Wis zoekopdracht', 'Clear search')}
-                  className="absolute top-1/2 right-1 -translate-y-1/2 rounded-full p-2 text-[#6B665D] hover:bg-[#EFECE4] hover:text-[#1C1A17]"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-
-            {/* Branch Filter Pills (only visible branches) */}
-            {availableBranchGroups.length > 1 && (
-              <div className="no-scrollbar flex items-center gap-1 overflow-x-auto">
-                <button
-                  type="button"
-                  onClick={() => setBranchFilter('all')}
-                  aria-pressed={branchFilter === 'all'}
-                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition ${
-                    branchFilter === 'all'
-                      ? 'bg-[#EFECE4] text-[#1C1A17]'
-                      : 'text-[#6B665D] hover:bg-[#F7F5EF] hover:text-[#1C1A17]'
-                  }`}
-                >
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#4A463F]" />
-                  {t('Alle takken', 'All branches')}
-                </button>
-                {availableBranchGroups.map((bgKey) => {
-                  const cfg = BRANCH_PALETTE[bgKey];
-                  const active = branchFilter === bgKey;
-                  return (
-                    <button
-                      key={bgKey}
-                      type="button"
-                      onClick={() => setBranchFilter(bgKey)}
-                      style={active ? { backgroundColor: cfg.tint, color: cfg.accent } : undefined}
-                      aria-pressed={active}
-                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition ${
-                        active
-                          ? 'bg-[#EFECE4] text-[#1C1A17]'
-                          : 'text-[#6B665D] hover:bg-[#F7F5EF] hover:text-[#1C1A17]'
-                      }`}
-                    >
-                      <span
-                        className="h-1.5 w-1.5 rounded-full"
-                        style={{ backgroundColor: cfg.accent }}
-                      />
-                      {BRANCH_LABELS[bgKey][lang]}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Sort Dropdown */}
-            <div className="flex items-center gap-2 self-end sm:self-auto">
-              <label
-                htmlFor="stories-sort"
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#7B756A]"
-              >
-                <ArrowUpDown className="h-3 w-3" />
-                <span className="hidden md:inline">{t('Sorteren', 'Sort')}</span>
-              </label>
-              <div className="relative">
-                <select
-                  id="stories-sort"
-                  value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as SortKey)}
-                  className="appearance-none rounded-full border border-[#E6E2D8] bg-[#FAF9F5] py-2 pr-8 pl-3.5 text-xs font-medium text-[#1C1A17] focus:border-[#1F514C] focus:outline-none"
-                >
-                  <option value="featured">{t('Uitgelicht', 'Featured')}</option>
-                  <option value="longest">{t('Meest uitgebreid', 'Longest')}</option>
-                  <option value="oldest">{t('Oud → Nieuw', 'Oldest first')}</option>
-                  <option value="newest">{t('Nieuw → Oud', 'Newest first')}</option>
-                  <option value="title">{t('Titel A–Z', 'Title A–Z')}</option>
-                </select>
-                <ChevronDown className="pointer-events-none absolute top-1/2 right-3 h-3 w-3 -translate-y-1/2 text-[#6B665D]" />
-              </div>
-            </div>
-          </div>
-
-          {/* Result Count & Active Filter Reset */}
-          <div className="mt-5 mb-4 flex flex-wrap items-center justify-between gap-2 text-xs text-[#7B756A]">
-            <p>
-              {showSpotlight && gridStories.length > 0
-                ? t(
-                    `Meer verhalen uit het archief (${gridStories.length})`,
-                    `More stories from the archive (${gridStories.length})`,
-                  )
-                : t(
-                    `${filteredStories.length} ${filteredStories.length === 1 ? 'verhaal' : 'verhalen'} gevonden`,
-                    `${filteredStories.length} ${filteredStories.length === 1 ? 'story' : 'stories'} found`,
-                  )}
-            </p>
-            {hasActiveFilter && (
-              <button
-                type="button"
-                onClick={resetFilters}
-                className="inline-flex items-center gap-1.5 font-medium text-[#1F514C] hover:underline"
-              >
-                <RotateCcw className="h-3 w-3" />
-                {t('Filters wissen', 'Reset filters')}
-              </button>
-            )}
-          </div>
-        </section>
+          </p>
+        </div>
 
         {/* Story Cards Editorial Grid */}
-        {filteredStories.length === 0 ? (
+        {displayedStories.length === 0 ? (
           <div className="rounded-2xl border border-[#E6E2D8] bg-white px-6 py-16 text-center">
             <BookOpen className="mx-auto h-8 w-8 text-[#B5AEA0]" />
             <p className="mt-3 font-serif-editorial text-xl text-[#4C4840] italic">
@@ -1470,8 +2038,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
           <>
             <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
               {displayedStories.map((item) => {
-                const { story, canonicalBranch, category: itemCat, readingMinutes, linkedPeople, visual } =
-                  item;
+                const { story, canonicalBranch, category: itemCat, readingMinutes, linkedPeople } = item;
                 const title = pickLang(lang, story.titleNl, story.titleEn, story.title);
                 const teaser = stripStoryMarkdown(
                   pickLang(lang, story.summaryNl, story.summaryEn, story.summary) ||
@@ -1479,9 +2046,8 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                 );
                 const catMeta = CATEGORY_BY_KEY.get(itemCat);
                 const era = formatCompactEra(story, lang);
-                const hasImg = visual && !failedImages[visual.url];
-                const branchColor = BRANCH_PALETTE[canonicalBranch].accent;
-                const extraPeople = linkedPeople.length - 2;
+                const visual = cardVisualById.get(story.id) ?? null;
+                const branchColor = getBranchMeta(canonicalBranch, lang).color;
 
                 return (
                   <article
@@ -1497,27 +2063,23 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                     tabIndex={0}
                     className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-[#E6E2D8] bg-white shadow-[0_2px_12px_rgba(28,25,20,0.035)] transition hover:-translate-y-0.5 hover:border-[#D4CCBD] hover:shadow-[0_10px_26px_rgba(28,25,20,0.075)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1F514C]"
                   >
-                    {/* Visual Thumbnail */}
+                    {/* Unique Visual Thumbnail OR Museum-Editorial Typographic Cover Plate */}
                     <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#F2EFE8]">
-                      {hasImg && visual ? (
+                      {visual ? (
                         <img
                           src={visual.url}
                           alt={visual.caption}
                           loading="lazy"
+                          decoding="async"
                           onError={() => markImageFailed(visual.url)}
                           className={`h-full w-full object-cover transition duration-500 group-hover:scale-[1.03] ${
                             visual.kind === 'portrait' ? 'object-[center_25%]' : 'object-center'
                           }`}
                         />
                       ) : (
-                        <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-[#A39E93]">
-                          <BookOpen className="h-6 w-6" />
-                          <span className="text-[10px] tracking-wider uppercase">
-                            {BRANCH_LABELS[canonicalBranch][lang]}
-                          </span>
-                        </div>
+                        <EditorialCardPlate entry={item} lang={lang} t={t} />
                       )}
-                      {story.artifactId && (
+                      {visual && (story.artifactId || visual.kind === 'artifact') && (
                         <span className="pointer-events-none absolute top-2.5 right-2.5 inline-flex items-center gap-1 rounded-full bg-[#1C1A17]/75 px-2 py-0.5 text-[10px] font-medium text-[#FAF9F5] backdrop-blur-xs">
                           <FileText className="h-2.5 w-2.5" />
                           {t('Archiefstuk', 'Document')}
@@ -1565,38 +2127,10 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                         </p>
                       </div>
 
-                      {/* Linked People + Read Cue */}
+                      {/* Linked People (HoverPreviewCard + Click-Through) + Read Cue */}
                       <div className="mt-4 flex items-center justify-between gap-2 border-t border-[#F2EFE8] pt-3.5">
-                        <div className="flex min-w-0 items-center gap-2">
-                          {linkedPeople.length > 0 ? (
-                            <>
-                              <div className="flex shrink-0 -space-x-1.5">
-                                {linkedPeople.slice(0, 2).map((p) => (
-                                  <PersonAvatar
-                                    key={p.id}
-                                    person={p}
-                                    className="h-6 w-6 border-2 border-white"
-                                    textClassName="text-[9px] font-semibold"
-                                  />
-                                ))}
-                              </div>
-                              <span className="truncate text-[11.5px] text-[#6B665D]">
-                                {linkedPeople
-                                  .slice(0, 2)
-                                  .map((p) => personName(p, lang))
-                                  .join(', ')}
-                                {extraPeople > 0 ? ` +${extraPeople}` : ''}
-                              </span>
-                            </>
-                          ) : (
-                            <span className="inline-flex items-center gap-1.5 truncate text-[11.5px] text-[#7B756A]">
-                              <span
-                                className="h-2 w-2 shrink-0 rounded-full"
-                                style={{ backgroundColor: branchColor }}
-                              />
-                              {BRANCH_LABELS[canonicalBranch][lang]}
-                            </span>
-                          )}
+                        <div className="min-w-0 flex-1">
+                          {renderCardPeople(linkedPeople, canonicalBranch, 2)}
                         </div>
                         <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] font-medium text-[#1F514C]">
                           {t('Lezen', 'Read')}
@@ -1636,7 +2170,9 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
           totalCount={filteredStories.length}
           prevEntry={prevEntry}
           nextEntry={nextEntry}
+          peopleById={peopleById}
           artifactsById={artifactsById}
+          archiveLookup={archiveLookup}
           onClose={() => setActiveStoryId(null)}
           onNavigate={setActiveStoryId}
           onSelectPerson={onSelectPerson}

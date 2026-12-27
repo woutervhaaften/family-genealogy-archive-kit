@@ -1,3 +1,4 @@
+import { getArchivistName, useArchiveConfig } from '../../utils/archiveConfig';
 import React from 'react';
 import {
   CheckCircle2,
@@ -63,6 +64,8 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
   onReconnect,
   onEndVoice,
 }) => {
+  const { site } = useArchiveConfig();
+  const archivistName = getArchivistName(site, lang);
   // Smooth reactive ring scale driven by live RMS amplitude
   const activeLevel = phase === 'speaking' ? speakerLevel : phase === 'listening' ? micLevel : 0;
   const outerScale = 1 + Math.min(0.28, activeLevel * 0.35);
@@ -195,8 +198,9 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
             }`}
           />
           <img
-            src="/archivist-avatar.svg"
-            alt={lang === 'nl' ? 'Archivaris' : 'Archivist'}
+            src={site.archivist.avatarUrl || '/archivist-avatar.svg'}
+            alt={archivistName}
+            decoding="async"
             className="relative w-26 h-26 rounded-full object-cover shadow-[0_12px_32px_rgba(27,25,23,0.2)] ring-4 ring-white"
           />
         </div>

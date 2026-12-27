@@ -1,3 +1,4 @@
+import type { ArchiveBranchConfig } from './archiveConfig';
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { Lang, LineageBranch } from '../types/genealogy';
 
@@ -102,7 +103,7 @@ export const BRANCH_PALETTE: Record<LineageBranch, ReturnType<typeof branchStyle
   'de-vries': branchStyle('De Vries', 'De Vries', '#2E4C6D', '#EEF2F7', '#C2CEDE'),
   bakker: branchStyle('Bakker', 'Bakker', '#7B4F2A', '#F6F0E9', '#DFCDBB'),
   jansen: branchStyle('Jansen', 'Jansen', '#6B3438', '#F6ECEC', '#DFC4C6'),
-  core: branchStyle('Familie', 'Family', '#4A463F', '#F3F1EC', '#DAD4C8'),
+  core: branchStyle('Kernfamilie', 'Core Family', '#4A463F', '#F3F1EC', '#DAD4C8'),
 };
 
 function branchLabels(branch: LineageBranch) {
@@ -117,6 +118,20 @@ export const BRANCH_LABELS: Record<LineageBranch, { nl: string; en: string }> = 
   jansen: branchLabels('jansen'),
   core: branchLabels('core'),
 };
+
+/** Resolve an archive override without modifying the shared demo defaults. */
+export function getBranchStyle(branch: LineageBranch, branches: readonly ArchiveBranchConfig[] = []) {
+  const fallback = BRANCH_PALETTE[branch] || BRANCH_PALETTE.core;
+  const meta = branches.find((b) => b.id === branch);
+  if (!meta) return fallback;
+  return {
+    labelNl: meta.labelNl || meta.shortNl || fallback.labelNl,
+    labelEn: meta.labelEn || meta.shortEn || fallback.labelEn,
+    accent: meta.accentHex || meta.color || fallback.accent,
+    tint: meta.tintHex || fallback.tint,
+    border: meta.borderHex || fallback.border,
+  };
+}
 
 export const EVENT_TYPE_NL: Record<string, string> = {
   Birth: 'Geboorte',

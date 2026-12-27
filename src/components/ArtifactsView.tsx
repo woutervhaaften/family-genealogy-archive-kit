@@ -1,17 +1,30 @@
-import React, { useDeferredValue, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, ChevronDown, FileText, RotateCcw, ScanLine, Search, Users, X } from 'lucide-react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  ArrowUpRight,
+  FileText,
+  FolderOpen,
+  GitBranch,
+  RotateCcw,
+  ScanLine,
+  Search,
+  Users,
+  X,
+} from 'lucide-react';
 import { Artifact, Lang, LineageBranch, PdfDossier, Person, SourceRecord } from '../types/genealogy';
 import {
   ARTIFACT_CATEGORY_NL,
-  BRANCH_LABELS,
-  BRANCH_PALETTE,
   pickLang,
   translateArtifactCategory,
   useLanguage,
 } from '../utils/i18n';
 import { safeExternalUrl, safeHref, safeLocalPath } from '../utils/safeUrl';
-import { BRANCH_KEYS, parseBranch } from './RichStoryText';
+import { FilterActiveChip, FilterDropdown, FilterDropdownOption } from './FilterDropdown';
 import { HoverPreviewCard, PreviewTarget } from './chat/HoverPreviewCard';
+import { useArchiveConfig } from '../utils/archiveConfig';
+import { BRANCH_KEYS, parseBranch } from './RichStoryText';
 
 interface ArtifactsViewProps {
   artifacts: Artifact[];
@@ -27,6 +40,9 @@ type Mode = 'gallery' | 'pdfs' | 'index';
 type IndexView = 'artifacts' | 'sources';
 type Scope = 'all' | 'curated' | 'scan';
 type SortKey = 'curated' | 'oldest' | 'newest';
+type SortDir = 'asc' | 'desc';
+type ArtifactColKey = 'year' | 'date' | 'title' | 'category' | 'people' | 'archive' | 'status';
+type SourceColKey = 'year' | 'title' | 'reference' | 'type' | 'institution';
 
 const ALL = 'all';
 const GALLERY_PAGE = 48;
@@ -69,9 +85,6 @@ const DATE_NL: [RegExp, string][] = [
 
 const PLACE_NL: [RegExp, string][] = [
   [/^Location unknown$/, 'Locatie onbekend'],
-  [/The Hague( \('s-Gravenhage\))?/, 'Den Haag'],
-  [/^London$/, 'Londen'],
-  [/^Pyrenees$/, 'Pyreneeën'],
 ];
 
 const SOURCE_TYPE_LABELS: Record<string, { nl: string; en: string }> = {
@@ -111,8 +124,8 @@ function normalizeBranch(
   raw: string | undefined,
   linkedPersonIds: string[] | undefined,
   peopleById: Map<string, Person>,
-): LineageBranch {
-  return parseBranch(raw) ?? inferBranchFromLinkedPeople(linkedPersonIds, peopleById) ?? 'core';
+): LineageBranch | undefined {
+  return parseBranch(raw) ?? inferBranchFromLinkedPeople(linkedPersonIds, peopleById);
 }
 
 /** Build floating HoverPreviewCard payload carrying scan image, year, repository, linked people & family relevance. */
@@ -181,9 +194,6 @@ export const localizeArtifactDate = (date: string, lang: Lang) => localize(date,
 
 const isCurated = (a: Artifact) => a.tier !== 'scan';
 
-const branchLabel = (branch: string, lang: Lang) =>
-  BRANCH_LABELS[branch as LineageBranch]?.[lang] ?? branch;
-
 const sourceTypeLabel = (type: string, lang: Lang) => SOURCE_TYPE_LABELS[type]?.[lang] ?? type;
 
 /** A few register entries name their holder `institution` instead of `repository`. */
@@ -249,20 +259,74 @@ function applyFacets<T>(rows: FacetRow<T>[], { scope, category, branch, query }:
 }
 
 /** Options in a fixed order, so they do not jump around while counts change; the selected one always stays. */
-function facetOptions(
+function facetDropdownOptions(
   counts: Map<string, number>,
   order: string[],
   selected: string,
+  allLabel: string,
   label: (key: string) => string,
-  num: (n: number) => string,
-): [string, string][] {
+  dotColor?: (key: string) => string | undefined,
+): FilterDropdownOption[] {
   const keys = new Set(counts.keys());
   if (selected !== ALL) keys.add(selected);
   const rank = (key: string) => (order.includes(key) ? order.indexOf(key) : order.length);
-  return Array.from(keys)
-    .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
-    .map((key) => [key, `${label(key)} (${num(counts.get(key) || 0)})`]);
+  const totalCount = Array.from(counts.values()).reduce((sum, n) => sum + n, 0);
+  return [
+    {
+      value: ALL,
+      label: allLabel,
+      count: totalCount,
+      dotColor: dotColor ? '#2C3734' : undefined,
+    },
+    ...Array.from(keys)
+      .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b))
+      .map((key) => ({
+        value: key,
+        label: label(key),
+        count: counts.get(key) || 0,
+        dotColor: dotColor ? dotColor(key) : undefined,
+      })),
+  ];
 }
+
+function compareTextValues(a: string, b: string, dir: SortDir, lang: Lang): number {
+  const va = a.trim();
+  const vb = b.trim();
+  if (!va && !vb) return 0;
+  if (!va) return 1;
+  if (!vb) return -1;
+  const cmp = va.localeCompare(vb, lang === 'nl' ? 'nl' : 'en', { numeric: true, sensitivity: 'base' });
+  return dir === 'asc' ? cmp : -cmp;
+}
+
+const SortableHeaderButton: React.FC<{
+  label: string;
+  active: boolean;
+  dir: SortDir;
+  onClick: () => void;
+}> = ({ label, active, dir, onClick }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    className={`group inline-flex max-w-full items-center gap-1 rounded-md py-0.5 text-left text-[10px] font-semibold tracking-wider uppercase transition focus-visible:ring-2 focus-visible:ring-[#1F514C]/25 focus-visible:outline-none ${
+      active ? 'text-[#1F514C]' : 'text-[#7B756A] hover:text-[#1C1A17]'
+    }`}
+  >
+    <span className="truncate">{label}</span>
+    {active ? (
+      dir === 'asc' ? (
+        <ArrowUp className="h-3 w-3 shrink-0 text-[#1F514C]" aria-hidden="true" />
+      ) : (
+        <ArrowDown className="h-3 w-3 shrink-0 text-[#1F514C]" aria-hidden="true" />
+      )
+    ) : (
+      <ArrowUpDown
+        className="h-3 w-3 shrink-0 opacity-40 transition-opacity group-hover:opacity-85"
+        aria-hidden="true"
+      />
+    )}
+  </button>
+);
 
 /** Lets the register open a scan that has no artifact record of its own. */
 function artifactFromSource(s: SourceRecord, imageUrl: string): Artifact {
@@ -289,52 +353,8 @@ function artifactFromSource(s: SourceRecord, imageUrl: string): Artifact {
 }
 
 /* ------------------------------------------------------------------ */
-/* Small controls                                                      */
+/* Shared button & badge styles                                        */
 /* ------------------------------------------------------------------ */
-
-const SelectControl: React.FC<{
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  active?: boolean;
-  className?: string;
-  children: React.ReactNode;
-}> = ({ label, value, onChange, active = false, className = '', children }) => (
-  <div className={`relative min-w-0 ${className}`}>
-    <select
-      aria-label={label}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      className={`h-10 w-full cursor-pointer sm:h-9 appearance-none truncate rounded-xl border pr-6.5 pl-2.5 text-[16px] tracking-tight transition focus:outline-none focus-visible:border-[#1F514C] focus-visible:ring-2 focus-visible:ring-[#1F514C]/15 sm:pr-7 sm:pl-3 sm:text-xs sm:tracking-normal ${
-        active
-          ? 'border-[#1F514C]/35 bg-[#F1F5F2] font-medium text-[#1F514C]'
-          : 'border-[#E4DFD5] bg-[#FDFCF9] text-[#1C1A17] hover:border-[#CFC8BA]'
-      }`}
-    >
-      {children}
-    </select>
-    <ChevronDown
-      aria-hidden="true"
-      className="pointer-events-none absolute top-1/2 right-2 h-3.5 w-3.5 -translate-y-1/2 text-[#8C867B] sm:right-2.5"
-    />
-  </div>
-);
-
-const FilterChip: React.FC<{ label: string; removeLabel: string; onRemove: () => void }> = ({
-  label,
-  removeLabel,
-  onRemove,
-}) => (
-  <button
-    type="button"
-    onClick={onRemove}
-    aria-label={`${removeLabel}: ${label}`}
-    className="inline-flex max-w-[260px] items-center gap-1 rounded-full border border-[#E4DFD5] bg-white/80 py-0.5 pr-1.5 pl-2.5 text-[11px] text-[#4C4840] transition hover:border-[#CFC8BA] hover:text-[#1C1A17] focus-visible:ring-2 focus-visible:ring-[#1F514C]/25 focus-visible:outline-none"
-  >
-    <span className="truncate">{label}</span>
-    <X className="h-3 w-3 shrink-0 text-[#8C867B]" aria-hidden="true" />
-  </button>
-);
 
 const primaryButton =
   'rounded-full bg-[#1C1A17] px-5 py-2.5 text-xs font-medium text-[#FAF9F5] transition hover:bg-[#3A362F] focus-visible:ring-2 focus-visible:ring-[#1C1A17]/30 focus-visible:ring-offset-2 focus-visible:outline-none';
@@ -344,9 +364,6 @@ const actionChip =
 
 const yearBadge =
   'absolute top-2 right-2 rounded-full bg-white/90 px-2 py-0.5 font-mono text-[10px] font-medium text-[#4C4840] ring-1 ring-black/5 backdrop-blur-sm';
-
-const tableHeadRow =
-  'border-b border-[#ECE8DF] bg-[#FAF9F5] text-[10px] font-medium tracking-wider text-[#7B756A] uppercase';
 
 /* Slim full-width grid templates shared between header and rows so every column aligns to the pixel */
 const ARTIFACT_INDEX_GRID =
@@ -502,6 +519,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
   zoomPercent,
 }) => {
   const { lang, t } = useLanguage();
+  const { getBranchMeta } = useArchiveConfig();
   const [mode, setMode] = useState<Mode>('gallery');
   const [indexView, setIndexView] = useState<IndexView>('artifacts');
   const [scope, setScope] = useState<Scope>('all');
@@ -509,9 +527,42 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
   const [branch, setBranch] = useState<string>(ALL);
   const [sourceType, setSourceType] = useState<string>(ALL);
   const [sort, setSort] = useState<SortKey>('curated');
+  const [artColSort, setArtColSort] = useState<{ key: ArtifactColKey; dir: SortDir } | null>(null);
+  const [srcColSort, setSrcColSort] = useState<{ key: SourceColKey; dir: SortDir } | null>(null);
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query).trim().toLowerCase();
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const stickyToolbarRef = useRef<HTMLDivElement | null>(null);
+  const [isXlViewport, setIsXlViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1280 : true,
+  );
+  const [stickyToolbarHeight, setStickyToolbarHeight] = useState(118);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(min-width: 1280px)');
+    const sync = () => setIsXlViewport(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+
+  useEffect(() => {
+    const el = stickyToolbarRef.current;
+    if (!el || mode !== 'index') return;
+    const measure = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h > 0) setStickyToolbarHeight(h);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [mode, indexView, Boolean(query.trim()), scope, category, branch, sourceType]);
+
+  const stickyToolbarTop = isXlViewport ? 64 : 104;
+  const stickyHeaderTop = stickyToolbarTop + stickyToolbarHeight;
 
   const showsSources = mode === 'index' && indexView === 'sources';
   const showsPdfs = mode === 'pdfs';
@@ -544,6 +595,8 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
             a.summaryNl,
             a.familyRelevanceNl,
             a.familyRelevanceEn,
+            a.relevanceNl,
+            a.relevanceEn,
             a.archiveSource,
             place,
             localize(place, PLACE_NL, lang),
@@ -593,16 +646,69 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
 
   /* ---- Filtering and sorting ---- */
 
+  const toggleArtColSort = (key: ArtifactColKey) => {
+    setArtColSort((prev) => {
+      if (prev?.key === key) return { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' };
+      return { key, dir: key === 'status' ? 'desc' : 'asc' };
+    });
+  };
+
+  const toggleSrcColSort = (key: SourceColKey) => {
+    setSrcColSort((prev) => {
+      if (prev?.key === key) return { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' };
+      return { key, dir: 'asc' };
+    });
+  };
+
   const artifactResult = useMemo(() => {
     const result = applyFacets(artifactRows, { scope, category, branch, query: deferredQuery });
-    result.items.sort(
-      (a, b) =>
-        (sort === 'curated' ? Number(isCurated(b)) - Number(isCurated(a)) : 0) ||
-        compareYears(a.year, b.year, sort === 'newest') ||
-        a.indexNumber - b.indexNumber,
-    );
+    if (mode === 'index' && indexView === 'artifacts' && artColSort) {
+      const { key, dir } = artColSort;
+      result.items.sort((a, b) => {
+        let cmp = 0;
+        if (key === 'year') {
+          cmp = compareYears(a.year, b.year, dir === 'desc');
+        } else if (key === 'date') {
+          cmp =
+            compareYears(a.year, b.year, dir === 'desc') ||
+            compareTextValues(localizeArtifactDate(a.date, lang), localizeArtifactDate(b.date, lang), dir, lang);
+        } else if (key === 'title') {
+          cmp = compareTextValues(
+            pickLang(lang, a.titleNl, a.titleEn, a.title),
+            pickLang(lang, b.titleNl, b.titleEn, b.title),
+            dir,
+            lang,
+          );
+        } else if (key === 'category') {
+          cmp = compareTextValues(
+            translateArtifactCategory(a.category, lang),
+            translateArtifactCategory(b.category, lang),
+            dir,
+            lang,
+          );
+        } else if (key === 'people') {
+          const pa = a.linkedPersonIds.map((id) => peopleById.get(id)?.displayName).filter(Boolean).join(', ');
+          const pb = b.linkedPersonIds.map((id) => peopleById.get(id)?.displayName).filter(Boolean).join(', ');
+          cmp = compareTextValues(pa, pb, dir, lang);
+        } else if (key === 'archive') {
+          cmp = compareTextValues(a.archiveSource || '', b.archiveSource || '', dir, lang);
+        } else if (key === 'status') {
+          const sa = isCurated(a) ? 1 : 0;
+          const sb = isCurated(b) ? 1 : 0;
+          cmp = dir === 'desc' ? sb - sa : sa - sb;
+        }
+        return cmp || compareYears(a.year, b.year, false) || a.indexNumber - b.indexNumber;
+      });
+    } else {
+      result.items.sort(
+        (a, b) =>
+          (sort === 'curated' ? Number(isCurated(b)) - Number(isCurated(a)) : 0) ||
+          compareYears(a.year, b.year, sort === 'newest') ||
+          a.indexNumber - b.indexNumber,
+      );
+    }
     return result;
-  }, [artifactRows, scope, category, branch, deferredQuery, sort]);
+  }, [artifactRows, scope, category, branch, deferredQuery, sort, mode, indexView, artColSort, lang, peopleById]);
 
   const pdfResult = useMemo(() => {
     const result = applyFacets(pdfRows, { scope: 'all', category, branch, query: deferredQuery });
@@ -619,11 +725,30 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
       branch: ALL,
       query: deferredQuery,
     });
-    result.items.sort(
-      (a, b) => compareYears(a.year, b.year, sort === 'newest') || a.title.localeCompare(b.title),
-    );
+    if (mode === 'index' && indexView === 'sources' && srcColSort) {
+      const { key, dir } = srcColSort;
+      result.items.sort((a, b) => {
+        let cmp = 0;
+        if (key === 'year') {
+          cmp = compareYears(a.year, b.year, dir === 'desc');
+        } else if (key === 'title') {
+          cmp = compareTextValues(a.title, b.title, dir, lang);
+        } else if (key === 'reference') {
+          cmp = compareTextValues(a.reference || '', b.reference || '', dir, lang);
+        } else if (key === 'type') {
+          cmp = compareTextValues(sourceTypeLabel(a.type, lang), sourceTypeLabel(b.type, lang), dir, lang);
+        } else if (key === 'institution') {
+          cmp = compareTextValues(sourceHolder(a), sourceHolder(b), dir, lang);
+        }
+        return cmp || compareYears(a.year, b.year, false) || a.title.localeCompare(b.title);
+      });
+    } else {
+      result.items.sort(
+        (a, b) => compareYears(a.year, b.year, sort === 'newest') || a.title.localeCompare(b.title),
+      );
+    }
     return result;
-  }, [sourceRows, sourceType, deferredQuery, sort]);
+  }, [sourceRows, sourceType, deferredQuery, sort, mode, indexView, srcColSort, lang]);
 
   const filteredArtifacts = artifactResult.items;
   const filteredPdfs = pdfResult.items;
@@ -746,13 +871,62 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
 
   const removeLabel = t('Verwijder filter', 'Remove filter');
 
+  const sourceTypeDropdownOptions = useMemo(
+    () =>
+      facetDropdownOptions(
+        sourceResult.categories,
+        Object.keys(SOURCE_TYPE_LABELS),
+        sourceType,
+        t('Alle brontypen', 'All source types'),
+        (key) => sourceTypeLabel(key, lang),
+      ),
+    [sourceResult.categories, sourceType, lang, t],
+  );
+
+  const categoryDropdownOptions = useMemo(
+    () =>
+      facetDropdownOptions(
+        facets.categories,
+        CATEGORY_ORDER,
+        category,
+        t('Alle categorieën', 'All categories'),
+        (key) => translateArtifactCategory(key, lang),
+      ),
+    [facets.categories, category, lang, t],
+  );
+
+  const branchDropdownOptions = useMemo(
+    () =>
+      facetDropdownOptions(
+        facets.branches,
+        BRANCH_KEYS,
+        branch,
+        t('Alle takken', 'All branches'),
+        (key) => getBranchMeta(key, lang).shortLabel,
+        (key) => getBranchMeta(key, lang).color,
+      ),
+    [facets.branches, branch, lang, t, getBranchMeta],
+  );
+
+  const sortDropdownOptions = useMemo<FilterDropdownOption[]>(() => {
+    const opts: FilterDropdownOption[] = [];
+    if (showsArtifacts) {
+      opts.push({ value: 'curated', label: t('Topstukken eerst', 'Highlights first') });
+    }
+    opts.push({ value: 'oldest', label: t('Oudste eerst', 'Oldest first') });
+    opts.push({ value: 'newest', label: t('Nieuwste eerst', 'Newest first') });
+    return opts;
+  }, [showsArtifacts, t]);
+
   return (
     <div
       ref={scrollRef}
-      className="relative h-full w-full overflow-x-hidden overflow-y-auto bg-[#F9F8F4] pt-[112px] pb-32 sm:pt-[108px] xl:pt-20"
+      className="relative h-full w-full overflow-x-clip overflow-y-auto bg-[#F9F8F4] pb-32"
     >
+      {/* Keeps top space clear of the floating header & mode switcher without adding scroll-container padding-top (which offsets position:sticky in Chromium) */}
+      <div className="h-[104px] shrink-0 xl:h-[64px]" aria-hidden="true" />
       {/* Mode switcher: own row below the header until xl, where the header has room for it */}
-      <div className="fixed top-[58px] left-1/2 z-20 w-max -translate-x-1/2 xl:top-4">
+      <div className="fixed top-[58px] left-1/2 z-30 w-max -translate-x-1/2 xl:top-4">
         <div
           role="group"
           aria-label={t('Weergave', 'View')}
@@ -781,10 +955,12 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
       </div>
 
       <div
+        ref={stickyToolbarRef}
+        style={mode === 'index' ? { top: `${stickyToolbarTop}px` } : undefined}
         className={
           mode === 'index'
-            ? 'mx-auto mb-4 w-full max-w-none px-4 sm:px-6 lg:px-8'
-            : 'mx-auto mb-4 max-w-[1380px] px-4 sm:px-8 lg:px-12'
+            ? 'sticky z-20 mx-auto w-full max-w-none bg-[#F9F8F4]/95 px-4 pt-1 pb-3 backdrop-blur-md before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-[120px] before:bg-[#F9F8F4] sm:px-6 lg:px-8'
+            : 'mx-auto mb-4 max-w-[1380px] px-4 pt-3 sm:px-8 lg:px-12'
         }
       >
         {/* Register: which of the two registers the toolbar below works on */}
@@ -792,7 +968,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
           <div
             role="group"
             aria-label={t('Kies register', 'Choose index')}
-            className="mb-3 flex gap-5 border-b border-[#E6E0D5] sm:gap-7"
+            className="mb-2.5 flex gap-5 border-b border-[#E6E0D5] sm:gap-7"
           >
             {indexViews.map((v) => {
               const active = indexView === v.key;
@@ -818,7 +994,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
         {/* Filter toolbar: one row from lg, a compact two-column block below */}
         <div
           role="search"
-          className="grid grid-cols-2 gap-2 rounded-2xl border border-[#E6E0D5] bg-white/92 p-2 shadow-[0_2px_14px_rgba(28,25,20,0.04)] backdrop-blur-sm lg:flex lg:items-center"
+          className="grid grid-cols-2 gap-2 rounded-2xl border border-[#E6E0D5] bg-white/95 p-2 shadow-[0_2px_14px_rgba(28,25,20,0.04)] backdrop-blur-sm lg:flex lg:items-center"
         >
           {showsArtifacts && (
             <div
@@ -851,78 +1027,64 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
           )}
 
           {showsSources ? (
-            <SelectControl
-              label={t('Brontype', 'Source type')}
+            <FilterDropdown
+              label={t('Alle brontypen', 'All source types')}
+              ariaLabel={t('Brontype', 'Source type')}
+              panelTitle={t('Brontype', 'Source type')}
+              clearLabel={t('Alle', 'All')}
+              icon={<FolderOpen className="h-3.5 w-3.5" />}
+              options={sourceTypeDropdownOptions}
               value={sourceType}
               onChange={setSourceType}
-              active={sourceType !== ALL}
+              formatCount={num}
               className="lg:w-[220px]"
-            >
-              <option value={ALL}>{t('Alle brontypen', 'All source types')}</option>
-              {facetOptions(
-                sourceResult.categories,
-                Object.keys(SOURCE_TYPE_LABELS),
-                sourceType,
-                (key) => sourceTypeLabel(key, lang),
-                num,
-              ).map(([key, label]) => (
-                <option key={key} value={key}>
-                  {label}
-                </option>
-              ))}
-            </SelectControl>
+            />
           ) : (
             <>
-              <SelectControl
-                label={t('Categorie', 'Category')}
+              <FilterDropdown
+                label={t('Alle categorieën', 'All categories')}
+                ariaLabel={t('Categorie', 'Category')}
+                panelTitle={t('Categorie', 'Category')}
+                clearLabel={t('Alle', 'All')}
+                icon={<FolderOpen className="h-3.5 w-3.5" />}
+                options={categoryDropdownOptions}
                 value={category}
                 onChange={setCategory}
-                active={category !== ALL}
-                className="lg:max-w-[210px] lg:flex-1"
-              >
-                <option value={ALL}>{t('Alle categorieën', 'All categories')}</option>
-                {facetOptions(
-                  facets.categories,
-                  CATEGORY_ORDER,
-                  category,
-                  (key) => translateArtifactCategory(key, lang),
-                  num,
-                ).map(([key, label]) => (
-                  <option key={key} value={key}>
-                    {label}
-                  </option>
-                ))}
-              </SelectControl>
-              <SelectControl
-                label={t('Familietak', 'Family branch')}
+                formatCount={num}
+                className="lg:max-w-[220px] lg:flex-1"
+              />
+              <FilterDropdown
+                label={t('Alle takken', 'All branches')}
+                ariaLabel={t('Familietak', 'Family branch')}
+                panelTitle={t('Familietak', 'Family branch')}
+                clearLabel={t('Alle', 'All')}
+                icon={<GitBranch className="h-3.5 w-3.5" />}
+                options={branchDropdownOptions}
                 value={branch}
                 onChange={setBranch}
-                active={branch !== ALL}
-                className="lg:max-w-[210px] lg:flex-1"
-              >
-                <option value={ALL}>{t('Alle takken', 'All branches')}</option>
-                {BRANCH_KEYS.map((key) => {
-                  const count = facets.branches.get(key) ?? 0;
-                  const { accent: color, tint } = BRANCH_PALETTE[key];
-                  return (
-                    <option key={key} value={key} disabled={!count && branch !== key} style={{ color, backgroundColor: tint }}>
-                      {branchLabel(key, lang)} ({num(count)})
-                    </option>
-                  );
-                })}
-              </SelectControl>
+                formatCount={num}
+                className="lg:max-w-[230px] lg:flex-1"
+                panelClassName="w-68"
+              />
             </>
           )}
-          <SelectControl
+          <FilterDropdown
             label={t('Sorteer', 'Sort')}
+            ariaLabel={t('Sorteer', 'Sort')}
+            panelTitle={t('Sortering', 'Sort order')}
+            icon={<ArrowUpDown className="h-3.5 w-3.5" />}
+            options={sortDropdownOptions}
             value={effectiveSort}
-            onChange={(value) => setSort(value as SortKey)}
-            className="lg:w-[142px] lg:shrink-0 xl:w-[158px]"
-          >
-            {showsArtifacts && <option value="curated">{t('Topstukken eerst', 'Highlights first')}</option>}
-            <option value="oldest">{t('Oudste eerst', 'Oldest first')}</option>
-            <option value="newest">{t('Nieuwste eerst', 'Newest first')}</option>
-          </SelectControl>
+            allValue={showsArtifacts ? 'curated' : 'oldest'}
+            onChange={(value) => {
+              setSort(value as SortKey);
+              setArtColSort(null);
+              setSrcColSort(null);
+            }}
+            align="right"
+            className="lg:w-[162px] lg:shrink-0 xl:w-[172px]"
+            panelClassName="w-52"
+          />
 
           <div className={`flex min-w-0 items-center gap-1 lg:ml-auto lg:shrink-0 ${showsSources ? 'col-span-2' : ''}`}>
             {hasFilters && (
@@ -969,29 +1131,34 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
         </div>
 
         {/* Status line and active filters */}
-        <div className="mt-2.5 flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1.5 px-1">
+        <div className="mt-2 flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1.5 px-1">
           <div aria-live="polite" className="text-xs text-[#7B756A] tabular-nums">
             {statusLine}
           </div>
           {showsSources && sourceType !== ALL && (
-            <FilterChip
+            <FilterActiveChip
               label={sourceTypeLabel(sourceType, lang)}
               removeLabel={removeLabel}
               onRemove={() => setSourceType(ALL)}
             />
           )}
           {!showsSources && category !== ALL && (
-            <FilterChip
+            <FilterActiveChip
               label={translateArtifactCategory(category, lang)}
               removeLabel={removeLabel}
               onRemove={() => setCategory(ALL)}
             />
           )}
           {!showsSources && branch !== ALL && (
-            <FilterChip label={branchLabel(branch, lang)} removeLabel={removeLabel} onRemove={() => setBranch(ALL)} />
+            <FilterActiveChip
+              label={getBranchMeta(branch, lang).shortLabel}
+              dotColor={getBranchMeta(branch, lang).color}
+              removeLabel={removeLabel}
+              onRemove={() => setBranch(ALL)}
+            />
           )}
           {hasQuery && (
-            <FilterChip label={`“${query.trim()}”`} removeLabel={removeLabel} onRemove={() => setQuery('')} />
+            <FilterActiveChip label={`“${query.trim()}”`} removeLabel={removeLabel} onRemove={() => setQuery('')} />
           )}
         </div>
       </div>
@@ -1091,29 +1258,78 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
           ))}
         </div>
       ) : showsSources ? (
-        /* Full-width slim-column source register */
+        /* Full-width slim-column source register with sticky sortable column headers */
         <div className="mx-auto w-full max-w-none px-4 sm:px-6 lg:px-8">
           <div
             role="table"
             aria-label={t('Volledig bronnenregister', 'Full source register')}
-            className="overflow-hidden rounded-2xl border border-[#EAE5DA] bg-white text-xs"
+            className="overflow-x-clip rounded-2xl border border-[#EAE5DA] bg-white text-xs"
           >
-            <div role="rowgroup">
-              <div role="row" className={`${tableHeadRow} ${SOURCE_INDEX_GRID}`}>
-                <div role="columnheader" className="px-3 py-2.5 sm:px-4">
-                  {t('Jaar', 'Year')}
+            <div
+              role="rowgroup"
+              style={{ top: `${stickyHeaderTop}px` }}
+              className="sticky z-10 rounded-t-2xl border-b border-[#ECE8DF] bg-[#FAF9F5]/98 shadow-[0_1px_0_rgba(234,229,218,0.9)] backdrop-blur-sm"
+            >
+              <div role="row" className={`${SOURCE_INDEX_GRID} text-[10px] font-medium tracking-wider text-[#7B756A] uppercase`}>
+                <div
+                  role="columnheader"
+                  aria-sort={srcColSort?.key === 'year' ? (srcColSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                  className="px-3 py-2.5 sm:px-4"
+                >
+                  <SortableHeaderButton
+                    label={t('Jaar', 'Year')}
+                    active={srcColSort?.key === 'year'}
+                    dir={srcColSort?.key === 'year' ? srcColSort.dir : 'asc'}
+                    onClick={() => toggleSrcColSort('year')}
+                  />
                 </div>
-                <div role="columnheader" className="px-3 py-2.5 sm:px-4">
-                  {t('Titel', 'Title')}
+                <div
+                  role="columnheader"
+                  aria-sort={srcColSort?.key === 'title' ? (srcColSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                  className="px-3 py-2.5 sm:px-4"
+                >
+                  <SortableHeaderButton
+                    label={t('Titel', 'Title')}
+                    active={srcColSort?.key === 'title'}
+                    dir={srcColSort?.key === 'title' ? srcColSort.dir : 'asc'}
+                    onClick={() => toggleSrcColSort('title')}
+                  />
                 </div>
-                <div role="columnheader" className="hidden px-3 py-2.5 lg:block">
-                  {t('Referentie', 'Reference')}
+                <div
+                  role="columnheader"
+                  aria-sort={srcColSort?.key === 'reference' ? (srcColSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                  className="hidden px-3 py-2.5 lg:block"
+                >
+                  <SortableHeaderButton
+                    label={t('Referentie', 'Reference')}
+                    active={srcColSort?.key === 'reference'}
+                    dir={srcColSort?.key === 'reference' ? srcColSort.dir : 'asc'}
+                    onClick={() => toggleSrcColSort('reference')}
+                  />
                 </div>
-                <div role="columnheader" className="hidden px-3 py-2.5 sm:block">
-                  {t('Brontype', 'Source type')}
+                <div
+                  role="columnheader"
+                  aria-sort={srcColSort?.key === 'type' ? (srcColSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                  className="hidden px-3 py-2.5 sm:block"
+                >
+                  <SortableHeaderButton
+                    label={t('Brontype', 'Source type')}
+                    active={srcColSort?.key === 'type'}
+                    dir={srcColSort?.key === 'type' ? srcColSort.dir : 'asc'}
+                    onClick={() => toggleSrcColSort('type')}
+                  />
                 </div>
-                <div role="columnheader" className="hidden px-3 py-2.5 md:block">
-                  {t('Instelling', 'Institution')}
+                <div
+                  role="columnheader"
+                  aria-sort={srcColSort?.key === 'institution' ? (srcColSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                  className="hidden px-3 py-2.5 md:block"
+                >
+                  <SortableHeaderButton
+                    label={t('Instelling', 'Institution')}
+                    active={srcColSort?.key === 'institution'}
+                    dir={srcColSort?.key === 'institution' ? srcColSort.dir : 'asc'}
+                    onClick={() => toggleSrcColSort('institution')}
+                  />
                 </div>
                 <div role="columnheader" className="hidden px-3 py-2.5 md:block">
                   {t('Bekijken', 'View')}
@@ -1255,35 +1471,102 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
           </div>
         </div>
       ) : (
-        /* Full-width slim-column visual artifact register with floating HoverPreviewCard previews */
+        /* Full-width slim-column visual artifact register with sticky sortable headers & HoverPreviewCard */
         <div className="mx-auto w-full max-w-none px-4 sm:px-6 lg:px-8">
           <div
             role="table"
             aria-label={t('Visuele archiefstukken', 'Visual artifacts')}
-            className="overflow-hidden rounded-2xl border border-[#EAE5DA] bg-white text-xs"
+            className="overflow-x-clip rounded-2xl border border-[#EAE5DA] bg-white text-xs"
           >
-            <div role="rowgroup">
-              <div role="row" className={`${tableHeadRow} ${ARTIFACT_INDEX_GRID}`}>
-                <div role="columnheader" className="px-3 py-2.5 sm:px-4">
-                  {t('Jaar', 'Year')}
+            <div
+              role="rowgroup"
+              style={{ top: `${stickyHeaderTop}px` }}
+              className="sticky z-10 rounded-t-2xl border-b border-[#ECE8DF] bg-[#FAF9F5]/98 shadow-[0_1px_0_rgba(234,229,218,0.9)] backdrop-blur-sm"
+            >
+              <div role="row" className={`${ARTIFACT_INDEX_GRID} text-[10px] font-medium tracking-wider text-[#7B756A] uppercase`}>
+                <div
+                  role="columnheader"
+                  aria-sort={artColSort?.key === 'year' ? (artColSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                  className="px-3 py-2.5 sm:px-4"
+                >
+                  <SortableHeaderButton
+                    label={t('Jaar', 'Year')}
+                    active={artColSort?.key === 'year'}
+                    dir={artColSort?.key === 'year' ? artColSort.dir : 'asc'}
+                    onClick={() => toggleArtColSort('year')}
+                  />
                 </div>
-                <div role="columnheader" className="hidden px-3 py-2.5 md:block">
-                  {t('Datum', 'Date')}
+                <div
+                  role="columnheader"
+                  aria-sort={artColSort?.key === 'date' ? (artColSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                  className="hidden px-3 py-2.5 md:block"
+                >
+                  <SortableHeaderButton
+                    label={t('Datum', 'Date')}
+                    active={artColSort?.key === 'date'}
+                    dir={artColSort?.key === 'date' ? artColSort.dir : 'asc'}
+                    onClick={() => toggleArtColSort('date')}
+                  />
                 </div>
-                <div role="columnheader" className="px-3 py-2.5 sm:px-4">
-                  {t('Document', 'Document')}
+                <div
+                  role="columnheader"
+                  aria-sort={artColSort?.key === 'title' ? (artColSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                  className="px-3 py-2.5 sm:px-4"
+                >
+                  <SortableHeaderButton
+                    label={t('Document', 'Document')}
+                    active={artColSort?.key === 'title'}
+                    dir={artColSort?.key === 'title' ? artColSort.dir : 'asc'}
+                    onClick={() => toggleArtColSort('title')}
+                  />
                 </div>
-                <div role="columnheader" className="hidden px-3 py-2.5 sm:block">
-                  {t('Categorie', 'Category')}
+                <div
+                  role="columnheader"
+                  aria-sort={artColSort?.key === 'category' ? (artColSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                  className="hidden px-3 py-2.5 sm:block"
+                >
+                  <SortableHeaderButton
+                    label={t('Categorie', 'Category')}
+                    active={artColSort?.key === 'category'}
+                    dir={artColSort?.key === 'category' ? artColSort.dir : 'asc'}
+                    onClick={() => toggleArtColSort('category')}
+                  />
                 </div>
-                <div role="columnheader" className="hidden px-3 py-2.5 lg:block">
-                  {t('Personen', 'People')}
+                <div
+                  role="columnheader"
+                  aria-sort={artColSort?.key === 'people' ? (artColSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                  className="hidden px-3 py-2.5 lg:block"
+                >
+                  <SortableHeaderButton
+                    label={t('Personen', 'People')}
+                    active={artColSort?.key === 'people'}
+                    dir={artColSort?.key === 'people' ? artColSort.dir : 'asc'}
+                    onClick={() => toggleArtColSort('people')}
+                  />
                 </div>
-                <div role="columnheader" className="hidden px-3 py-2.5 lg:block">
-                  {t('Archief', 'Archive')}
+                <div
+                  role="columnheader"
+                  aria-sort={artColSort?.key === 'archive' ? (artColSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                  className="hidden px-3 py-2.5 lg:block"
+                >
+                  <SortableHeaderButton
+                    label={t('Archief', 'Archive')}
+                    active={artColSort?.key === 'archive'}
+                    dir={artColSort?.key === 'archive' ? artColSort.dir : 'asc'}
+                    onClick={() => toggleArtColSort('archive')}
+                  />
                 </div>
-                <div role="columnheader" className="hidden px-3 py-2.5 sm:block">
-                  {t('Status', 'Status')}
+                <div
+                  role="columnheader"
+                  aria-sort={artColSort?.key === 'status' ? (artColSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                  className="hidden px-3 py-2.5 sm:block"
+                >
+                  <SortableHeaderButton
+                    label={t('Status', 'Status')}
+                    active={artColSort?.key === 'status'}
+                    dir={artColSort?.key === 'status' ? artColSort.dir : 'desc'}
+                    onClick={() => toggleArtColSort('status')}
+                  />
                 </div>
               </div>
             </div>

@@ -4,16 +4,18 @@ import {
   AudioLines,
   Check,
   ChevronDown,
+  FileText,
   Loader2,
   Lock,
   Mic,
   MicOff,
+  Paperclip,
   SlidersHorizontal,
   Square,
   User,
   X,
 } from 'lucide-react';
-import { ReasoningEffort, ArchivistModelOption, ArchivistModelsResponse } from './types';
+import { ReasoningEffort, ArchivistAttachment, ArchivistModelOption, ArchivistModelsResponse } from './types';
 
 interface AutoGrowComposerProps {
   value: string;
@@ -34,6 +36,12 @@ interface AutoGrowComposerProps {
   reasoningEffort: ReasoningEffort;
   onSelectModel: (modelId: string) => void;
   onSelectReasoning: (effort: ReasoningEffort) => void;
+  attachments?: ArchivistAttachment[];
+  uploadingAttachment?: boolean;
+  attachmentError?: string | null;
+  onClearAttachmentError?: () => void;
+  onPickFiles?: (files: FileList) => void;
+  onRemoveAttachment?: (attachmentId: string) => void;
 }
 
 const MAX_TEXTAREA_HEIGHT = 200;
@@ -57,8 +65,15 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
   reasoningEffort,
   onSelectModel,
   onSelectReasoning,
+  attachments = [],
+  uploadingAttachment = false,
+  attachmentError = null,
+  onClearAttachmentError,
+  onPickFiles,
+  onRemoveAttachment,
 }) => {
   const internalRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const elRef = textareaRef ?? internalRef;
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const [openMenu, setOpenMenu] = useState<'model' | 'reasoning' | null>(null);
@@ -107,10 +122,13 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
     };
   }, [openMenu]);
 
+  const canSend =
+    !loading && !uploadingAttachment && (Boolean(value.trim()) || attachments.length > 0);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      if (!loading && value.trim()) {
+      if (canSend) {
         onSend();
       }
     }
@@ -119,12 +137,15 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
   return (
     <div className="px-3 sm:px-5 pt-2 pb-[max(0.85rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-[#FAF9F5] via-[#FAF9F5] to-[#FAF9F5]/80 shrink-0">
       <div className="max-w-[680px] mx-auto">
-        {voiceError && (
+        {(voiceError || attachmentError) && (
           <div className="mb-2 px-3 py-1.5 rounded-xl bg-[#FDF1EE] border border-[#F3C9BE] text-[12px] text-[#9A3412] flex items-center justify-between gap-2">
-            <span>{voiceError}</span>
+            <span>{attachmentError || voiceError}</span>
             <button
               type="button"
-              onClick={onClearVoiceError}
+              onClick={() => {
+                if (attachmentError) onClearAttachmentError?.();
+                else onClearVoiceError();
+              }}
               aria-label={lang === 'nl' ? 'Sluit melding' : 'Dismiss'}
               className="p-0.5 rounded hover:bg-[#F7DFD8]"
             >
@@ -133,8 +154,51 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
           </div>
         )}
 
-        {/* Rounded composer card */}
+        {/* Claude.ai-style rounded composer card */}
         <div className="rounded-[22px] bg-white border border-[#DED9CE] shadow-[0_2px_12px_rgba(28,25,20,0.06)] focus-within:border-[#B9B1A2] focus-within:shadow-[0_4px_18px_rgba(28,25,20,0.09)] transition-all px-3.5 pt-3 pb-2">
+          {/* Pending Attachment Preview Chips */}
+          {(attachments.length > 0 || uploadingAttachment) && (
+            <div className="flex flex-wrap items-center gap-1.5 pb-2.5 mb-1.5 border-b border-[#F3F0E9]">
+              {attachments.map((att) => (
+                <div
+                  key={att.attachmentId}
+                  className="inline-flex items-center gap-1.5 pl-1.5 pr-2 py-1 rounded-xl bg-[#F5F3ED] border border-[#E4DFD4] text-[12px] text-[#2B2723] max-w-[220px]"
+                >
+                  {att.previewUrl ? (
+                    <img
+                      src={att.previewUrl}
+                      alt={att.filename}
+                      loading="lazy"
+                      decoding="async"
+                      className="w-6 h-6 rounded-md object-cover border border-[#DFD9CE] shrink-0"
+                    />
+                  ) : (
+                    <span className="w-6 h-6 rounded-md bg-white border border-[#E2DDD2] flex items-center justify-center shrink-0">
+                      <FileText className="w-3.5 h-3.5 text-[#8A5A2B]" />
+                    </span>
+                  )}
+                  <span className="truncate font-medium">{att.filename}</span>
+                  {onRemoveAttachment && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveAttachment(att.attachmentId)}
+                      aria-label={lang === 'nl' ? 'Verwijder bijlage' : 'Remove attachment'}
+                      className="p-0.5 rounded-full text-[#847D72] hover:text-[#1C1A17] hover:bg-[#E7E3D9] shrink-0"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              ))}
+              {uploadingAttachment && (
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#F5F3ED] border border-[#E4DFD4] text-[12px] text-[#6B655C]">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#B8633C]" />
+                  <span>{lang === 'nl' ? 'Uploaden…' : 'Uploading…'}</span>
+                </div>
+              )}
+            </div>
+          )}
+
           <textarea
             ref={elRef}
             rows={1}
@@ -161,8 +225,39 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
 
           {/* Bottom bar anchored inside the composer card */}
           <div className="flex items-center justify-between gap-1.5 pt-2 mt-1 border-t border-[#F3F0E9]">
-            {/* Left controls: Dictate + Voice Mode + optional active person */}
+            {/* Left controls: Attach + Dictate + Voice Mode + optional active person */}
             <div className="flex items-center gap-0.5 shrink-0 md:shrink md:min-w-0">
+              {onPickFiles && (
+                <>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,application/pdf,.txt,.md,text/plain,text/markdown"
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files && e.target.files.length > 0) {
+                        onPickFiles(e.target.files);
+                        e.target.value = '';
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={uploadingAttachment || loading}
+                    onClick={() => fileInputRef.current?.click()}
+                    title={
+                      lang === 'nl'
+                        ? 'Bijlage toevoegen (foto, PDF of tekst)'
+                        : 'Attach file (photo, PDF or text)'
+                    }
+                    aria-label={lang === 'nl' ? 'Bijlage toevoegen' : 'Attach file'}
+                    className="inline-flex items-center justify-center gap-1.5 h-9 w-9 md:h-auto md:w-auto md:px-2 md:py-1.5 rounded-xl text-[12px] font-medium text-[#6B655C] hover:bg-[#F3F1EB] hover:text-[#1C1A17] disabled:opacity-45 transition-colors shrink-0"
+                  >
+                    <Paperclip className="w-4 h-4 md:w-3.5 md:h-3.5" />
+                  </button>
+                </>
+              )}
+
               <button
                 type="button"
                 onClick={onToggleDictation}
@@ -226,7 +321,7 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
               )}
             </div>
 
-            {/* Right controls: Model + Reasoning Effort pickers + Send/Stop */}
+            {/* Right controls: Claude.ai Model + Reasoning Effort pickers + Send/Stop */}
             <div ref={menuContainerRef} className="relative flex items-center gap-0.5 sm:gap-1 min-w-0 md:shrink-0">
               {/* Model Selector */}
               {activeModel && (
@@ -410,7 +505,7 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
               ) : (
                 <button
                   type="button"
-                  disabled={loading || !value.trim()}
+                  disabled={!canSend}
                   onClick={onSend}
                   aria-label={lang === 'nl' ? 'Verstuur vraag' : 'Send question'}
                   className="ml-0.5 w-9 h-9 md:w-8 md:h-8 rounded-full bg-[#B8633C] hover:bg-[#A35430] disabled:bg-[#E5E0D6] disabled:text-[#A59E92] text-white flex items-center justify-center transition-colors shadow-xs shrink-0"

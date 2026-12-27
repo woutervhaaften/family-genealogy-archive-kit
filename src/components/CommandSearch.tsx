@@ -1,4 +1,5 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { useArchiveConfig } from '../utils/archiveConfig';
+import React, { useState, useMemo, useEffect, useRef, useDeferredValue } from 'react';
 import { Search, User, FileText, MapPin, BookOpen, X } from 'lucide-react';
 import { FamilyArchiveDataset, Person } from '../types/genealogy';
 import { formatLifespanWithAge, getBranchColor, getInitials } from '../utils/treeLayout';
@@ -26,7 +27,9 @@ export const CommandSearch: React.FC<CommandSearchProps> = ({
   onJumpToTab,
 }) => {
   const { lang, t } = useLanguage();
+  const { branches } = useArchiveConfig();
   const [q, setQ] = useState('');
+  const deferredQ = useDeferredValue(q);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -60,39 +63,69 @@ export const CommandSearch: React.FC<CommandSearchProps> = ({
     };
   }, [dataset]);
 
-  const results = useMemo(() => {
-    const term = q.trim().toLowerCase();
-    if (!term) {
-      return {
-        people: dataset.people.filter((p) => p.bio.length > 40).slice(0, 6),
+  // Precompute normalized search strings once per dataset/language when CommandSearch opens.
+  const searchIndex = useMemo(() => {
+    const people = dataset.people.map((p) => ({
+      item: p,
+      text: `${p.displayName} ${p.maidenName || ''} ${p.birthPlace || ''} ${p.deathPlace || ''} ${p.occupation || ''} ${p.occupationNl || ''} ${p.birthYear || ''} ${p.bio} ${p.bioNl || ''}`.toLowerCase(),
+    }));
+    const artifacts = dataset.artifacts.map((a) => ({
+      item: a,
+      text: `${a.title} ${a.titleNl || ''} ${a.titleEn || ''} ${a.date} ${formatRecordDate(a.date, lang)} ${a.summary} ${a.summaryNl || ''} ${a.archiveSource}`.toLowerCase(),
+    }));
+    const places = dataset.places.map((pl) => ({
+      item: pl,
+      text: `${pl.name} ${pl.nameNl || ''} ${pl.region} ${pl.country}`.toLowerCase(),
+    }));
+    const stories = dataset.stories.map((s) => ({
+      item: s,
+      text: `${s.title} ${s.titleNl || ''} ${s.summary} ${s.summaryNl || ''} ${s.yearLabel}`.toLowerCase(),
+    }));
+    const defaultPeople: Person[] = [];
+    for (let i = 0; i < dataset.people.length && defaultPeople.length < 6; i += 1) {
+      const p = dataset.people[i]!;
+      if (p.bio.length > 40) defaultPeople.push(p);
+    }
+    return {
+      people,
+      artifacts,
+      places,
+      stories,
+      defaultResults: {
+        people: defaultPeople,
         artifacts: dataset.artifacts.slice(0, 4),
         places: dataset.places.slice(0, 4),
         stories: dataset.stories.slice(0, 3),
-      };
-    }
-    return {
-      people: dataset.people
-        .filter((p) =>
-          `${p.displayName} ${p.maidenName || ''} ${p.birthPlace || ''} ${p.deathPlace || ''} ${p.occupation || ''} ${p.occupationNl || ''} ${p.birthYear || ''} ${p.bio} ${p.bioNl || ''}`
-            .toLowerCase()
-            .includes(term)
-        )
-        .slice(0, 10),
-      artifacts: dataset.artifacts
-        .filter((a) =>
-          `${a.title} ${a.titleNl || ''} ${a.titleEn || ''} ${a.date} ${formatRecordDate(a.date, lang)} ${a.summary} ${a.summaryNl || ''} ${a.archiveSource}`
-            .toLowerCase()
-            .includes(term)
-        )
-        .slice(0, 6),
-      places: dataset.places
-        .filter((pl) => `${pl.name} ${pl.nameNl || ''} ${pl.region} ${pl.country}`.toLowerCase().includes(term))
-        .slice(0, 5),
-      stories: dataset.stories
-        .filter((s) => `${s.title} ${s.titleNl || ''} ${s.summary} ${s.summaryNl || ''} ${s.yearLabel}`.toLowerCase().includes(term))
-        .slice(0, 5),
+      },
     };
-  }, [q, dataset, lang]);
+  }, [dataset, lang]);
+
+  const results = useMemo(() => {
+    const term = deferredQ.trim().toLowerCase();
+    if (!term) return searchIndex.defaultResults;
+
+    const people: Person[] = [];
+    for (let i = 0; i < searchIndex.people.length && people.length < 10; i += 1) {
+      const entry = searchIndex.people[i]!;
+      if (entry.text.includes(term)) people.push(entry.item);
+    }
+    const artifacts: typeof dataset.artifacts = [];
+    for (let i = 0; i < searchIndex.artifacts.length && artifacts.length < 6; i += 1) {
+      const entry = searchIndex.artifacts[i]!;
+      if (entry.text.includes(term)) artifacts.push(entry.item);
+    }
+    const places: typeof dataset.places = [];
+    for (let i = 0; i < searchIndex.places.length && places.length < 5; i += 1) {
+      const entry = searchIndex.places[i]!;
+      if (entry.text.includes(term)) places.push(entry.item);
+    }
+    const stories: typeof dataset.stories = [];
+    for (let i = 0; i < searchIndex.stories.length && stories.length < 5; i += 1) {
+      const entry = searchIndex.stories[i]!;
+      if (entry.text.includes(term)) stories.push(entry.item);
+    }
+    return { people, artifacts, places, stories };
+  }, [deferredQ, searchIndex, dataset]);
 
   return (
     <div
@@ -109,7 +142,7 @@ export const CommandSearch: React.FC<CommandSearchProps> = ({
             ref={inputRef}
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder={t('Zoek op naam, jaar of plaats, zoals De Vries, 1954 of Haarlem…', 'Search by name, year or place, such as De Vries, 1954 or Haarlem…')}
+            placeholder={t('Zoek personen, jaartallen, plaatsen en bronnen…', 'Search people, dates, places and sources…')}
             className="min-w-0 flex-1 bg-transparent py-1.5 text-base text-ellipsis text-[#1C1A17] placeholder:text-[#9A958A] focus:outline-none sm:text-sm"
           />
           <button
@@ -146,7 +179,7 @@ export const CommandSearch: React.FC<CommandSearchProps> = ({
                     ) : (
                       <span
                         className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold text-[#2A2722]"
-                        style={{ backgroundColor: `${getBranchColor(p.branch)}38` }}
+                        style={{ backgroundColor: `${getBranchColor(p.branch, branches)}38` }}
                       >
                         {getInitials(p.displayName)}
                       </span>
@@ -211,6 +244,8 @@ export const CommandSearch: React.FC<CommandSearchProps> = ({
                         <img
                           src={art.imageUrl}
                           alt={title}
+                          loading="lazy"
+                          decoding="async"
                           className="h-8 w-8 shrink-0 rounded object-cover ring-1 ring-[#E6E2D8]"
                         />
                         <div className="min-w-0 flex-1">

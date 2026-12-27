@@ -1,3 +1,4 @@
+import { useArchiveConfig } from '../utils/archiveConfig';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
@@ -431,6 +432,7 @@ const StoryCard: React.FC<{
           src={image}
           alt=""
           loading="lazy"
+          decoding="async"
           onError={() => setImageFailed(true)}
           className="h-44 w-full shrink-0 bg-[#F1ECE0] object-cover object-top sm:h-auto sm:max-h-72 sm:w-44"
         />
@@ -741,6 +743,7 @@ const PersonArticle: React.FC<PersonFullPageProps> = ({
 }) => {
   const { lang, t } = useLanguage();
   const name = personName(person, lang);
+  const { branches } = useArchiveConfig();
   const { copy, copied, failed } = useCopyShareUrl(person.id, onCopyShareUrl);
   const [showAllStories, setShowAllStories] = useState(false);
   const [openPhotoUrl, setOpenPhotoUrl] = useState<string | null>(null);
@@ -752,11 +755,11 @@ const PersonArticle: React.FC<PersonFullPageProps> = ({
     if (!root || person.id === rootId) return t('Startpersoon van de boom', 'Root person of the tree');
     const label = isFormerCouple(root, person)
       ? t('Voormalig partner', 'Former partner')
-      : describeRelationToRoot(rootId, person.id, peopleById, lang);
+      : describeRelationToRoot(rootId, person.id, peopleById, lang, branches);
     // Without a direct relation the helper returns the branch name, which already stands in the top bar.
-    if (!label || label === getBranchLabel(person.branch, lang)) return '';
+    if (!label || label === getBranchLabel(person.branch, lang, branches)) return '';
     return `${label} ${t('van', 'of')} ${root.firstName.split(/\s+/)[0]}`;
-  }, [root, rootId, person, peopleById, lang, t]);
+  }, [root, rootId, person, peopleById, lang, t, branches]);
 
   const family = useMemo(() => getImmediateFamily(person, peopleById), [person, peopleById]);
   const sources = useMemo(() => getLinkedSources(person, sourcesById), [person, sourcesById]);
@@ -805,7 +808,7 @@ const PersonArticle: React.FC<PersonFullPageProps> = ({
     else onClose();
   };
 
-  const color = getBranchColor(person.branch);
+  const color = getBranchColor(person.branch, branches);
   const lifespan = formatLifespanWithAge(person, lang);
   const age = formatDynamicAge(person, new Date(), lang);
   const paragraphs = toParagraphs(pickLang(lang, person.bioNl, person.bioEn, person.bio));
@@ -847,6 +850,7 @@ const PersonArticle: React.FC<PersonFullPageProps> = ({
               <img
                 src={person.portrait}
                 alt=""
+                decoding="async"
                 onError={() => markFailed(person.portrait!)}
                 className="h-full w-full object-cover object-top transition duration-300 group-hover:scale-[1.03] motion-reduce:transition-none"
               />
@@ -1025,6 +1029,7 @@ const PersonArticle: React.FC<PersonFullPageProps> = ({
                       src={ph.url}
                       alt=""
                       loading="lazy"
+                      decoding="async"
                       onError={() => markFailed(ph.url)}
                       className="w-full rounded-md bg-[#F1ECE0] transition group-hover:brightness-95"
                     />
@@ -1050,6 +1055,7 @@ const PersonArticle: React.FC<PersonFullPageProps> = ({
                       src={a.imageUrl}
                       alt=""
                       loading="lazy"
+                      decoding="async"
                       className="aspect-[4/5] w-full rounded-md border border-[#E3DDCF] bg-[#F1ECE0] object-contain p-2 transition group-enabled:group-hover:brightness-95"
                     />
                     <span className="mt-2 line-clamp-3 text-sm leading-snug font-medium text-[#1B1917]">
@@ -1114,6 +1120,7 @@ const PersonArticle: React.FC<PersonFullPageProps> = ({
 export const PersonFullPage: React.FC<PersonFullPageProps> = (props) => {
   const { person, onClose, onCollapseToDrawer, onCopyShareUrl } = props;
   const { lang, t } = useLanguage();
+  const { branches } = useArchiveConfig();
   const { copy, copied, failed } = useCopyShareUrl(person.id, onCopyShareUrl);
   const pageRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
@@ -1143,7 +1150,7 @@ export const PersonFullPage: React.FC<PersonFullPageProps> = (props) => {
     return () => window.removeEventListener('keydown', onKey, true);
   }, []);
 
-  const branch = getBranchLabel(person.branch, lang).replace(/\s*\(.*\)$/, '');
+  const branch = getBranchLabel(person.branch, lang, branches).replace(/\s*\(.*\)$/, '');
   const barButton = `inline-flex h-11 min-w-11 items-center justify-center gap-2 rounded-full px-3 text-sm font-medium whitespace-nowrap transition sm:h-9 sm:min-w-9 ${FOCUS}`;
   const copyLabel = copied
     ? t('Link gekopieerd', 'Link copied')

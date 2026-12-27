@@ -1,3 +1,4 @@
+import { useArchiveConfig } from '../utils/archiveConfig';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as d3 from 'd3';
 import { ArrowRight, GitBranch, MapPin, X } from 'lucide-react';
@@ -37,7 +38,7 @@ import {
   wrapToTwoLines,
 } from '../utils/treeLayout';
 import { AnchoredPopover, PersonAvatar, VerificationBadge } from './PersonDrawer';
-import { BRANCH_PALETTE, useLanguage } from '../utils/i18n';
+import { getBranchStyle, useLanguage } from '../utils/i18n';
 
 const INK = '#1C1A17';
 const TEAL = '#265D5A';
@@ -89,10 +90,11 @@ const SvgAvatar: React.FC<{ person: Person; cx: number; cy: number; r: number; f
   r,
   fontSize,
 }) => {
+  const { branches } = useArchiveConfig();
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   return (
     <>
-      <circle cx={cx} cy={cy} r={r} fill={getBranchColor(person.branch)} fillOpacity={0.2} />
+      <circle cx={cx} cy={cy} r={r} fill={getBranchColor(person.branch, branches)} fillOpacity={0.2} />
       {person.portrait && failedSrc !== person.portrait ? (
         <image
           href={person.portrait}
@@ -138,6 +140,7 @@ interface LayerProps {
 
 const FanLayer = memo<LayerProps & { nodes: FanNode[]; labelScale: number }>(
   ({ nodes, labelScale, selectedPersonId, lineage, dimOthers, onSelectPerson, onHover, onHoverEnd }) => {
+    const { branches } = useArchiveConfig();
     const wedges = useMemo(() => {
       const arc = d3.arc<FanNode>();
       return nodes
@@ -220,7 +223,7 @@ const FanLayer = memo<LayerProps & { nodes: FanNode[]; labelScale: number }>(
                 data-anchor
                 d={d}
                 fill={
-                  isBridge ? '#EFECE4' : getQuadrantColor(node.quadrant, node.generation, onPath, isSel, person.branch)
+                  isBridge ? '#EFECE4' : getQuadrantColor(node.quadrant, node.generation, onPath, isSel, person.branch, branches)
                 }
                 stroke={isBridge ? '#A47D5B' : '#F9F8F4'}
                 strokeDasharray={isBridge ? '4 2.5' : undefined}
@@ -622,6 +625,7 @@ const TreeLayer = memo<
     onViewBranch,
   }) => {
     const { lang } = useLanguage();
+    const { branches } = useArchiveConfig();
     const { cellW, cellH, stacked } = layout;
     const pedigree = mode === 'pedigree';
 
@@ -663,6 +667,7 @@ const TreeLayer = memo<
           ? 0.74
           : 0.46;
 
+      const pal = getBranchStyle(p.branch, branches);
       const cardStroke = isSel
         ? TEAL
         : onPath
@@ -671,10 +676,9 @@ const TreeLayer = memo<
         ? '#635C52'
         : isCurrentPartnerContext
         ? '#B8C9C5'
-        : '#E4DFD4';
+        : pal.border;
       const cardStrokeWidth = isSel ? 2.4 : onPath ? 1.8 : isCoParentOnPath ? 1.45 : isCurrentPartnerContext ? 1.3 : 1.05;
 
-      const pal = BRANCH_PALETTE[p.branch] || BRANCH_PALETTE.core;
       const lifespan = p.isLiving ? formatLifespanWithAge(p, lang) : formatLifespan(p, lang);
       const lifespanDash = lifespan ? lifespan.replace('–', ' — ') : '';
       const shortBirthPlace = p.birthPlace
@@ -1486,33 +1490,29 @@ const FanLegend: React.FC<{ rootId: string; peopleById: Map<string, Person>; dra
   drawerOpen,
 }) => {
   const { t } = useLanguage();
+  const { branches } = useArchiveConfig();
   const get = (id?: string) => (id ? peopleById.get(id) : undefined);
   const root = get(rootId);
-  const f = get(root?.fatherId);
-  const m = get(root?.motherId);
-  const entry = (person: Person | undefined, fallback: string) => {
-    const palette = person && BRANCH_PALETTE[person.branch];
-    return {
-      label: palette && person.branch !== 'core' ? palette.labelNl : person?.lastName || fallback,
-      color: (palette ?? BRANCH_PALETTE.core).border,
-    };
-  };
+  const father = get(root?.fatherId);
+  const mother = get(root?.motherId);
+  const ancestors = [get(father?.fatherId), get(father?.motherId), get(mother?.fatherId), get(mother?.motherId)];
   const labels = [
-    entry(get(f?.fatherId) ?? f, t('Vaders vader', 'Paternal grandfather')),
-    entry(get(f?.motherId), t('Vaders moeder', 'Paternal grandmother')),
-    entry(get(m?.fatherId) ?? m, t('Moeders vader', 'Maternal grandfather')),
-    entry(get(m?.motherId), t('Moeders moeder', 'Maternal grandmother')),
+    ancestors[0]?.lastName || father?.lastName || t('Vaders vader', 'Paternal grandfather'),
+    ancestors[1]?.lastName || t('Vaders moeder', 'Paternal grandmother'),
+    ancestors[2]?.lastName || mother?.lastName || t('Moeders vader', 'Maternal grandfather'),
+    ancestors[3]?.lastName || t('Moeders moeder', 'Maternal grandmother'),
   ];
+  const swatches = ancestors.map((p) => getBranchStyle(p?.branch || 'core', branches).border);
   return (
     <div
       className={`pointer-events-none absolute bottom-[10.25rem] left-1/2 w-max -translate-x-1/2 grid-cols-[auto_auto] items-center gap-x-4 gap-y-1 rounded-2xl bg-white/80 px-3.5 py-2 text-[10.5px] text-[#6B665D] backdrop-blur-sm sm:hidden md:bottom-20 md:gap-4 md:rounded-full md:px-4 md:py-1.5 md:text-[11px] ${
         drawerOpen ? 'hidden' : 'grid md:flex'
       }`}
     >
-      {labels.map(({ label, color }, idx) => (
+      {labels.map((lbl, idx) => (
         <span key={idx} className="flex items-center gap-1.5 whitespace-nowrap">
-          <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: color }} />
-          {label}
+          <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: swatches[idx] }} />
+          {lbl}
         </span>
       ))}
     </div>
@@ -1712,6 +1712,10 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
     if (!svgRef.current || !gRef.current) return;
     const svg = d3.select(svgRef.current);
     const g = d3.select(gRef.current);
+    let rafId: number | null = null;
+    let pendingTransform: d3.ZoomTransform | null = null;
+    let lastReportedZoomPct: number | null = null;
+
     const zoom = d3
       .zoom<SVGSVGElement, unknown>()
       .scaleExtent([MIN_ZOOM, MAX_ZOOM])
@@ -1723,14 +1727,28 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
           !(e.type === 'dblclick' && (e.target as Element).closest('[data-pill]'))
       )
       .on('zoom', (event: d3.D3ZoomEvent<SVGSVGElement, unknown>) => {
+        // Immediate SVG DOM transform keeps pan/zoom at native 60fps while batching React commits via rAF.
         g.attr('transform', event.transform.toString());
-        setView(event.transform);
+        pendingTransform = event.transform;
         endHover();
-        onZoomChangeRef.current(Math.round(event.transform.k * 100));
+        if (rafId === null) {
+          rafId = window.requestAnimationFrame(() => {
+            rafId = null;
+            const next = pendingTransform;
+            if (!next) return;
+            setView(next);
+            const pct = Math.round(next.k * 100);
+            if (pct !== lastReportedZoomPct) {
+              lastReportedZoomPct = pct;
+              onZoomChangeRef.current(pct);
+            }
+          });
+        }
       });
     zoomRef.current = zoom;
     svg.call(zoom);
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       svg.interrupt();
       svg.on('.zoom', null);
     };

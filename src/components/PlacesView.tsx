@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState, useEffect, useCallback } from 'react';
+import React, { useMemo, useRef, useState, useEffect, useCallback, useDeferredValue } from 'react';
 import { createPortal } from 'react-dom';
 import { feature } from 'topojson-client';
 import type { Topology, GeometryCollection } from 'topojson-specification';
@@ -26,12 +26,18 @@ import {
   ShieldCheck,
   Globe,
   BookOpen,
+  GitBranch,
+  Navigation,
 } from 'lucide-react';
-import { Artifact, LifeEvent, LineageBranch, Person, PlaceNode, TimelineStory } from '../types/genealogy';
+import { Artifact, Lang, LifeEvent, LineageBranch, Person, PlaceNode, TimelineStory } from '../types/genealogy';
 import { describeRelationToRoot, getConfidenceCategory } from '../utils/treeLayout';
 import { PersonAvatar } from './PersonDrawer';
-import { RichStoryText, stripStoryMarkdown } from './RichStoryText';
-import { BRANCH_LABELS, BRANCH_PALETTE, TREE_SCOPES, pickLang, useLanguage } from '../utils/i18n';
+import { FilterDropdown, FilterDropdownOption } from './FilterDropdown';
+import { HoverPreviewCard } from './chat/HoverPreviewCard';
+import { ArchiveLookupContext } from './chat/types';
+import { useArchiveConfig } from '../utils/archiveConfig';
+import { stripStoryMarkdown } from './RichStoryText';
+import { TREE_SCOPES, pickLang, useLanguage } from '../utils/i18n';
 
 interface PlacesViewProps {
   places: PlaceNode[];
@@ -52,6 +58,7 @@ interface PlacesViewProps {
 type EraFilter = 'all' | '1525-1799' | '1800-1919' | '1920-1949' | '1950-2026';
 type RegionPreset = 'nl' | 'europe' | 'world';
 type BranchFilter = 'all' | Exclude<LineageBranch, 'core'>;
+type PlaceScopeFilter = 'all' | 'origins' | 'international';
 type MapStyleMode = 'archival' | 'topographic';
 type MapProjectionMode = 'globe' | 'mercator';
 
@@ -170,7 +177,292 @@ function getNlFraming(): { center: [number, number]; zoom: number } {
     : { center: [5.35, 52.3], zoom: 6.95 };
 }
 
-const PLACE_SEPARATOR = /[/,;·–—→()]/;
+/** Europe 3D globe framing: visibly showcases spherical curvature while centering the Netherlands & Europe. */
+function getEuropeFraming(isGlobe: boolean): { center: [number, number]; zoom: number; pitch: number } {
+  if (!isGlobe) {
+    return { center: [6.5, 50.0], zoom: window.innerWidth < 640 ? 3.8 : 4.5, pitch: 0 };
+  }
+  return {
+    center: [7.2, 47.8],
+    zoom: window.innerWidth < 640 ? 2.2 : 2.9,
+    pitch: 18,
+  };
+}
+
+/** Classify whether a place belongs to ancestral origins/birthplaces and/or international travels & stories. */
+function classifyPlaceScopes(
+  place: PlaceNode,
+  eventsById: Map<string, LifeEvent>,
+): { isOrigin: boolean; isInternational: boolean } {
+  const country = (place.country || '').trim().toLowerCase();
+  const isNl = country === 'netherlands' || country === 'nl' || country === 'nederland';
+  const types = new Set<string>();
+  for (const eid of place.eventIds) {
+    const ev = eventsById.get(eid);
+    if (ev?.type) types.add(ev.type.toLowerCase());
+  }
+  const hasBirthOrBaptism = types.has('birth') || types.has('baptism');
+  const hasTravelOrWar = types.has('migration') || types.has('resistance') || types.has('military');
+  const hasHomeEvents =
+    hasBirthOrBaptism ||
+    (isNl &&
+      (types.has('marriage') ||
+        types.has('residence') ||
+        types.has('occupation') ||
+        (types.has('death') && !hasTravelOrWar)));
+
+  const isInternational = (country !== '' && !isNl) || hasTravelOrWar;
+  return {
+    isOrigin: hasHomeEvents || (isNl && !isInternational),
+    isInternational,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Person-Name Linker for Place Stories & Essays                       */
+/* ------------------------------------------------------------------ */
+
+const HONORIFIC_PREFIX_RE =
+  /^(?:(?:prof|dr|mr|ir|ds|jhr|jkvr|kapitein|luitenant|generaal|majoor|kolonel|baron|barones|mevr|dhr)\.?\s+)+/i;
+
+function escapeRegexLiteral(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function cleanPersonAlias(raw: string): string {
+  return raw
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(HONORIFIC_PREFIX_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+interface PersonMentionIndex {
+  byAlias: Map<string, Person[]>;
+  regex: RegExp | null;
+}
+
+/** Build a fast longest-first regex index of multi-word person names for interactive place prose linking. */
+function buildPersonMentionIndex(peopleById: Map<string, Person>): PersonMentionIndex {
+  const byAlias = new Map<string, Person[]>();
+  const addAlias = (raw: string, person: Person) => {
+    const cleaned = raw.replace(/\s+/g, ' ').trim();
+    if (cleaned.length < 7) return;
+    if (!/\s/.test(cleaned)) return; // Require at least 2 words (first + surname) to avoid false matches
+    if (!/^[A-ZÀ-Þ]/.test(cleaned)) return;
+    const key = cleaned.toLowerCase();
+    const list = byAlias.get(key);
+    if (!list) {
+      byAlias.set(key, [person]);
+    } else if (!list.some((p) => p.id === person.id)) {
+      list.push(person);
+    }
+  };
+
+  for (const person of peopleById.values()) {
+    const displayClean = cleanPersonAlias(person.displayName || '');
+    if (displayClean) addAlias(displayClean, person);
+    const fullClean = cleanPersonAlias(`${person.firstName || ''} ${person.lastName || ''}`);
+    if (fullClean) addAlias(fullClean, person);
+    // Also support the first given name plus surname.
+    const firstToken = cleanPersonAlias(person.firstName || '').split(/\s+/)[0] || '';
+    const lastClean = (person.lastName || '').trim();
+    if (firstToken.length >= 3 && lastClean.length >= 3) {
+      addAlias(`${firstToken} ${lastClean}`, person);
+    }
+    if (person.maidenName && firstToken.length >= 3) {
+      addAlias(`${firstToken} ${person.maidenName.trim()}`, person);
+      if (lastClean.length >= 3) {
+        addAlias(`${firstToken} ${lastClean}-${person.maidenName.trim()}`, person);
+      }
+    }
+  }
+
+  const keys = Array.from(byAlias.keys()).sort((a, b) => b.length - a.length);
+  if (keys.length === 0) return { byAlias, regex: null };
+
+  // Build exact-text alternation sorted longest-first with Unicode word boundaries
+  const pattern = `(?<![\\p{L}\\p{N}])(?:${keys.map(escapeRegexLiteral).join('|')})(?![\\p{L}\\p{N}])`;
+  return { byAlias, regex: new RegExp(pattern, 'giu') };
+}
+
+function pickBestCandidatePerson(
+  candidates: Person[],
+  priorityIds: Set<string>,
+  yearRange: [number, number] | null,
+  followingText: string,
+): Person {
+  if (candidates.length === 1) return candidates[0];
+
+  // Use a birth year immediately following the name to resolve ambiguous mentions.
+  const explicitYearMatch = followingText.match(/^\s*\((?:ca\.?\s*)?(\d{4})/);
+  const explicitYear = explicitYearMatch ? Number(explicitYearMatch[1]) : null;
+
+  let best = candidates[0];
+  let bestScore = -Infinity;
+  for (const p of candidates) {
+    let score = 0;
+    if (priorityIds.has(p.id)) score += 1000;
+    if (explicitYear && p.birthYear && Math.abs(p.birthYear - explicitYear) <= 1) score += 800;
+    if (yearRange && p.birthYear) {
+      const [yMin, yMax] = yearRange;
+      const dEnd = p.deathYear ?? p.birthYear + 80;
+      if (p.birthYear <= yMax && dEnd >= yMin) score += 200;
+    }
+    if (p.portrait && p.portraitProvenance?.status !== 'inferred') score += 60;
+    if (typeof p.verificationScore === 'number') score += p.verificationScore * 0.25;
+    if (score > bestScore) {
+      bestScore = score;
+      best = p;
+    }
+  }
+  return best;
+}
+
+const LinkedPersonProse: React.FC<{
+  text?: string | null;
+  mentionIndex: PersonMentionIndex;
+  priorityPersonIds: Set<string>;
+  yearRange: [number, number] | null;
+  archiveLookup: ArchiveLookupContext;
+  lang: Lang;
+  onSelectPerson: (id: string) => void;
+  className?: string;
+}> = ({
+  text,
+  mentionIndex,
+  priorityPersonIds,
+  yearRange,
+  archiveLookup,
+  lang,
+  onSelectPerson,
+  className = '',
+}) => {
+  const safeText = String(text ?? '').trim();
+  if (!safeText) return null;
+
+  const renderPlainWithPeople = (segment: string, keyPrefix: string): React.ReactNode => {
+    const regex = mentionIndex.regex;
+    if (!regex || !segment) return segment;
+    regex.lastIndex = 0;
+    const out: React.ReactNode[] = [];
+    let last = 0;
+    let match: RegExpExecArray | null;
+    let idx = 0;
+
+    while ((match = regex.exec(segment)) !== null) {
+      const matchedText = match[0];
+      // Require capitalized start in prose so ordinary lowercase words never turn into links
+      if (!/^[A-ZÀ-Þ]/.test(matchedText)) continue;
+      const candidates = mentionIndex.byAlias.get(matchedText.toLowerCase());
+      if (!candidates || candidates.length === 0) continue;
+
+      if (match.index > last) {
+        out.push(<React.Fragment key={`${keyPrefix}-t-${idx++}`}>{segment.slice(last, match.index)}</React.Fragment>);
+      }
+      const person = pickBestCandidatePerson(
+        candidates,
+        priorityPersonIds,
+        yearRange,
+        segment.slice(match.index + matchedText.length, match.index + matchedText.length + 20),
+      );
+      out.push(
+        <HoverPreviewCard
+          key={`${keyPrefix}-p-${idx++}`}
+          target={{ kind: 'person', personId: person.id }}
+          archive={archiveLookup}
+          lang={lang}
+          onActivate={() => onSelectPerson(person.id)}
+          className="inline"
+        >
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectPerson(person.id);
+            }}
+            className="inline cursor-pointer rounded-xs font-medium text-[#1F514C] underline decoration-[#1F514C]/40 decoration-dotted underline-offset-[3px] transition hover:bg-[#EDF5F3] hover:text-[#133834] hover:decoration-[#1F514C] focus-visible:ring-2 focus-visible:ring-[#1F514C]/25 focus-visible:outline-none"
+          >
+            {matchedText}
+          </button>
+        </HoverPreviewCard>,
+      );
+      last = match.index + matchedText.length;
+    }
+
+    if (last === 0) return segment;
+    if (last < segment.length) {
+      out.push(<React.Fragment key={`${keyPrefix}-tail`}>{segment.slice(last)}</React.Fragment>);
+    }
+    return out;
+  };
+
+  const renderInlineMarkdown = (raw: string, keyPrefix: string): React.ReactNode => {
+    const tokenRe = /(\*\*[^*\n]+?\*\*|\*(?!\s)[^*\n]+?(?<!\s)\*)/g;
+    const parts: React.ReactNode[] = [];
+    let last = 0;
+    let m: RegExpExecArray | null;
+    let idx = 0;
+    while ((m = tokenRe.exec(raw)) !== null) {
+      if (m.index > last) {
+        parts.push(
+          <React.Fragment key={`${keyPrefix}-plain-${idx++}`}>
+            {renderPlainWithPeople(raw.slice(last, m.index).replace(/\*\*/g, ''), `${keyPrefix}-pl-${idx}`)}
+          </React.Fragment>,
+        );
+      }
+      const seg = m[0];
+      if (seg.startsWith('**') && seg.endsWith('**')) {
+        parts.push(
+          <strong key={`${keyPrefix}-b-${idx++}`} className="font-semibold text-[#1C1A17]">
+            {renderPlainWithPeople(seg.slice(2, -2), `${keyPrefix}-bi-${idx}`)}
+          </strong>,
+        );
+      } else if (seg.startsWith('*') && seg.endsWith('*')) {
+        parts.push(
+          <em key={`${keyPrefix}-i-${idx++}`} className="italic text-[#2F2B25]">
+            {renderPlainWithPeople(seg.slice(1, -1), `${keyPrefix}-ii-${idx}`)}
+          </em>,
+        );
+      }
+      last = m.index + seg.length;
+    }
+    if (last < raw.length) {
+      parts.push(
+        <React.Fragment key={`${keyPrefix}-end`}>
+          {renderPlainWithPeople(raw.slice(last).replace(/\*\*/g, ''), `${keyPrefix}-e`)}
+        </React.Fragment>,
+      );
+    }
+    return parts;
+  };
+
+  const paragraphs = safeText
+    .replace(/\r\n?/g, '\n')
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  return (
+    <div className={`space-y-2.5 ${className}`.trim()}>
+      {paragraphs.map((para, i) => {
+        const heading = /^#{1,4}\s+(.+)$/.exec(para);
+        if (heading) {
+          return (
+            <h4 key={i} className="pt-1 font-serif-editorial text-[15px] font-semibold text-[#1C1A17]">
+              {renderInlineMarkdown(heading[1], `h-${i}`)}
+            </h4>
+          );
+        }
+        return (
+          <p key={i} className="whitespace-pre-line">
+            {renderInlineMarkdown(para, `p-${i}`)}
+          </p>
+        );
+      })}
+    </div>
+  );
+};
 
 function normalizePlaceToken(raw: string): string {
   return raw
@@ -182,7 +474,7 @@ function normalizePlaceToken(raw: string): string {
     .replace(/\s+/g, ' ');
 }
 
-/** Extract canonical normalized name tokens for a PlaceNode, including parenthetical aliases. */
+/** Extract canonical normalized name tokens for a PlaceNode including parenthetical aliases. */
 function getPlaceNameTokens(place: PlaceNode): Set<string> {
   const tokens = new Set<string>();
   const rawNames = [place.name, place.nameNl, place.nameEn].filter((x): x is string => Boolean(x));
@@ -213,7 +505,7 @@ function matchStoriesForPlace(
     }
     if (story.place) {
       const segments = story.place
-        .split(PLACE_SEPARATOR)
+        .split(/[/,;·–—→()]/)
         .map(normalizePlaceToken)
         .filter((seg) => seg.length >= 3);
       const fullStoryPlace = normalizePlaceToken(story.place);
@@ -368,6 +660,7 @@ const PlaceImagePreview: React.FC<{ image: PlaceImage; onClose: () => void }> = 
         <img
           src={image.url}
           alt={image.caption}
+          decoding="async"
           onClick={(e) => e.stopPropagation()}
           className="max-h-full max-w-full rounded-sm object-contain"
         />
@@ -414,6 +707,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
   onPlaceSelectionChange,
 }) => {
   const { lang, t } = useLanguage();
+  const { getBranchMeta } = useArchiveConfig();
   const langRef = useRef(lang);
   langRef.current = lang;
   const onDismissPersonRef = useRef(onDismissPerson);
@@ -428,21 +722,33 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
   const styleGenRef = useRef(0);
 
   const [era, setEra] = useState<EraFilter>('all');
-  const [eraOpen, setEraOpen] = useState(false);
   const [branchFilter, setBranchFilter] = useState<BranchFilter>('all');
+  const [placeScope, setPlaceScope] = useState<PlaceScopeFilter>('all');
   const [showOtherBranchesInDrawer, setShowOtherBranchesInDrawer] = useState(false);
-  const [preset, setPreset] = useState<RegionPreset>('nl');
+  const [preset, setPreset] = useState<RegionPreset>('europe');
   const [mapStyle, setMapStyle] = useState<MapStyleMode>('archival');
   const [projectionMode, setProjectionMode] = useState<MapProjectionMode>('globe');
   const projectionModeRef = useRef<MapProjectionMode>('globe');
   const [showRoutes, setShowRoutes] = useState<boolean>(true);
   const [mapReady, setMapReady] = useState(false);
 
+  const archiveLookup = useMemo<ArchiveLookupContext>(
+    () => ({ peopleById, artifactsById }),
+    [peopleById, artifactsById],
+  );
+
+  const personMentionIndex = useMemo(
+    () => buildPersonMentionIndex(peopleById),
+    [peopleById],
+  );
+
   const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(() => {
     const p = new URLSearchParams(window.location.search).get('place');
     return p && places.some((x) => x.id === p) ? p : null;
   });
   const [drawerFilter, setDrawerFilter] = useState('');
+  const deferredDrawerFilter = useDeferredValue(drawerFilter);
+  const [drawerPeopleLimit, setDrawerPeopleLimit] = useState(50);
   const [storyExpanded, setStoryExpanded] = useState(false);
   const [expandedLinkedStoryId, setExpandedLinkedStoryId] = useState<string | null>(null);
   const [showAllPlaceStories, setShowAllPlaceStories] = useState(false);
@@ -460,30 +766,34 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
   }, [selectedPlaceId]);
   useEffect(() => () => onPlaceSelectionChangeRef.current?.(false), []);
 
-  // Enrich each place strictly from its actual non-core residents' branches
+  // Enrich each place strictly from its actual non-core residents' branches + origin/international scope
   const enrichedPlaces = useMemo(() => {
     return places.map((pl) => {
       const domBranch = getPlaceDominantBranch(pl, peopleById);
       const countByGroup = new Map<LineageBranch, number>();
       for (const pid of pl.personIds) {
-        const branch = peopleById.get(pid)?.branch;
-        if (!branch || branch === 'core') continue;
-        countByGroup.set(branch, (countByGroup.get(branch) ?? 0) + 1);
+        const p = peopleById.get(pid);
+        if (!p || p.branch === 'core') continue;
+        countByGroup.set(p.branch, (countByGroup.get(p.branch) ?? 0) + 1);
       }
       const groups = new Set(countByGroup.keys());
       if (!groups.size) groups.add(domBranch);
+      const scopes = classifyPlaceScopes(pl, eventsById);
       return {
         place: pl,
+        domBranch,
         groups,
         countByGroup,
-        color: BRANCH_PALETTE[domBranch].accent,
+        isOrigin: scopes.isOrigin,
+        isInternational: scopes.isInternational,
+        color: getBranchMeta(domBranch).color,
         count: Math.max(pl.personIds.length, pl.eventIds.length),
       };
     });
-  }, [places, peopleById]);
+  }, [places, peopleById, eventsById, getBranchMeta]);
 
   const filteredPlaces = useMemo(() => {
-    return enrichedPlaces.filter(({ place, groups }) => {
+    return enrichedPlaces.filter(({ place, groups, isOrigin, isInternational }) => {
       if (era !== 'all') {
         const [minY, maxY] = era.split('-').map(Number);
         if (place.yearMax < minY || place.yearMin > maxY) return false;
@@ -491,9 +801,15 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
       if (branchFilter !== 'all' && !groups.has(branchFilter)) {
         return false;
       }
+      if (placeScope === 'origins' && !isOrigin) {
+        return false;
+      }
+      if (placeScope === 'international' && !isInternational) {
+        return false;
+      }
       return true;
     });
-  }, [enrichedPlaces, era, branchFilter]);
+  }, [enrichedPlaces, era, branchFilter, placeScope]);
 
   // If the currently open place no longer belongs to the active filter, close it cleanly
   useEffect(() => {
@@ -501,7 +817,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
       setSelectedPlaceId(null);
     }
     setShowOtherBranchesInDrawer(false);
-  }, [branchFilter, era, filteredPlaces, selectedPlaceId]);
+  }, [branchFilter, era, placeScope, filteredPlaces, selectedPlaceId]);
 
   const selectedPlace = useMemo(
     () => places.find((p) => p.id === selectedPlaceId) || null,
@@ -516,7 +832,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
         const filteredPeopleCount =
           branchFilter === 'all' ? place.personIds.length : countByGroup.get(branchFilter) || 0;
         const markerCount = branchFilter === 'all' ? count : Math.max(1, filteredPeopleCount);
-        const markerColor = branchFilter === 'all' ? color : BRANCH_PALETTE[branchFilter].accent;
+        const markerColor = branchFilter === 'all' ? color : getBranchMeta(branchFilter).color;
         return {
           type: 'Feature' as const,
           geometry: {
@@ -539,7 +855,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
         };
       }),
     };
-  }, [filteredPlaces, branchFilter, lang, selectedPlaceId]);
+  }, [filteredPlaces, branchFilter, lang, selectedPlaceId, getBranchMeta]);
 
   // Connect consecutive stops explicitly listed in a story, without guessing a journey
   // from birthplaces or drawing a shortcut across a filtered-out stop.
@@ -569,7 +885,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
             coordinates: buildCurvedArc([a.lng, a.lat], [b.lng, b.lat]),
           },
           properties: {
-            color: BRANCH_PALETTE[branch ?? 'core'].accent,
+            color: getBranchMeta(branch ?? 'core').color,
             highlighted: connected ? 1 : 0,
             dimmed: selectedPlaceId != null && !connected ? 1 : 0,
             label: pickLang(lang, story.titleNl, story.titleEn, story.title),
@@ -578,7 +894,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
       });
     });
     return { type: 'FeatureCollection' as const, features };
-  }, [filteredPlaces, stories, branchFilter, selectedPlaceId, lang]);
+  }, [filteredPlaces, stories, branchFilter, selectedPlaceId, lang, getBranchMeta]);
 
   // Helper to attach all data sources & layers cleanly (called on load and style toggle)
   const attachDataLayers = useCallback(
@@ -633,7 +949,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
           source: 'places',
           filter: ['has', 'point_count'],
           paint: {
-            'circle-color': BRANCH_PALETTE.core.accent,
+            'circle-color': '#232F2C',
             'circle-radius': ['step', ['get', 'sumCount'], 17, 15, 21, 60, 25],
             'circle-stroke-width': 2.5,
             'circle-stroke-color': '#FFFFFF',
@@ -672,7 +988,12 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
           source: 'places',
           filter: ['!', ['has', 'point_count']],
           paint: {
-            'circle-color': ['get', 'color'],
+            'circle-color': [
+              'case',
+              ['==', ['get', 'selected'], 1],
+              '#7A5B3E',
+              ['get', 'color'],
+            ],
             'circle-radius': [
               'case',
               ['==', ['get', 'selected'], 1],
@@ -768,19 +1089,19 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
     }
   }, []);
 
-  // Initialize MapLibre once.
+  // Initialize MapLibre once with the local atlas or configured vector styles.
   useEffect(() => {
     if (!mapContainerRef.current) return;
     const initPlace = selectedPlaceId ? places.find((x) => x.id === selectedPlaceId) : null;
-    const nlFraming = getNlFraming();
+    const initialGlobeFraming = getEuropeFraming(true);
     let map: maplibregl.Map;
     try {
       map = new maplibregl.Map({
         container: mapContainerRef.current,
         style: getMapStyle('archival'),
-        center: initPlace ? [initPlace.lng, initPlace.lat] : nlFraming.center,
-        zoom: initPlace ? 8.2 : nlFraming.zoom,
-        pitch: projectionModeRef.current === 'globe' ? 14 : 0,
+        center: initPlace ? [initPlace.lng, initPlace.lat] : initialGlobeFraming.center,
+        zoom: initPlace ? 5.8 : initialGlobeFraming.zoom,
+        pitch: projectionModeRef.current === 'globe' ? initialGlobeFraming.pitch : 0,
         minZoom: 1.0,
         maxZoom: 16,
         attributionControl: { compact: true },
@@ -921,18 +1242,28 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
   const latestMapDataRef = useRef({ placesGeoJson, routesGeoJson, showRoutes });
   latestMapDataRef.current = { placesGeoJson, routesGeoJson, showRoutes };
 
-  // Update GeoJSON data reactively when filters/lang/selection change
+  // Decoupled MapLibre source & layer updates so toggling routes never reparses GeoJSON datasets
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
     const ps = map.getSource('places') as maplibregl.GeoJSONSource | undefined;
     if (ps) ps.setData(placesGeoJson);
+  }, [placesGeoJson, mapReady]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
     const rs = map.getSource('routes') as maplibregl.GeoJSONSource | undefined;
     if (rs) rs.setData(routesGeoJson);
+  }, [routesGeoJson, mapReady]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
     if (map.getLayer('routes-line')) {
       map.setLayoutProperty('routes-line', 'visibility', showRoutes ? 'visible' : 'none');
     }
-  }, [placesGeoJson, routesGeoJson, showRoutes, mapReady]);
+  }, [showRoutes, mapReady]);
 
   // Switch basemap style cleanly with style.load + generation guard (zero stale-data race!)
   const switchMapStyle = useCallback(
@@ -942,6 +1273,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
       if (!map) return;
       const gen = ++styleGenRef.current;
       setMapReady(false);
+      map.setStyle(getMapStyle(next));
       map.once('style.load', () => {
         if (styleGenRef.current !== gen) return;
         applyProjectionAndSky(map, projectionModeRef.current);
@@ -949,7 +1281,6 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
         attachDataLayers(map, latest.placesGeoJson, latest.routesGeoJson, latest.showRoutes);
         setMapReady(true);
       });
-      map.setStyle(getMapStyle(next), { diff: false });
     },
     [attachDataLayers, applyProjectionAndSky],
   );
@@ -993,30 +1324,51 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
     if (!map) return;
     const isGlobe = projectionModeRef.current === 'globe';
     const nl = getNlFraming();
+    const europe = getEuropeFraming(isGlobe);
     const cfgs: Record<RegionPreset, { center: [number, number]; zoom: number; pitch: number; bearing: number }> = {
       nl: { ...nl, pitch: isGlobe ? 14 : 0, bearing: 0 },
-      europe: { center: [8.0, 49.5], zoom: isGlobe ? 3.8 : 4.5, pitch: isGlobe ? 10 : 0, bearing: 0 },
-      world: { center: [24.0, 22.0], zoom: isGlobe ? 1.85 : 1.9, pitch: 0, bearing: 0 },
+      europe: { ...europe, bearing: 0 },
+      world: { center: [24.0, 22.0], zoom: isGlobe ? (window.innerWidth < 640 ? 1.35 : 1.85) : 1.9, pitch: 0, bearing: 0 },
     };
     map.flyTo({ ...cfgs[target], duration: 1100, curve: 1.35, essential: true });
   }, []);
 
-  // People & events inside selected place drawer (respects active branchFilter & deduplicates events!)
-  const { placePeopleList, otherBranchCount, activeBranchPeopleCount, activeBranchEventsCount } = useMemo(() => {
-    if (!selectedPlace) {
-      return { placePeopleList: [], otherBranchCount: 0, activeBranchPeopleCount: 0, activeBranchEventsCount: 0 };
+  // Pre-index events by person once per selected place (O(E) instead of O(P × E) per keystroke)
+  const placeEventsByPerson = useMemo(() => {
+    const map = new Map<string, LifeEvent[]>();
+    if (!selectedPlace) return map;
+    for (const eid of selectedPlace.eventIds) {
+      const ev = eventsById.get(eid);
+      if (!ev) continue;
+      for (const pid of ev.personIds) {
+        let bucket = map.get(pid);
+        if (!bucket) {
+          bucket = [];
+          map.set(pid, bucket);
+        }
+        bucket.push(ev);
+      }
     }
-    const q = drawerFilter.trim().toLowerCase();
-    const allEntries = selectedPlace.personIds
-      .map((pid) => {
-        const p = peopleById.get(pid);
-        if (!p) return null;
-        const rawEvents = selectedPlace.eventIds
-          .map((eid) => eventsById.get(eid))
-          .filter((e): e is LifeEvent => !!e && e.personIds.includes(pid));
-        return { person: p, events: dedupePersonEvents(rawEvents, lang) };
-      })
-      .filter((x): x is { person: Person; events: LifeEvent[] } => !!x);
+    return map;
+  }, [selectedPlace, eventsById]);
+
+  // Build deduplicated, sorted & search-indexed person rows once per place/branch/lang (independent of search typing)
+  const placePeoplePrepped = useMemo(() => {
+    if (!selectedPlace) {
+      return { baseList: [] as { person: Person; events: LifeEvent[]; searchText: string }[], otherBranchCount: 0, activeBranchPeopleCount: 0, activeBranchEventsCount: 0 };
+    }
+    const allEntries: { person: Person; events: LifeEvent[]; searchText: string }[] = [];
+    for (const pid of selectedPlace.personIds) {
+      const p = peopleById.get(pid);
+      if (!p) continue;
+      const rawEvents = placeEventsByPerson.get(pid) ?? [];
+      const events = dedupePersonEvents(rawEvents, lang);
+      const searchText = `${p.displayName} ${events
+        .map((e) => `${e.date || e.year || ''} ${formatEventTitle(e, lang)}`)
+        .join(' ')}`.toLowerCase();
+      allEntries.push({ person: p, events, searchText });
+    }
+    allEntries.sort((a, b) => (a.person.birthYear ?? 9999) - (b.person.birthYear ?? 9999));
 
     const inBranch =
       branchFilter === 'all'
@@ -1024,29 +1376,37 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
         : allEntries.filter(({ person }) => person.branch === branchFilter);
     const others = allEntries.length - inBranch.length;
     const baseList = branchFilter === 'all' || showOtherBranchesInDrawer ? allEntries : inBranch;
-    const inBranchEvents = countDeduplicatedPlaceEvents(
-      { ...selectedPlace, eventIds: inBranch.flatMap(({ events }) => events.map((event) => event.id)) },
-      eventsById,
-      lang,
-    );
-
-    const filtered = baseList
-      .filter(({ person, events }) => {
-        if (!q) return true;
-        const hay = `${person.displayName} ${events
-          .map((e) => `${e.date || e.year || ''} ${formatEventTitle(e, lang)}`)
-          .join(' ')}`.toLowerCase();
-        return hay.includes(q);
-      })
-      .sort((a, b) => (a.person.birthYear ?? 9999) - (b.person.birthYear ?? 9999));
+    const inBranchEvents = inBranch.reduce((acc, item) => acc + item.events.length, 0);
 
     return {
-      placePeopleList: filtered,
+      baseList,
       otherBranchCount: others,
       activeBranchPeopleCount: inBranch.length,
       activeBranchEventsCount: inBranchEvents,
     };
-  }, [selectedPlace, peopleById, eventsById, drawerFilter, lang, branchFilter, showOtherBranchesInDrawer]);
+  }, [selectedPlace, peopleById, placeEventsByPerson, lang, branchFilter, showOtherBranchesInDrawer]);
+
+  const { placePeopleList, otherBranchCount, activeBranchPeopleCount, activeBranchEventsCount } = useMemo(() => {
+    const q = deferredDrawerFilter.trim().toLowerCase();
+    const filtered = q
+      ? placePeoplePrepped.baseList.filter((entry) => entry.searchText.includes(q))
+      : placePeoplePrepped.baseList;
+    return {
+      placePeopleList: filtered,
+      otherBranchCount: placePeoplePrepped.otherBranchCount,
+      activeBranchPeopleCount: placePeoplePrepped.activeBranchPeopleCount,
+      activeBranchEventsCount: placePeoplePrepped.activeBranchEventsCount,
+    };
+  }, [placePeoplePrepped, deferredDrawerFilter]);
+
+  useEffect(() => {
+    setDrawerPeopleLimit(50);
+  }, [selectedPlace?.id, branchFilter, showOtherBranchesInDrawer, deferredDrawerFilter]);
+
+  const visiblePlacePeople = useMemo(
+    () => placePeopleList.slice(0, drawerPeopleLimit),
+    [placePeopleList, drawerPeopleLimit],
+  );
 
   const totalDeduplicatedEvents = useMemo(() => {
     if (!selectedPlace) return 0;
@@ -1067,22 +1427,26 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
 
   const heroImage = useMemo((): PlaceImage | null => {
     if (!selectedPlace) return null;
-    const url = selectedPlace.heroImageUrl || placeArtifacts[0]?.imageUrl;
-    if (!url) return null;
-    const artifact = placeArtifacts.find((item) => item.imageUrl === url);
-    const title = artifact ? pickLang(lang, artifact.titleNl, artifact.titleEn, artifact.title) : '';
-    return {
-      url,
-      caption: pickLang(
-        lang,
-        selectedPlace.heroCaptionNl || selectedPlace.photoCaptionNl,
-        selectedPlace.heroCaptionEn || selectedPlace.photoCaptionEn,
-        title,
-      ),
-      credit: selectedPlace.heroCredit || artifact?.archiveSource,
-      sourceUrl: selectedPlace.heroSourceUrl,
-      artifactId: artifact?.id,
-    };
+    if (selectedPlace.heroImageUrl) {
+      return {
+        url: selectedPlace.heroImageUrl,
+        caption: pickLang(lang, selectedPlace.heroCaptionNl, selectedPlace.heroCaptionEn, ''),
+        credit: selectedPlace.heroCredit,
+        sourceUrl: selectedPlace.heroSourceUrl,
+        artifactId: undefined,
+      };
+    }
+    if (placeArtifacts.length > 0) {
+      const a = placeArtifacts[0];
+      return {
+        url: a.imageUrl,
+        caption: pickLang(lang, a.titleNl, a.titleEn, a.title),
+        credit: a.archiveSource,
+        sourceUrl: undefined,
+        artifactId: a.id,
+      };
+    }
+    return null;
   }, [selectedPlace, placeArtifacts, lang]);
 
   const eraLabels: Record<EraFilter, string> = {
@@ -1093,10 +1457,96 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
     '1950-2026': '1950 – 2026',
   };
 
-  const branchTabs: { key: BranchFilter; label: string }[] = [
-    { key: 'all', label: t('Alle takken', 'All branches') },
-    ...TREE_SCOPES.map((key) => ({ key, label: BRANCH_LABELS[key][lang] })),
-  ];
+  // Uniform FilterDropdown options with live facet counts for Branch, Place Scope (Herkomst vs Reizen), and Era
+  const branchDropdownOptions = useMemo<FilterDropdownOption[]>(() => {
+    const scopeMatched = enrichedPlaces.filter(({ place, isOrigin, isInternational }) => {
+      if (era !== 'all') {
+        const [minY, maxY] = era.split('-').map(Number);
+        if (place.yearMax < minY || place.yearMin > maxY) return false;
+      }
+      if (placeScope === 'origins' && !isOrigin) return false;
+      if (placeScope === 'international' && !isInternational) return false;
+      return true;
+    });
+    const opts: FilterDropdownOption[] = [
+      {
+        value: 'all',
+        label: t('Alle takken', 'All branches'),
+        dotColor: '#2C3734',
+        count: scopeMatched.length,
+      },
+    ];
+    for (const key of TREE_SCOPES) {
+      const totalInArchive = enrichedPlaces.filter((e) => e.groups.has(key)).length;
+      if (totalInArchive === 0 && branchFilter !== key) continue;
+      opts.push({
+        value: key,
+        label: getBranchMeta(key, lang).shortLabel,
+        dotColor: getBranchMeta(key).color,
+        count: scopeMatched.filter((e) => e.groups.has(key)).length,
+      });
+    }
+    return opts;
+  }, [enrichedPlaces, era, placeScope, branchFilter, lang, t, getBranchMeta]);
+
+  const placeScopeDropdownOptions = useMemo<FilterDropdownOption[]>(() => {
+    const base = enrichedPlaces.filter(({ place, groups }) => {
+      if (era !== 'all') {
+        const [minY, maxY] = era.split('-').map(Number);
+        if (place.yearMax < minY || place.yearMin > maxY) return false;
+      }
+      if (branchFilter !== 'all' && !groups.has(branchFilter)) return false;
+      return true;
+    });
+    return [
+      {
+        value: 'all',
+        label: t('Alle plekken', 'All places'),
+        sublabel: t('Herkomst én internationale verhalen', 'Ancestral roots & international stories'),
+        count: base.length,
+      },
+      {
+        value: 'origins',
+        label: t('Herkomst & geboorteplekken', 'Origins & birthplaces'),
+        sublabel: t('Geboorte-, doop- en woonplaatsen van voorouders', 'Ancestral birthplaces & family roots'),
+        count: base.filter((e) => e.isOrigin).length,
+      },
+      {
+        value: 'international',
+        label: t('Reizen & internationale verhalen', 'Travels & international stories'),
+        sublabel: t('Reizen, missies, oorlogsroutes & buitenland', 'Journeys, postings, wartime & abroad'),
+        count: base.filter((e) => e.isInternational).length,
+      },
+    ];
+  }, [enrichedPlaces, era, branchFilter, t]);
+
+  const eraDropdownOptions = useMemo<FilterDropdownOption[]>(
+    () =>
+      (Object.keys(eraLabels) as EraFilter[]).map((key) => ({
+        value: key,
+        label: eraLabels[key],
+      })),
+    [lang],
+  );
+
+  // Priority people IDs for accurate disambiguation when linking person mentions in Place Detail prose
+  const selectedPlacePriorityPersonIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (selectedPlace) {
+      for (const pid of selectedPlace.personIds) ids.add(pid);
+    }
+    for (const st of placeStories) {
+      for (const pid of st.linkedPersonIds ?? []) ids.add(pid);
+    }
+    return ids;
+  }, [selectedPlace, placeStories]);
+
+  const selectedPlaceYearRange = useMemo<[number, number] | null>(() => {
+    if (!selectedPlace || (!selectedPlace.yearMin && !selectedPlace.yearMax)) return null;
+    const min = selectedPlace.yearMin || selectedPlace.yearMax;
+    const max = selectedPlace.yearMax || selectedPlace.yearMin;
+    return [min, max];
+  }, [selectedPlace]);
 
   const selectedName = selectedPlace
     ? pickLang(lang, selectedPlace.nameNl, selectedPlace.nameEn, selectedPlace.name)
@@ -1121,8 +1571,8 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
     if (!selectedPlace || branchFilter === 'all') return '';
     const domGroup = getPlaceDominantBranch(selectedPlace, peopleById);
     if (domGroup === branchFilter || activeBranchPeopleCount === 0) return '';
-    const bLabel = branchTabs.find((b) => b.key === branchFilter)?.label || '';
-    const names = placePeopleList
+    const bLabel = getBranchMeta(branchFilter, lang).shortLabel;
+    const names = placePeoplePrepped.baseList
       .filter(({ person }) => person.branch === branchFilter)
       .slice(0, 5)
       .map(({ person }) =>
@@ -1136,7 +1586,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
     }
     const noun = activeBranchPeopleCount === 1 ? 'family member is' : 'family members are';
     return `Within the active ${bLabel} filter, ${activeBranchPeopleCount} ${noun} connected to ${selectedName}${names ? `, including ${names}` : ''}.`;
-  }, [selectedPlace, branchFilter, peopleById, activeBranchPeopleCount, placePeopleList, selectedName, lang]);
+  }, [selectedPlace, branchFilter, peopleById, activeBranchPeopleCount, placePeoplePrepped, selectedName, lang, getBranchMeta]);
 
   const locationStoryNeedsExpand = useMemo(() => {
     if (!selectedLocationStory) return false;
@@ -1170,20 +1620,20 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
           ? 'bg-[radial-gradient(ellipse_at_center,#F6F2E8_0%,#E8E2D4_64%,#DDD5C4_100%)]'
           : 'bg-[#E5ECEE]'
       } ${
-        // Keep the map credits clear of the archivist button, the controls row and the open drawer
+        // Keep the map credits clear of the Archivist button, the controls row and the open drawer
         selectedPlace
           ? 'sm:max-lg:[&_.maplibregl-ctrl-bottom-right]:bottom-[108px]! lg:[&_.maplibregl-ctrl-bottom-right]:right-[630px]! lg:[&_.maplibregl-ctrl-bottom-right]:bottom-[108px]!'
           : 'sm:[&_.maplibregl-ctrl-bottom-right]:right-[182px]! sm:max-xl:[&_.maplibregl-ctrl-bottom-right]:bottom-[108px]!'
       } ${mapStyle === 'archival' ? 'maplibregl-canvas-warm' : ''}`}
     >
-      {/* Top-Center Region + Branch Filter Bar: below the global header until xl, hidden behind the
+      {/* Top-Center Region + Uniform FilterDropdown Bar: below the global header until xl, hidden behind the
           Place Drawer below lg. From lg up it shifts clear of the drawer and stays on its own row,
           because the header controls move into the centre while the drawer is open */}
       <div
-        className={`fixed top-[58px] left-1/2 z-20 w-max max-w-[calc(100vw-24px)] -translate-x-1/2 flex-col items-center gap-2 transition-transform duration-200 ${
+        className={`fixed top-[58px] left-1/2 z-20 flex w-max max-w-[calc(100vw-24px)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 transition-transform duration-200 ${
           selectedPlace
             ? 'hidden lg:top-16 lg:flex lg:max-w-[calc(100vw-526px)] lg:-translate-x-[calc(50%+223px)]'
-            : 'flex xl:top-4'
+            : 'xl:top-4'
         }`}
       >
         <div className="pill-shadow inline-flex items-center rounded-full bg-white/95 p-1 backdrop-blur-md">
@@ -1204,38 +1654,44 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
           ))}
         </div>
 
-        {/* Branch Filter Strip (one line; scrolls sideways on phones) */}
-        <div className="pill-shadow no-scrollbar flex max-w-full flex-nowrap items-center gap-1 overflow-x-auto rounded-full bg-white/92 px-1.5 py-1 backdrop-blur-md">
-          {branchTabs.map(({ key, label }) => {
-            const active = branchFilter === key;
-            const display = BRANCH_PALETTE[key === 'all' ? 'core' : key];
-            return (
-              <button
-                key={key}
-                onClick={() => setBranchFilter(key)}
-                style={active ? { backgroundColor: display.tint, color: display.accent } : undefined}
-                aria-pressed={active}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition sm:py-1 ${
-                  active ? 'bg-[#EFECE4] text-[#1C1A17]' : 'text-[#6B665D] hover:text-[#1C1A17]'
-                }`}
-              >
-                <span
-                  className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: display.accent }}
-                />
-                {label}
-              </button>
-            );
-          })}
+        {/* Uniform Branch + Place Scope (Herkomst vs Reizen) Dropdown Filters */}
+        <div className="flex flex-wrap items-center justify-center gap-1.5">
+          <FilterDropdown
+            variant="pill"
+            label={t('Alle takken', 'All branches')}
+            ariaLabel={t('Filter op familietak', 'Filter by family branch')}
+            panelTitle={t('Familietak', 'Family branch')}
+            clearLabel={t('Alle', 'All')}
+            icon={<GitBranch className="h-3.5 w-3.5" />}
+            options={branchDropdownOptions}
+            value={branchFilter}
+            onChange={(v) => setBranchFilter(v as BranchFilter)}
+            align="left"
+            panelClassName="w-68"
+          />
+
+          <FilterDropdown
+            variant="pill"
+            label={t('Alle plekken', 'All places')}
+            ariaLabel={t('Filter op locatietype of herkomst', 'Filter by place type or origin')}
+            panelTitle={t('Locatietype & herkomst', 'Place type & origins')}
+            clearLabel={t('Alle', 'All')}
+            icon={<Navigation className="h-3.5 w-3.5" />}
+            options={placeScopeDropdownOptions}
+            value={placeScope}
+            onChange={(v) => setPlaceScope(v as PlaceScopeFilter)}
+            align="right"
+            panelClassName="w-72"
+          />
         </div>
       </div>
 
       {/* Live MapLibre GL JS Canvas */}
       <div ref={mapContainerRef} className="h-full w-full" />
 
-      {/* Map Controls (3D/2D, Style, Routes, Era): bottom-left above the nav on phones (the archivist button is on the
+      {/* Map Controls (3D/2D, Style, Routes, Era): bottom-left above the nav on phones (the Archivist button is on the
           right), bottom-right from sm up. They sit one row above the nav until there is room beside it.
-          With the drawer open they also stay left of the zoom pill and the archivist button beside the drawer */}
+          With the drawer open they also stay left of the zoom pill and the Archivist button beside the drawer */}
       <div
         className={`fixed bottom-[4.0rem] left-3 z-20 w-max items-center gap-1.5 transition-[right] duration-200 sm:bottom-[4.25rem] sm:left-auto sm:gap-2 ${
           selectedPlace
@@ -1302,37 +1758,21 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
           <span>{t('Reisroutes', 'Journeys')}</span>
         </button>
 
-        {/* Era Filter */}
-        <div className="relative">
-          <button
-            onClick={() => setEraOpen((v) => !v)}
-            aria-expanded={eraOpen}
-            className="pill-shadow inline-flex h-10 items-center gap-1.5 rounded-full bg-white/95 px-2.5 text-[11px] font-medium whitespace-nowrap text-[#2A2722] backdrop-blur-md hover:bg-white sm:h-8 sm:px-3 sm:text-xs"
-          >
-            <Calendar className="hidden h-3.5 w-3.5 text-[#6B665D] min-[380px]:block" />
-            {/* Phones drop the bracketed note so the row stays clear of the archivist button */}
-            <span className="sm:hidden">{eraLabels[era].replace(/ \(.*\)$/, '')}</span>
-            <span className="hidden sm:inline">{eraLabels[era]}</span>
-          </button>
-          {eraOpen && (
-            <div className="pill-shadow absolute right-0 bottom-12 w-44 overflow-hidden rounded-2xl bg-white py-1.5 sm:bottom-12">
-              {(Object.keys(eraLabels) as EraFilter[]).map((k) => (
-                <button
-                  key={k}
-                  onClick={() => {
-                    setEra(k);
-                    setEraOpen(false);
-                  }}
-                  className={`flex w-full items-center justify-between px-4 py-2 text-left text-xs transition ${
-                    era === k ? 'bg-[#F4F2EC] font-semibold text-[#1C1A17]' : 'text-[#5C5850] hover:bg-[#FAF9F5]'
-                  }`}
-                >
-                  {eraLabels[k]}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        {/* Era Filter (uniform FilterDropdown opening upward) */}
+        <FilterDropdown
+          variant="pill"
+          placement="top"
+          align="right"
+          label={t('Alle jaren', 'All years')}
+          ariaLabel={t('Filter op tijdperk', 'Filter by era')}
+          panelTitle={t('Tijdperk', 'Era')}
+          clearLabel={t('Alle', 'All')}
+          icon={<Calendar className="h-3.5 w-3.5" />}
+          options={eraDropdownOptions}
+          value={era}
+          onChange={(v) => setEra(v as EraFilter)}
+          panelClassName="w-52"
+        />
       </div>
 
       {/* Bottom-Left Subtle Map Stats Counter (above nav bar on desktop) */}
@@ -1376,6 +1816,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                 <img
                   src={heroImage.url}
                   alt={heroImage.caption || selectedName}
+                  decoding="async"
                   className="h-full w-full object-cover transition duration-500 hover:scale-[1.03]"
                 />
               </button>
@@ -1470,26 +1911,26 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
             {branchFilter !== 'all' ? (
               <span
                 className="inline-flex max-w-full items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-medium whitespace-nowrap text-[#2A2722]"
-                style={{ backgroundColor: BRANCH_PALETTE[branchFilter].tint }}
+                style={{ backgroundColor: getBranchMeta(branchFilter).tintHex }}
               >
                 <span
                   className="h-1.5 w-1.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: BRANCH_PALETTE[branchFilter].accent }}
+                  style={{ backgroundColor: getBranchMeta(branchFilter).color }}
                 />
                 <span className="truncate">
-                  {branchTabs.find((b) => b.key === branchFilter)?.label}
+                  {getBranchMeta(branchFilter, lang).shortLabel}
                 </span>
               </span>
             ) : selectedBranch ? (
               <span
                 className="inline-flex max-w-full items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-medium whitespace-nowrap text-[#2A2722]"
-                style={{ backgroundColor: BRANCH_PALETTE[selectedBranch].tint }}
+                style={{ backgroundColor: getBranchMeta(selectedBranch).tintHex }}
               >
                 <span
                   className="h-1.5 w-1.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: BRANCH_PALETTE[selectedBranch].accent }}
+                  style={{ backgroundColor: getBranchMeta(selectedBranch).color }}
                 />
-                <span className="truncate">{BRANCH_LABELS[selectedBranch][lang]}</span>
+                <span className="truncate">{getBranchMeta(selectedBranch, lang).shortLabel}</span>
               </span>
             ) : null}
           </div>
@@ -1517,9 +1958,14 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                           : ''
                       }
                     >
-                      <RichStoryText
+                      <LinkedPersonProse
                         text={selectedLocationStory}
-                        variant="compact"
+                        mentionIndex={personMentionIndex}
+                        priorityPersonIds={selectedPlacePriorityPersonIds}
+                        yearRange={selectedPlaceYearRange}
+                        archiveLookup={archiveLookup}
+                        lang={lang}
+                        onSelectPerson={onSelectPerson}
                         className="font-serif-editorial text-[14.5px] leading-[1.68] text-[#2E2B26]"
                       />
                       {!storyExpanded && locationStoryNeedsExpand && (
@@ -1602,9 +2048,16 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                         </button>
                         {isOpen && (
                           <div className="border-t border-[#ECE8DF] bg-white px-3.5 py-3">
-                            <RichStoryText
+                            <LinkedPersonProse
                               text={storyBody || storySummary}
-                              variant="compact"
+                              mentionIndex={personMentionIndex}
+                              priorityPersonIds={
+                                new Set([...(story.linkedPersonIds ?? []), ...selectedPlacePriorityPersonIds])
+                              }
+                              yearRange={story.year ? [story.year, story.year] : selectedPlaceYearRange}
+                              archiveLookup={archiveLookup}
+                              lang={lang}
+                              onSelectPerson={onSelectPerson}
                               className="font-serif-editorial text-[13.5px] leading-[1.65] text-[#2E2B26]"
                             />
                             {story.artifactId && artifactsById.has(story.artifactId) && (
@@ -1654,6 +2107,8 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                       <img
                         src={art.imageUrl}
                         alt={pickLang(lang, art.titleNl, art.titleEn, art.title)}
+                        loading="lazy"
+                        decoding="async"
                         className="h-full w-full object-cover transition group-hover:scale-105"
                       />
                     </button>
@@ -1691,58 +2146,80 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
               </div>
             </div>}
 
-            {/* People List with REAL Portrait Avatars + Probabilistic Confidence Score */}
+            {/* People List with REAL Portrait Avatars + HoverPreviewCard + Probabilistic Confidence Score */}
             <div className="divide-y divide-[#F0EDE6] px-6 pb-32 lg:pb-8">
-              {placePeopleList.map(({ person, events }) => (
-                <button
+              {visiblePlacePeople.map(({ person, events }) => (
+                <HoverPreviewCard
                   key={person.id}
-                  onClick={() => onSelectPerson(person.id)}
-                  className="flex w-full items-start gap-3 py-3.5 text-left transition hover:bg-[#FAF9F5]"
+                  target={{ kind: 'person', personId: person.id }}
+                  archive={archiveLookup}
+                  lang={lang}
+                  onActivate={() => onSelectPerson(person.id)}
+                  className="block w-full"
                 >
-                  <PersonAvatar
-                    person={person}
-                    className="mt-0.5 h-10 w-10"
-                    textClassName="font-serif-display text-sm font-semibold"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-sm font-medium text-[#1C1A17]">
-                        {person.displayName}
-                      </span>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {typeof person.verificationScore === 'number' && (() => {
-                          const conf = getConfidenceCategory(person.verificationScore, lang);
-                          return (
-                            <span
-                              className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap ${conf.pillCls}`}
-                            >
-                              <ShieldCheck className="h-2.5 w-2.5" />
-                              {conf.label}
-                            </span>
-                          );
-                        })()}
-                        <ChevronRight className="h-3.5 w-3.5 text-[#ABA599]" />
+                  <button
+                    onClick={() => onSelectPerson(person.id)}
+                    className="flex w-full items-start gap-3 py-3.5 text-left transition hover:bg-[#FAF9F5]"
+                  >
+                    <PersonAvatar
+                      person={person}
+                      className="mt-0.5 h-10 w-10"
+                      textClassName="font-serif-display text-sm font-semibold"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-sm font-medium text-[#1C1A17]">
+                          {person.displayName}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {typeof person.verificationScore === 'number' && (() => {
+                            const conf = getConfidenceCategory(person.verificationScore, lang);
+                            return (
+                              <span
+                                className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap ${conf.pillCls}`}
+                              >
+                                <ShieldCheck className="h-2.5 w-2.5" />
+                                {conf.label}
+                              </span>
+                            );
+                          })()}
+                          <ChevronRight className="h-3.5 w-3.5 text-[#ABA599]" />
+                        </div>
                       </div>
-                    </div>
-                    <div className="text-[11px] text-[#7B756A]">
-                      {describeRelationToRoot(rootId, person.id, peopleById, lang)}
-                    </div>
-                    {events.length > 0 && (
-                      <div className="mt-1.5 space-y-1">
-                        {events.slice(0, 3).map((ev) => (
-                          <div key={ev.id} className="text-xs text-[#3C3933]">
-                            <span className="font-medium">{ev.date || ev.year}</span>
-                            <span className="text-[#8C867B]">
-                              {' · '}
-                              {formatEventTitle(ev, lang)}
-                            </span>
-                          </div>
-                        ))}
+                      <div className="text-[11px] text-[#7B756A]">
+                        {describeRelationToRoot(rootId, person.id, peopleById, lang)}
                       </div>
-                    )}
-                  </div>
-                </button>
+                      {events.length > 0 && (
+                        <div className="mt-1.5 space-y-1">
+                          {events.slice(0, 3).map((ev) => (
+                            <div key={ev.id} className="text-xs text-[#3C3933]">
+                              <span className="font-medium">{ev.date || ev.year}</span>
+                              <span className="text-[#8C867B]">
+                                {' · '}
+                                {formatEventTitle(ev, lang)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                </HoverPreviewCard>
               ))}
+              {visiblePlacePeople.length < placePeopleList.length && (
+                <div className="py-4 text-center">
+                  <button
+                    type="button"
+                    onClick={() => setDrawerPeopleLimit((n) => n + 50)}
+                    className="rounded-full border border-[#DFD8C8] bg-[#FAF9F5] px-4 py-1.5 text-xs font-medium text-[#1B433B] transition hover:border-[#1B433B] hover:bg-white"
+                  >
+                    {t(
+                      `Toon meer personen (${visiblePlacePeople.length} van ${placePeopleList.length})`,
+                      `Show more people (${visiblePlacePeople.length} of ${placePeopleList.length})`,
+                    )}
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </aside>

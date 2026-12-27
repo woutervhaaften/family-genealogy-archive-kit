@@ -144,8 +144,8 @@ export interface CuratedFilmsFile {
 /* On-disk format: src/data/filmAudioManifest.json                     */
 /* Written by scripts/generate_film_audio_v4.py, keyed by              */
 /* `${filmId}/${beatId}`:                                              */
-/* { "clips": { "branch-van-der-meer/s01_b1":                         */
-/*     { "url": "/audio/films/branch-van-der-meer/s01_b1.mp3",        */
+/* { "clips": { "branch-bakker/s01_b1":                                */
+/*     { "url": "/audio/films/branch-bakker/s01_b1.mp3",               */
 /*       "durationSec": 10.24 } } }                                    */
 /* ------------------------------------------------------------------ */
 

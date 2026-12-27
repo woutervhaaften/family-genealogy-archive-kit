@@ -39,6 +39,16 @@ Use **Newsreader** at weight 400 for display names, reading text, dates and quot
 
 Maintain AA contrast of at least **4.5:1 for ordinary text** and **3:1 for large text and meaningful control boundaries**. Keep gold decorative, give focus a strong outline and pair every color with text or geometry. Check muted labels after opacity and background tint are applied. Keep active labels fully legible even when their connectors recede.
 
+The [example configuration](../config/archive-config.example.json) defines the palette for **Familie Van der Meer & De Vries**, rooted at `demo-root`. The four named branches are tree scopes. Shared `core` records do not grant access to another scope. The views read labels, colors and tints from [`useArchiveConfig()`](../src/utils/archiveConfig.tsx).
+
+| Branch | Accent | Tint |
+|---|---|---|
+| `van-der-meer` | `#1B433B` | `#EEF4F1` |
+| `de-vries` | `#2E4C6D` | `#EEF2F7` |
+| `bakker` | `#7B4F2A` | `#F6F0E9` |
+| `jansen` | `#6B3438` | `#F6ECEC` |
+| `core` | `#4A463F` | `#F3F1EC` |
+
 ### Progressive disclosure
 
 | Task | Mobile at 390 × 844 | Desktop at 1440 × 900 |
@@ -95,9 +105,9 @@ Vertical Descendants, two documented relationships
 
 ## 3. Verhalen / Stories and the reading room
 
-The Timeline answers *when?* Period and branch filters intersect. A story may match by its own branch or an authorized linked person. The reading room answers *what would I like to read?* It can bring related events from several decades into one essay without changing the historical dates.
+The Timeline answers *when?* Period and branch filters intersect. An active branch filter excludes `core` stories. Only an untagged story inherits its first linked person’s branch. The paginated [Timeline](../src/components/TimelineView.tsx) localizes dates and layers its spine behind the event dots. The reading room answers *what would I like to read?* It can bring related events from several decades into one essay without changing the historical dates.
 
-Start with a **Featured** spotlight from the visible collection. Offer six thematic shelves.
+[Stories](../src/components/StoriesView.tsx) ranks the visible collection for **Featured** using source links, available illustrations, text length and linked people. The next three picks favor different themes. Assign each cover image once, then use an editorial type plate when no unused image remains. An explicit category takes precedence over bilingual keyword matching across six shelves.
 
 | Theme | Editorial focus |
 |---|---|
@@ -108,7 +118,7 @@ Start with a **Featured** spotlight from the visible collection. Offer six thema
 | Discoveries & Mysteries | Competing readings, unresolved identities and new leads |
 | Life Portraits | A person's life reconstructed from linked events |
 
-Apply branch pills, theme and instant text search to the same authorized catalog. Provide five sorting choices for editorial priority, chronology in both directions and title order in both directions. Use a stable ID tie-break, keep undated entries visibly undated and preserve filters and scroll position when the reader closes.
+Use [FilterDropdown](../src/components/FilterDropdown.tsx) to combine theme, branch, period and evidence filters with text search. Sort by featured rank, oldest, newest or longest. Preserve filters and scroll position when the reader closes. The [chronicle](../src/components/SummaryView.tsx) filters chapters by branch, previews footnotes in a Portal and omits research questions missing evidence or a next step.
 
 The Story Reader opens a quiet, book-like modal with a narrow serif reading column, clear heading, source credit and links to people. Keep the image caption and evidence distinct from the author's narration.
 
@@ -123,13 +133,15 @@ Parse structure before inline emphasis. Normalize line endings, collect headings
 | `- Zwolle` | One semantic list item |
 | `> Haarlem` | A block quotation |
 
-Test adjacent marks, long paragraphs, missing translations and unmatched delimiters. Correct malformed markup during editing. No raw Markdown delimiters should remain visible in a published story. Verify quotations word for word against the cited record.
+In [RichStoryText](../src/components/RichStoryText.tsx), hover or focus a matched name to preview the person and click to open the record. Test adjacent marks, long paragraphs, missing translations and unmatched delimiters. Correct malformed markup during editing. No raw Markdown delimiters should remain visible in a published story. Verify quotations word for word against the cited record.
 
 ## 4. Archiefstukken · Rijksmuseum plate gallery and lightbox
 
 A `curated` plate is an editorial selection. A `scan` is a verified source page promoted through a person or event link. Retain the tier across rebuilds. Keep orphan scans out of the catalog. See the [media gates](RESEARCH_MARATHON_PLAYBOOK.md) before promoting a new batch.
 
 Mount each uncropped plate with `object-contain` on linen. Use two columns below 640 px, a single scrollable filter row, a year and a two-line title. Paginate in sets of 48. A filter change resets the page. Compute each facet's count with the other filters applied. Hand the lightbox the filtered sequence so Next cannot jump outside the selection.
+
+The [registers](../src/components/ArtifactsView.tsx) keep filters and sortable column headers sticky while the rows scroll. The [lightbox](../src/components/ArtifactLightbox.tsx) reads localized callout text from the record. Its fallback dictionary contains six synthetic examples and twenty generic document labels.
 
 ### Keep the highlight on the evidence
 
@@ -146,13 +158,15 @@ target zoom          clamp(75 / max(40, 8), 1.85, 3.2) = 1.875
 
 Place the image and overlay in the **same transformed wrapper**. Exclude the mat and letterboxing from the calculation. Pan to the box center, clamp the image edges and collapse the mobile details sheet. Verify alignment after resize, zoom and rotation.
 
-Compare two authorized plates side by side using `compareIds` pruned of self-links, missing records and hidden branches. Each artifact carries an explicit bilingual **Family relevance** block (`relevanceNl` / `relevanceEn`) explaining why the document matters to the family before the transcription drawer (`parsedTextNl` / `parsedTextEn`, automatically omitted when identical to the summary). Full-width slim-column register views (*Visuele archiefstukken* and *Volledig bronnenregister*) pair every row with a floating React Portal `HoverPreviewCard` thumbnail preview, and offer **Open holding institution** for the authoritative permalink alongside **Local archived copy** for the protected evidence sheet.
+The Compare control opens a related, authorized plate. Remove self-links, missing records and hidden branches from `compareIds`. Each artifact carries an explicit bilingual **Family relevance** block (`relevanceNl` / `relevanceEn`) explaining why the document matters to the family before the transcription drawer (`parsedTextNl` / `parsedTextEn`, automatically omitted when identical to the summary). Full-width slim-column register views (*Visuele archiefstukken* and *Volledig bronnenregister*) pair every row with a floating React Portal `HoverPreviewCard` thumbnail preview, and offer **Open holding institution** for the authoritative permalink alongside **Local archived copy** for the protected evidence sheet.
 
 Use arrow keys, filmstrip and Escape alongside touch controls. At fit scale, a horizontal swipe over 48 px, faster than 1.5 seconds and wider than 1.2 times its vertical travel advances a plate. When zoomed, pan with one finger and anchor pinch zoom at the midpoint. Suppress synthetic clicks for 450 ms after a swipe, pinch or drag over 10 px. Trap focus in the dialog and restore it on close. Cancel stale PDF loads and release object URLs.
 
 ## 5. Kaart · MapLibre GL JS v6 cartography
 
-OpenFreeMap supplies vector tiles for the warm archival and topographic styles, rendered on MapLibre GL JS v6's native **3D Globe projection** (`map.setProjection({ type: 'globe' })` with warm museum-parchment atmosphere fog and a compact **`3D | 2D`** Mercator toggle). A map needs tile connectivity even in a secret-free demo. Keep family features in scoped application data and avoid sending private search terms or labels to the tile service. Bind the Vite-emitted module worker before map construction.
+[Places](../src/components/PlacesView.tsx) opens on the **3D globe** with a `3D | 2D` toggle for Mercator. The local Natural Earth atlas supplies a neutral background. Set `VITE_MAP_STYLE_BASE` to a directory serving `/positron` and `/liberty` styles for an optional OpenFreeMap-compatible tile service. Keep search terms and family labels local. Bind the Vite-emitted module worker before map construction.
+
+Origins and International filters use country and event data. A birthplace abroad can match both. Draw routes only between consecutive, visible stops named in a story. The drawer pre-indexes events by person in a `Map`, supports expandable location stories and links names to previews and records.
 
 ```ts
 import maplibregl from 'maplibre-gl'
@@ -169,7 +183,7 @@ Suppose two branches each have material about Haarlem. A viewer with only `de-vr
 
 1. On the Worker, intersect each record's scopes with `allowedTrees`. Derive place membership from authorized residents, excluding shared `core` links as a reason to join branches.
 2. Select only permitted `histories[branchId]`, people, events, artifacts, photographs and hero images. A city name alone cannot authorize an image.
-3. Within this result apply the branch filter and the same time range as Timeline. Recompute counts, cluster totals, colors, routes and hover text. The place dossier may offer other branches only within the viewer's grants.
+3. Within this result apply the branch and era filters. Recompute counts, cluster totals, colors, routes and hover text. The place dossier may offer other branches only within the viewer's grants.
 4. Search inside a dossier narrows its list without rewriting the historical essay. Close the dossier when the place leaves the active result.
 
 **Regression test** — Compare a restricted response to a fixture with the excluded branch physically removed. Counts, photos, captions, map routes, search suggestions and source links should agree. Inspect the network response as well as the visible markers.
@@ -268,6 +282,12 @@ Render a marker such as `[1]` with a React Portal `HoverPreviewCard` so scroll c
 
 The runtime selector defaults to **Claude Sonnet 5.6** when Anthropic is configured, with 1-click switching to **Claude Opus 5.6**, **Gemini 3.1 Pro**, and **Gemini Flash** (voice default), plus **low**, **medium**, and **high** reasoning effort where supported. Present only configured choices. Store conversations in D1 `archivist_conversations` under the authenticated `user_email`. Enforce ownership on every read and change. Partition local caches by viewer email, clear them on logout and recheck earlier content when access narrows.
 
+### Contributions and read aloud
+
+Members can propose a correction in the [contribution form](../src/components/ContributionModal.tsx) or through the Archivist’s [`submit_archive_suggestion` write tool](../worker/chatTools.ts). Both paths create a review item in the [Contributions Inbox](../worker/contributions.ts). [Attachment handling](../src/components/chat/attachments.ts) supports multimodal photo and PDF uploads. The client resizes and compresses photos to JPEG and checks document size before upload. Submit only material approved for the selected provider.
+
+For **Read aloud**, the [widget](../src/components/ArchivistWidget.tsx) sends the selected answer to [`POST /api/archivist/tts`](../worker/tts.ts). Gemini 2.5 Flash TTS uses `Charon` by default and the Worker returns WAV. Replay uses a client session audio cache. Keep this audio out of the service worker cache.
+
 ### Full-duplex Gemini Live voice
 
 ```text
@@ -333,37 +353,55 @@ Cast five ElevenLabs `eleven_v4` roles, two narrators, one historian and two quo
 
 | Tier | Responsibility | Boundary |
 |---|---|---|
-| 1 · Research | Private dossiers, raw evidence, review logs and deterministic compilation | Keep raw files and sensitive material outside the public repository. |
-| 2 · Master | Normalized `src/data/familyArchive.json` | Only approved bilingual records enter the web dataset. |
-| 3 · Delivery | `public/data/archive.json`, `asset-scopes.json`, approved media, optional vectors and film data | The Worker reads the complete bundle internally. A browser receives a filtered projection. |
-| 4 · Runtime | D1 membership, audit, source catalog, FTS and history. KV sessions, challenges and rate limits. | Every request uses current membership. Reject access when authorization cannot be established. |
-| 5 · Preservation | Private OneDrive or SharePoint originals, transcripts, exports and reviewed copies | Preserve hashes, access restrictions and a decoded path budget of 360 characters including tenant and library. |
+| 1 · Research | Reviewed findings and source references | Separate provisional leads from claims approved for publication. |
+| 2 · Master | `data/familyArchive.json` and `config/archive-config.json` | Validate IDs, evidence and branch assignments together. |
+| 3 · Delivery | D1 seed SQL, media permissions and optional search index | Treat generated files as sensitive and keep them outside the frontend bundle. |
+| 4 · Runtime | D1 archive, configuration, users, search, chat and collaboration. KV sessions, challenges and rate limits. | Check current membership before serving a scoped projection. |
+| 5 · Preservation | Private OneDrive/SharePoint vault for raw scans, audio, transcripts and private notes | Verify hashes and enforce a decoded path of **≤ 360 characters** including tenant and library. |
+
+### Two repositories keep family data out of the app build
+
+**Repo 1** is this generic, anonymized kit. It owns the reusable React engine, Worker, migrations, methodology skill, tools and synthetic demo. **Repo 2** is the private family data repository. It owns the Tier 2 files and D1 seeding scripts. Keep app code, secrets and raw media out of Repo 2. Store credentials in a secret store.
 
 ```mermaid
 flowchart TD
-    B[Browser] <--> W["Cloudflare Worker · run_worker_first: true"]
-    W --> L["Neutral /login"]
-    L --> G["Google OAuth + PKCE"]
-    L --> R["Resend six-digit email OTP"]
-    G --> M[Verified membership]
-    R --> M
-    W <--> K["AUTH_KV · sessions, OTP, rate limits"]
-    W <--> D["D1 · users, audit_logs, source_documents, archive_chunks_fts, archivist_conversations"]
-    D --> M
-    W --> X["External /data/* → 403"]
-    W <--> A["ASSETS · internal archive, vectors, asset-scopes.json"]
-    M --> F["filterArchiveForTrees()"]
-    A --> F
+    Kit["Kit and synthetic demo"] --> Build["Generic app build"]
+    Private["Private archive and config"] --> Seed["Validate and seed"]
+    Seed --> D["D1 records, configuration and media permissions"]
+    B[Browser] <--> W["Worker · run_worker_first"]
+    Build --> W
+    W --> L["Neutral login or invitation claim"]
+    L --> M["Verified membership and current grants"]
+    W <--> K["KV sessions and rate limits"]
+    D --> F["Scoped SQL and filterArchiveForTrees()"]
+    M --> F
     F --> P["Scoped /api/archive and Archivist tools"]
     P --> B
-    M --> S{"Path explicitly granted?"}
-    A --> S
-    S -->|yes| H[Private asset response]
+    M --> S{"Media path granted?"}
+    D --> S
+    S -->|yes| H["Protected media"]
     S -->|no| N[403]
     H --> B
 ```
 
-### Compile before serving
+Apply [0005](../worker/migrations/0005_analytics_invites_contributions.sql) for activity, invites, contributions and attachments, then [0006](../worker/migrations/0006_archive_db_and_config.sql) for the archive, configuration and media permissions. Follow the [README](../README.md) for prerequisite migrations. Point [the seeder](../scripts/seed_archive_to_d1.py) at Repo 2 with `--archive` and `--config`. Use `--dry-run` to validate the SQL locally. A full seed replaces archive rows, so reconcile approved live edits before reseeding and verify remote counts afterward.
+
+[`public/.assetsignore`](../public/.assetsignore) excludes `data/archive.json` and `data/asset-scopes.json` from Workers Assets. Optional vector files remain available to internal Worker requests. Keep private inputs outside `src/` and `public/` because this ignore file only governs asset uploads.
+
+### Runtime configuration and review
+
+[The D1 archive adapter](../worker/archiveDb.ts) reads the site, branches, tree scopes and perspectives. The authenticated response includes the scoped configuration alongside the records. The [admin config API](../worker/index.ts) supports CRUD through `GET /api/admin/config` and `PUT /api/admin/config`. Read the current configuration first, edit the relevant section and submit the complete updated list when creating, changing or removing an entry. Read it back and check the new `archive_version`.
+
+[Access Manager](../src/components/AccessManagerModal.tsx) has four tabs.
+
+| Tab | Responsibility |
+|---|---|
+| Members | Assign roles, permitted trees and a default root. |
+| Invites | Generate a [personal one-time WhatsApp link](../worker/invites.ts) and share it privately. The [claim view](../src/components/InviteClaimView.tsx) at `/uitnodiging/*` verifies Google or email sign-in. Test expired, revoked and already claimed links. |
+| Contributions | Inspect the proposal and evidence. One-click `applyNow` invokes `applyContributionPatchToDb` for supported person edits. Check its result. Unsupported edits require manual review. |
+| Activity | Review the D1 summary and event feed. |
+
+### Compile before serving### Compile before serving
 
 The [storage handbook](../skills/family-genealogy/references/data-architecture-and-storage.md) describes the full compiler. A TypeScript cast cannot validate imported JSON. Normalize after the last merge, including scan promotion and film attachment. Use explicit exceptions for invalid data so optimized Python runs keep the checks.
 
@@ -381,10 +419,20 @@ Strip nulls recursively after normalization while preserving `false`, zero, empt
 1. Serve a neutral `/login` with no branch slugs, surnames or counts. Verify an allowlisted email through Google OAuth or a six-digit Resend code. The handbook specifies a 15-minute code lifetime, five attempts, 30-second resend cooldown and uniform responses.
 2. Use a signed `Secure`, `HttpOnly`, `SameSite=Lax` session cookie. Resolve live membership and revocations from D1 and any valid KV overlay. Reject unverified grants. A URL, cached root or chat request cannot expand `allowedTrees`.
 3. Run [filterArchiveForTrees()](../worker/treeFilter.ts) before delivery. Prune relationships, nested events, presets, stories, source references, footnotes, anomalies, place histories, film scripts and audio. Recompute totals and root selection. Prefer an explicit output allowlist. Check every inherited field when spreading an object.
-4. Return `Cache-Control: no-store` on `/api/archive`. Always deny external `/data/*` with **403**, including signed-in requests for vectors and the scope map.
-5. For `/portraits/*`, `/photos/*`, `/artifacts/*`, `/documents/*`, `/sources/*`, `/places/*` and `/audio/*`, validate the decoded path. Require a nonempty entry in `public/data/asset-scopes.json` intersecting the viewer's grants. Missing, empty or disjoint scope means **403** for a signed-in restricted member. Keep permitted assets private and revalidated.
+4. Revalidate `/api/archive` using `Cache-Control: private, no-cache, must-revalidate` and `Vary: Cookie`. Always deny external `/data/*` with **403**, including signed-in requests for vectors and the scope map.
+5. For `/portraits/*`, `/photos/*`, `/artifacts/*`, `/documents/*`, `/sources/*`, `/places/*` and `/audio/*`, validate the decoded path. Require a nonempty entry in D1 `archive_asset_scopes` intersecting the viewer's grants. Missing, empty or disjoint scope means **403** for a signed-in restricted member. Keep permitted assets private and revalidated.
 
-**Review the sample defaults.** The [initial schema](../migrations/0001_init.sql) grants four demo branches by default. The [scope emitter](../scripts/emit_worker_data.py) can assign all scopes through fallback logic. A fail-closed route cannot correct an overly broad entry. Set new memberships to empty grants by default in a private fork, replace ambiguous fallbacks with explicit classifications and compare every generated path against the intended access list. Test restricted and revoked members independently of administrators.
+The [initial schema](../migrations/0001_init.sql) defaults to empty grants. Audit each media assignment against the intended access list. Test restricted and revoked members independently of administrators.
+
+### Performance and cache boundaries
+
+- [App.tsx](../src/App.tsx) uses `React.lazy` to load heavy views and [FilmPlayerModal.tsx](../src/components/FilmPlayerModal.tsx) on demand. The small [branch film catalog](../src/utils/branchFilmCatalog.ts) provides titles and colors before playback. [Vite `manualChunks`](../vite.config.ts) separates React, MapLibre, geography, D3, icons and analytics. Gallery images use `loading="lazy" decoding="async"`.
+- The Worker has a **128 MB RAM** budget. The **32-entry ETag cache** keys validators by archive version, sorted scopes, role and default root. A matching `If-None-Match` can return `304` after authorization without assembling the graph. The separate body cache holds at most two responses totaling 4 MiB. A config change or applied contribution bumps the version so the next request sees the edit without a rebuild.
+- The mobile PWA uses the [Family Genealogy Archive manifest](../public/manifest.webmanifest) and neutral [icons](../public/icons/icon-maskable-512.png) in `public/icons/`. [PWA helpers](../src/utils/pwa.ts) register the [service worker](../public/sw.js) and support the [install banner](../src/components/PwaInstallBanner.tsx). Reserve `/assets/*` for hashed public bundles. The service worker checks paths and file types, so enforce hashed filenames in the build. Only those bundles, shell icons and the manifest belong in Cache Storage. Bypass HTML navigations, `/api/*`, `/login`, `/uitnodiging`, `/data/*` and private media. Logout sends `CLEAR_CACHES`. Verify that cached files cannot reopen a private page offline.
+
+### Activity telemetry
+
+[Client telemetry](../src/utils/telemetry.ts) batches events to `POST /api/telemetry/event`. [Worker telemetry](../worker/telemetry.ts) records them in D1 `activity_log` and provides `GET /api/admin/activity`. This path works independently of PostHog. Only after authenticated login does the client run `import('posthog-js')` when `POSTHOG_KEY` is configured. Select the destination using `POSTHOG_HOST`. Review identity fields and autocapture before enabling external analytics. Logout resets the client identity.
 
 ### Living-person boundary
 

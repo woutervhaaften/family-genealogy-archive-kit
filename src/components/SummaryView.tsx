@@ -3,7 +3,7 @@ import * as d3 from 'd3';
 import { feature } from 'topojson-client';
 import type { Topology, GeometryCollection } from 'topojson-specification';
 import countriesAtlas from 'world-atlas/countries-50m.json';
-import { Download, FileText, Printer, Database, Compass } from 'lucide-react';
+import { Download, FileText, Printer, Database, Compass, GitBranch } from 'lucide-react';
 import {
   Artifact,
   ChronicleChapter,
@@ -13,12 +13,14 @@ import {
   PdfDossier,
   SourceRecord,
 } from '../types/genealogy';
+import { useArchiveConfig } from '../utils/archiveConfig';
 import { parseBranch } from './RichStoryText';
 import { exportToGedcom } from '../utils/treeLayout';
 import { getSourceMedium, SourceMedium } from './PersonDrawer';
+import { FilterActiveChip, FilterDropdown, FilterDropdownOption } from './FilterDropdown';
 import { HoverPreviewCard, PreviewTarget } from './chat/HoverPreviewCard';
 import { ArchiveLookupContext } from './chat/types';
-import { BRANCH_LABELS, BRANCH_PALETTE, TREE_SCOPES, pickLang, useLanguage } from '../utils/i18n';
+import { TREE_SCOPES, pickLang, useLanguage } from '../utils/i18n';
 
 const SHOWCASE_GROUPS: {
   title: string;
@@ -83,8 +85,6 @@ export function getPublishedCollection(sources: SourceRecord[]) {
 
 type ChronicleBranchKey = 'all' | Exclude<LineageBranch, 'core'>;
 
-const CHRONICLE_BRANCH_OPTIONS = TREE_SCOPES.map((key) => ({ key, ...BRANCH_PALETTE[key] }));
-
 function getChapterBranchKeys(chapter: ChronicleChapter) {
   const tagged = chapter as ChronicleChapter & { branch?: string; branches?: string[] };
   const labels = [chapter.familyLabel, chapter.familyLabelNl, chapter.familyLabelEn]
@@ -116,6 +116,7 @@ export const SummaryView: React.FC<SummaryViewProps> = ({
   onOpenArtifact,
 }) => {
   const { lang, t } = useLanguage();
+  const { getBranchMeta, site } = useArchiveConfig();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const chapterBarRef = useRef<HTMLDivElement | null>(null);
   const [branchFilter, setBranchFilter] = useState<ChronicleBranchKey>('all');
@@ -248,19 +249,18 @@ export const SummaryView: React.FC<SummaryViewProps> = ({
     for (const ch of dataset.chapters ?? []) {
       for (const k of getChapterBranchKeys(ch)) chapterBranchKeys.add(k);
     }
-    return CHRONICLE_BRANCH_OPTIONS.filter(
-      (opt) =>
-        presentBranches.has(opt.key) || chapterBranchKeys.has(opt.key)
-    );
-  }, [dataset.people, dataset.chapters]);
+    return TREE_SCOPES.filter(
+      (key) => presentBranches.has(key) || chapterBranchKeys.has(key)
+    ).map((key) => ({ key, ...getBranchMeta(key, lang) }));
+  }, [dataset.people, dataset.chapters, getBranchMeta, lang]);
 
   const visibleChapters = useMemo(() => {
-    const chapters = dataset.chapters ?? [];
-    if (branchFilter === 'all') return chapters;
-    return chapters.filter((chapter) => getChapterBranchKeys(chapter).includes(branchFilter));
+    const all = dataset.chapters ?? [];
+    if (branchFilter === 'all') return all;
+    return all.filter((ch) => getChapterBranchKeys(ch).includes(branchFilter));
   }, [dataset.chapters, branchFilter]);
 
-  // A research card needs a title, a confirmed fact and a follow-up question.
+  // Publish only questions with a title, evidence and a next step.
   const validResearchGaps = useMemo(() => {
     return (dataset.researchGaps ?? []).filter((gap) => {
       if (!gap) return false;
@@ -326,10 +326,35 @@ export const SummaryView: React.FC<SummaryViewProps> = ({
     `${stats.totalArtifacts} ${t('archiefstukken', 'primary artifacts')}`,
   ];
 
+  // Uniform FilterDropdown options for the Chronicle branch selector (with per-branch chapter counts)
+  const chronicleBranchDropdownOptions = useMemo<FilterDropdownOption[]>(() => {
+    const allChapters = dataset.chapters ?? [];
+    const opts: FilterDropdownOption[] = [
+      {
+        value: 'all',
+        label: t('Alle takken', 'All branches'),
+        dotColor: '#2C3734',
+        count: allChapters.length,
+      },
+    ];
+    for (const opt of visibleBranchOptions) {
+      const directCount = allChapters.filter((ch) => getChapterBranchKeys(ch).includes(opt.key)).length;
+      opts.push({
+        value: opt.key,
+        label: opt.shortLabel,
+        dotColor: opt.color,
+        count: directCount || undefined,
+      });
+    }
+    return opts;
+  }, [dataset.chapters, visibleBranchOptions, lang, t]);
+
+  const activeBranchMeta = visibleBranchOptions.find((o) => o.key === branchFilter);
+
   return (
     <div
       ref={scrollRef}
-      className="relative h-full w-full overflow-x-hidden overflow-y-auto bg-[#F9F8F4]"
+      className="relative h-full w-full overflow-x-clip overflow-y-auto bg-[#F9F8F4]"
     >
       {/* Left-Edge Minimal Chapter Tick Progress Rail */}
       {visibleChapters.length > 0 && (
@@ -370,10 +395,7 @@ export const SummaryView: React.FC<SummaryViewProps> = ({
         {/* Book Masthead */}
         <header className="mb-12 text-center sm:mb-14">
           <h1 className="font-serif-editorial text-[34px] leading-[1.12] font-normal tracking-tight text-balance text-[#1C1A17] sm:text-5xl">
-            {pickLang(lang, dataset.meta.titleNl, dataset.meta.titleEn, dataset.meta.title).replace(
-              /\b(?:Van der|De) [A-Z]\w*/g,
-              (name) => name.replaceAll(' ', '\u00a0')
-            )}
+            {pickLang(lang, dataset.meta.titleNl, dataset.meta.titleEn, dataset.meta.title)}
           </h1>
           <p className="mt-3 font-serif-editorial text-base italic text-pretty text-[#6B665D]">
             {pickLang(lang, dataset.meta.subtitleNl, dataset.meta.subtitleEn, dataset.meta.subtitle)}
@@ -389,53 +411,30 @@ export const SummaryView: React.FC<SummaryViewProps> = ({
             ))}
           </ul>
 
-          {/* Family-Side / Branch Filter (strictly scoped to viewer's allowedTrees) */}
+          {/* Uniform Family-Side / Branch FilterDropdown (strictly scoped to viewer's allowedTrees) */}
           {visibleBranchOptions.length > 1 && (
-            <div
-              role="group"
-              aria-label={t('Filter kroniek op familietak', 'Filter chronicle by family branch')}
-              className="mx-auto mt-6 flex flex-wrap items-center justify-center gap-1.5"
-            >
-              <button
-                type="button"
-                onClick={() => setBranchFilter('all')}
-                aria-pressed={branchFilter === 'all'}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-medium whitespace-nowrap transition ${
-                  branchFilter === 'all'
-                    ? 'border-[#1C1A17] bg-[#1C1A17] text-[#FAF9F5] shadow-2xs'
-                    : 'border-[#E6E2D8] bg-white/90 text-[#5C5850] hover:border-[#CFC8BA] hover:text-[#1C1A17]'
-                }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    branchFilter === 'all' ? 'bg-[#FAF9F5]' : 'bg-[#4A463F]'
-                  }`}
+            <div className="mx-auto mt-6 flex flex-wrap items-center justify-center gap-2">
+              <FilterDropdown
+                label={t('Familietak', 'Family branch')}
+                ariaLabel={t('Filter kroniek op familietak', 'Filter chronicle by family branch')}
+                panelTitle={t('Filter op familietak', 'Filter by branch')}
+                clearLabel={t('Alle', 'All')}
+                icon={<GitBranch className="h-3.5 w-3.5" />}
+                options={chronicleBranchDropdownOptions}
+                value={branchFilter}
+                onChange={(v) => setBranchFilter(v as ChronicleBranchKey)}
+                align="left"
+                className="w-60 max-w-full"
+                panelClassName="w-64"
+              />
+              {branchFilter !== 'all' && activeBranchMeta && (
+                <FilterActiveChip
+                  label={activeBranchMeta.shortLabel}
+                  dotColor={activeBranchMeta.color}
+                  removeLabel={t('Verwijder filter', 'Remove filter')}
+                  onRemove={() => setBranchFilter('all')}
                 />
-                {t('Alle takken', 'All branches')}
-              </button>
-              {visibleBranchOptions.map((opt) => {
-                const active = branchFilter === opt.key;
-                return (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    onClick={() => setBranchFilter(opt.key)}
-                    style={active ? { backgroundColor: opt.tint, color: opt.accent } : undefined}
-                    aria-pressed={active}
-                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-medium whitespace-nowrap transition ${
-                      active
-                        ? 'border-[#C8C0B1] bg-[#EFECE4] text-[#1C1A17] shadow-2xs'
-                        : 'border-[#E6E2D8] bg-white/90 text-[#5C5850] hover:border-[#CFC8BA] hover:text-[#1C1A17]'
-                    }`}
-                  >
-                    <span
-                      className="h-2 w-2 shrink-0 rounded-full"
-                      style={{ backgroundColor: opt.accent }}
-                    />
-                    {BRANCH_LABELS[opt.key][lang]}
-                  </button>
-                );
-              })}
+              )}
             </div>
           )}
 
@@ -516,8 +515,8 @@ export const SummaryView: React.FC<SummaryViewProps> = ({
             </h2>
             <p className="mt-4 font-serif-editorial text-[16px] leading-[1.85] text-[#4C4840]">
               {t(
-                'Welke vragen laten de stukken nog open? Bij elke tak staat wat we al weten en waar we verder kunnen zoeken.',
-                'Which questions do the records leave open? Each branch shows what we know and where to look next.'
+                'Bij elke open vraag staat wat de bronnen al bevestigen en welke informatie nog ontbreekt.',
+                'Each question shows what the sources confirm and what we still need to learn.'
               )}
             </p>
             <div className="mt-6 space-y-4">
@@ -661,7 +660,7 @@ export const SummaryView: React.FC<SummaryViewProps> = ({
                 onClick={() =>
                   triggerDownload(
                     exportToGedcom(dataset),
-                    'family-tree.ged',
+                    site.gedcomFilename || 'family-tree.ged',
                     'text/plain;charset=utf-8'
                   )
                 }
@@ -830,6 +829,7 @@ const ChapterBlock: React.FC<{
               src={artifact.imageUrl}
               alt={pickLang(lang, artifact.titleNl, artifact.titleEn, artifact.title)}
               loading="lazy"
+              decoding="async"
               className="max-h-72 w-auto object-contain"
             />
           </button>

@@ -1,5 +1,5 @@
 /**
- * Real-Time Full-Duplex Voice-to-Voice WebSocket Bridge for the AI Family Archivist
+ * Real-Time Full-Duplex Voice-to-Voice WebSocket Bridge for Archivist (Family Archivist)
  * powered by Google Gemini Multimodal Live API (`gemini-2.5-flash-native-audio-latest`).
  *
  * SECURITY INVARIANTS:
@@ -73,7 +73,7 @@ REGELS VOOR SPRAAKGESPREK:
 6. Respecteer privacy van levende familieleden.`;
   }
 
-  return `You are the Family Archivist, the warm, wise, calm guide to this private family tree in a live voice conversation with ${viewer.name} (${viewer.relation || 'family member'}).
+  return `You are the Archivist, the warm, wise, calm family archivist of this private family tree in a live voice conversation with ${viewer.name} (${viewer.relation || 'family member'}).
 Visible branches: ${viewer.allowedTrees.join(', ')} (${stats}).${activePersonSummary ? ` Currently opened person: ${activePersonSummary}.` : ''}
 
 VOICE CONVERSATION RULES:

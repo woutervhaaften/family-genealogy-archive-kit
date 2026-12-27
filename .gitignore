@@ -19,3 +19,6 @@ public/data/chat-vectors.bin
 public/data/chat-vectors-meta.json
 .DS_Store
 *.log
+__pycache__/
+*.pyc
+config/archive-config.json

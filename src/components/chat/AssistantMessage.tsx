@@ -1,3 +1,4 @@
+import { getArchivistName, useArchiveConfig } from '../../utils/archiveConfig';
 import React, { useMemo, useState } from 'react';
 import {
   Archive,
@@ -9,6 +10,7 @@ import {
   Copy,
   ExternalLink,
   FileText,
+  Loader2,
   MapPin,
   RotateCcw,
   Square,
@@ -17,7 +19,7 @@ import {
 } from 'lucide-react';
 import { safeHref } from '../../utils/safeUrl';
 import { citationToPreviewTarget, HoverPreviewCard } from './HoverPreviewCard';
-import { GroupedToolCalls, InlineToolCall, ToolBlock } from './InlineToolCall';
+import { GroupedToolCalls, InlineToolCall, isSuggestionCall, ToolBlock } from './InlineToolCall';
 import { EditorialProse, openCitationTarget } from './markdown';
 import {
   ArchiveLookupContext,
@@ -35,6 +37,7 @@ interface AssistantMessageProps {
   nav: ChatNavigationHandlers;
   archive?: ArchiveLookupContext;
   isSpeaking: boolean;
+  isLoadingSpeech?: boolean;
   copied: boolean;
   canRegenerate: boolean;
   onCopy: () => void;
@@ -96,12 +99,15 @@ export const AssistantMessage: React.FC<AssistantMessageProps> = ({
   nav,
   archive,
   isSpeaking,
+  isLoadingSpeech = false,
   copied,
   canRegenerate,
   onCopy,
   onToggleSpeak,
   onRegenerate,
 }) => {
+  const { site } = useArchiveConfig();
+  const archivistName = getArchivistName(site, lang);
   const [sourcesExpanded, setSourcesExpanded] = useState(false);
   const [mentionedExpanded, setMentionedExpanded] = useState(false);
   const [thinkingExpanded, setThinkingExpanded] = useState(false);
@@ -118,14 +124,14 @@ export const AssistantMessage: React.FC<AssistantMessageProps> = ({
   const legacyArtifacts = !hasInlineCitations ? (message.artifacts ?? []).filter(Boolean) : [];
   const legacyMentionCount = legacyPeople.length + legacyArtifacts.length;
 
-  // Group consecutive tool blocks so 2+ back-to-back calls render as ONE sleek collapsible step row
+  // Keep suggestion confirmations visible even when surrounded by lookup steps.
   const segments = useMemo<RenderSegment[]>(() => {
     const out: RenderSegment[] = [];
     for (let i = 0; i < blocks.length; i++) {
       const b = blocks[i];
       if (b.type === 'tool') {
         const last = out[out.length - 1];
-        if (last && last.kind === 'tool_group') {
+        if (last?.kind === 'tool_group' && !isSuggestionCall(last.blocks[0]) && !isSuggestionCall(b)) {
           last.blocks.push(b);
         } else {
           out.push({ kind: 'tool_group', blocks: [b] });
@@ -174,12 +180,14 @@ export const AssistantMessage: React.FC<AssistantMessageProps> = ({
       {/* Subtle Archivist attribution header */}
       <div className="flex items-center gap-2 mb-1">
         <img
-          src="/archivist-avatar.svg"
-          alt={lang === 'nl' ? 'Archivaris' : 'Archivist'}
+          src={site.archivist.avatarUrl || '/archivist-avatar.svg'}
+          alt={archivistName}
+          loading="lazy"
+          decoding="async"
           className="w-6 h-6 rounded-full object-cover ring-1 ring-[#DFC097]/80 shrink-0"
         />
         <span className="font-serif-editorial text-[13.5px] font-medium text-[#4A453D]">
-          {lang === 'nl' ? 'Archivaris' : 'Archivist'}
+          {archivistName}
         </span>
       </div>
 
@@ -285,7 +293,7 @@ export const AssistantMessage: React.FC<AssistantMessageProps> = ({
           );
         })}
 
-        {/* Message actions and collapsible references */}
+        {/* Clean Claude.ai Action Row + Compact Collapsible Numbered References Toggle */}
         {!message.streaming && combinedText && (
           <div className="pt-2 flex flex-wrap items-center justify-between gap-2 font-sans">
             <div className="flex items-center gap-0.5 -ml-1.5">
@@ -320,22 +328,30 @@ export const AssistantMessage: React.FC<AssistantMessageProps> = ({
                 className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11.5px] transition-colors ${
                   isSpeaking
                     ? 'bg-[#1F514C] text-[#FAF9F5]'
-                    : 'text-[#7D776D] hover:text-[#1C1A17] hover:bg-[#EFECE4]'
+                    : isLoadingSpeech
+                      ? 'bg-[#EFECE4] text-[#4A453D]'
+                      : 'text-[#7D776D] hover:text-[#1C1A17] hover:bg-[#EFECE4]'
                 }`}
               >
-                {isSpeaking ? (
+                {isLoadingSpeech ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#B8633C]" />
+                ) : isSpeaking ? (
                   <Square className="w-3 h-3 fill-current" />
                 ) : (
                   <Volume2 className="w-3.5 h-3.5" />
                 )}
                 <span>
-                  {isSpeaking
+                  {isLoadingSpeech
                     ? lang === 'nl'
-                      ? 'Stop'
-                      : 'Stop'
-                    : lang === 'nl'
-                      ? 'Voorlezen'
-                      : 'Listen'}
+                      ? 'Laden…'
+                      : 'Loading…'
+                    : isSpeaking
+                      ? lang === 'nl'
+                        ? 'Stop'
+                        : 'Stop'
+                      : lang === 'nl'
+                        ? 'Voorlezen'
+                        : 'Listen'}
                 </span>
               </button>
 

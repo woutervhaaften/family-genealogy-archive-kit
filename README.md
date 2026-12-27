@@ -8,7 +8,7 @@ This repository is a complete, **100% synthetic-data starter kit** combining:
 2. **The Visual & Technical Architecture Guides** ([`docs/ARCHITECTURE_AND_VISUAL_GUIDE.md`](docs/ARCHITECTURE_AND_VISUAL_GUIDE.md) and [`docs/RESEARCH_MARATHON_PLAYBOOK.md`](docs/RESEARCH_MARATHON_PLAYBOOK.md)).
 3. **The Full Runnable Web Application & Edge Security Stack** (`src/` + `worker/` + Cloudflare D1/KV migrations + reusable validation, packaging, and vector-indexing scripts) pre-loaded with **Familie Van der Meer & De Vries** — a 100% fictional 3-generation demo family (12 people across Haarlem, Delft, and Zwolle, including a divorced-and-remarried showcase and 3 illustrated synthetic archival plates).
 
-> **Privacy boundary:** This starter contains zero real personal or family data. Keep original scans, interviews, private living-person notes, and credentials strictly in your private fork and personal vault.
+> **Privacy boundary** — Build the app from this generic kit. Seed approved family records into D1 from a separate private data repository. Keep originals and private notes in the vault, and credentials in a secret store.
 
 ---
 
@@ -78,7 +78,7 @@ Each wave's newly confirmed maiden names, witnesses, street addresses, and villa
 ### Phase 3 · Zero-Aggregator Preservation & 4-Gate Visual QA
 Aggregators (`openarchieven.nl`, `geneanet.org`) are discovery indexes, never final citations.
 - **Zero-Aggregator Invariant across all three surfaces** (`source.url`, `artifact.sourceUrl`, and `source.repository`/`reference`): Resolve every record to its **original holding institution** via cache-first A2A metadata and institutional permalink resolvers, preserving discovery keys only as `OA-index: <code>:<id>` and using `url = null` rather than fabricating a fake homepage.
-- **Dual-link local archiving:** Archive self-contained local copies (`public/sources/` scan-embedded museum HTML sheets + `raw-archive/`) so every citation offers both **"Open holding institution"** and **"Local archived copy"**.
+- **Dual-link local archiving** gives readers the holding institution’s permalink and a protected copy of the approved evidence sheet. Preserve the full original in the private vault.
 - **Four mandatory media QA gates** before promoting any scan:
   1. **Bytes & full decode:** Verify HTTP status, MIME, magic bytes, sensible byte thresholds, and full decode via `PIL Image.load()`.
   2. **Exact & content deduplication:** MD5/SHA-256 hash dedupe across all waves plus placeholder blocklists (*"Digitalisering volgt nog"*).
@@ -94,18 +94,25 @@ Frontend TypeScript casts cannot protect React from malformed JSON at runtime.
 ### Phase 5 · Museum-Grade Bilingual Visualization & Grounded AI Archivist
 One permission-scoped family graph rendered in calm archival typography (`Newsreader` + `Inter` + `Cormorant Garamond` on `#F9F8F4` parchment):
 - **Four tree views + multi-partner/divorce geometry:** Vertical Portrait-Card Kwartierstaat, Horizontal Pedigree, 16-generation Fan Chart (*Waaier*), and Descendants (*Nazaten*) with flanking divorced/current-partner connectors (`⚭` current vs. dashed terracotta `gescheiden`/`divorced` pill), grouped child-to-couple attribution rails, and full relationship-path tracing.
-- **3D MapLibre GL JS v6 Globe (`Kaart`):** Native globe projection with warm parchment atmosphere fog, `3D | 2D` Mercator toggle, expandable bilingual location stories, linked stories per place, and shared-place branch-leak prevention.
-- **Thematic Family Stories reading room (`Verhalen` / `Stories`) & Timeline (`Tijdlijn`):** Featured spotlight, six thematic shelves, `RichStoryText` zero-raw-markdown editorial rendering, and right-aligned multi-select branch/era filters.
-- **Rijksmuseum Plate Gallery (`Archiefstukken`) & full-width Registers:** Curated plates and promoted scans with `%-coord` golden callouts, side-by-side compare mode, explicit bilingual **Family Relevance** (`relevanceNl` / `relevanceEn`), slim-column registers (*Visuele archiefstukken* & *Volledig bronnenregister*) with floating Portal scan-hover previews, and browser Back/Forward (`pushState`/`popstate`) navigation.
+- **3D MapLibre GL JS v6 Globe (`Kaart`):** Native globe projection with warm parchment atmosphere fog, `3D | 2D` Mercator toggle, Origins and International filters, expandable bilingual location stories and linked people. The bundled atlas works offline for the basemap. Set `VITE_MAP_STYLE_BASE` to a styles directory serving `positron` and `liberty` for vector tiles.
+- **Thematic Family Stories reading room (`Verhalen` / `Stories`) & Timeline (`Tijdlijn`):** A data-driven Featured spotlight, six thematic shelves, distinct covers with a typographic fallback, and inline person previews in the reader. Shared [filter dropdowns](src/components/FilterDropdown.tsx) also narrow the chronicle and its footnoted chapters.
+- **Rijksmuseum Plate Gallery (`Archiefstukken`) & full-width Registers:** Curated plates and promoted scans with `%-coord` golden callouts, links to related plates for comparison, explicit bilingual **Family Relevance** (`relevanceNl` / `relevanceEn`), slim-column registers (*Visuele archiefstukken* & *Volledig bronnenregister*) with sticky filters, sortable headers and floating Portal previews, and browser Back/Forward (`pushState`/`popstate`) navigation.
 - **4-tier Portrait Provenance & 60fps Documentary Films:** Strict separation of `source` vs. `basis` (`verified` vs. `inferred`, quarantining uncaptioned prints in *Archiefstukken* with `person.portrait = null`), clean circular portraits (`rounded-full`), and deterministic 60fps per-person/per-branch documentary films with 5-role ElevenLabs `eleven_v4` (`-16 LUFS`) voice-as-master-clock narration, `14 dB` Web Audio ducking, and silent caption-timed fallback.
 - **Grounded AI Family Archivist (`Archivaris` / `Archivist`):**
   - Defaults to **Claude Sonnet 5.6** (`claude-sonnet-5-6`) when Anthropic is configured, with **1-click switching** to **Claude Opus 5.6** (`claude-opus-5-6`), **Gemini 3.1 Pro**, and **Gemini Flash** (voice default), plus selectable `low` / `medium` / `high` reasoning effort and 3-breakpoint **Anthropic Prompt Caching**.
   - **Hybrid Retrieval (RRF, `k = 60`):** 256-dim int8 Matryoshka semantic vectors (`gemini-embedding-001`) + in-memory BM25 + Cloudflare D1 FTS5 full-text search — every path strictly pre-filtered to the signed-in viewer's `allowedTrees`.
   - Interleaved SSE streaming with collapsible inline tool calls, GFM pipe tables, React Portal `[1]` citation hover previews, persistent per-user D1 conversation history, and **full-duplex Gemini Live WebSocket Voice** (`16 kHz` PCM16 in / `24 kHz` PCM16 out, instant barge-in, strict CSWSH `Origin` validation, in-Worker scoped tool bridge).
+  - **Read aloud** plays a single answer through [Gemini 2.5 Flash TTS](worker/tts.ts). `POST /api/archivist/tts` returns WAV audio in the `Charon` voice by default. The [Archivist widget](src/components/ArchivistWidget.tsx) caches audio for repeat playback during the client session.
+- **Family collaboration** starts with a personal, one-time [WhatsApp invite link](worker/invites.ts). The recipient opens `/uitnodiging/*` in the [claim view](src/components/InviteClaimView.tsx) and verifies an identity. Members can use the [suggestion form](src/components/ContributionModal.tsx) or ask the Archivist to call [`submit_archive_suggestion`](worker/chatTools.ts). Both queue a suggestion in the [Contributions Inbox](worker/contributions.ts). [Chat attachments](src/components/chat/attachments.ts) support photos and PDFs with client-side image compression.
+- **Review** happens in the four tabs of [Access Manager](src/components/AccessManagerModal.tsx) for members, invites, contributions and activity. An administrator can apply a supported person correction to live D1 in one click with `applyContributionPatchToDb`. Check the evidence before applying a change.
 
 ### Phase 6 · 5-Tier Storage, OneDrive/SharePoint Vault & Fail-Closed Cloudflare Delivery
-- **5-tier storage boundary:** Git research dossiers → normalized master `src/data/familyArchive.json` → Worker-internal `public/data/archive.json` + fail-closed `asset-scopes.json` → Cloudflare D1 & KV runtime → private OneDrive/SharePoint preservation vault (enforcing decoded SharePoint paths `≤ 360` characters including tenant/library + SHA-256 sync verification).
-- **Fail-closed edge security:** Cloudflare Workers (`run_worker_first: true`) serves a neutral `/login` (Google OAuth + PKCE or Resend 6-digit email OTP), enforces `allowed_trees DEFAULT '[]'` in D1, fails closed on KV revocation-overlay read failures, blocks external `/data/*` with `403`, filters every person/event/story/place/film through [`worker/treeFilter.ts`](worker/treeFilter.ts), and checks every private media path against `asset-scopes.json`.
+- **Two repositories and five storage tiers** keep private family data out of the app build. Repo 1 is this generic engine, Worker, migrations, methodology skill and synthetic demo. Repo 2 holds the reviewed research inputs (Tier 1), normalized `data/familyArchive.json` and `config/archive-config.json` (Tier 2), and D1 seeding scripts. It contains no app code, secrets or raw media. Tier 3 is the validated D1 seed and media permissions. Tier 4 runs the scoped archive on D1 and sessions on KV. Tier 5 preserves raw scans, audio, transcripts and private notes in a private OneDrive/SharePoint vault. Keep each decoded path **≤ 360 characters** including tenant and library, and verify SHA-256 hashes.
+- **Runtime configuration** flows from [D1](worker/archiveDb.ts) through authenticated `/api/archive` to [`useArchiveConfig()`](src/utils/archiveConfig.tsx). Admin config CRUD uses `GET` and `PUT /api/admin/config` to read and replace settings, including adding or removing entries in a list. A version bump invalidates cached projections. [`public/.assetsignore`](public/.assetsignore) excludes the generated archive and asset permission JSON from Workers Assets.
+- **Fail-closed edge security:** Cloudflare Workers (`run_worker_first: true`) serves a neutral `/login` (Google OAuth + PKCE or Resend 6-digit email OTP), enforces `allowed_trees DEFAULT '[]'` in D1, fails closed on KV revocation-overlay read failures, blocks external `/data/*` with `403`, filters every person/event/story/place/film through [`worker/treeFilter.ts`](worker/treeFilter.ts), and checks private media paths against D1 `archive_asset_scopes`.
+- **Activity** flows in batches to [Worker telemetry](worker/telemetry.ts), which writes D1 `activity_log` and serves the admin summary. [Client telemetry](src/utils/telemetry.ts) runs `import('posthog-js')` only after login with `POSTHOG_KEY` configured. Set `POSTHOG_HOST` for the project region. Logout resets the client identity. Review identity fields and autocapture before enabling this optional integration.
+- **Mobile installation** uses the [Family Genealogy Archive manifest](public/manifest.webmanifest), neutral [icons](public/icons/icon-192.png) in `public/icons/`, [install helpers](src/utils/pwa.ts) and a [banner](src/components/PwaInstallBanner.tsx). Reserve `/assets/*` for hashed JS, CSS and font bundles. The [service worker](public/sw.js) caches only these bundles, public shell icons and the manifest. It bypasses HTML navigations, `/api/*`, `/login`, `/uitnodiging`, `/data/*` and private media. Logout clears caches.
+- **Performance** — [App.tsx](src/App.tsx) uses `React.lazy` for views and the [film player](src/components/FilmPlayerModal.tsx), keeping the [branch film catalog](src/utils/branchFilmCatalog.ts) separate from playback. [Vite](vite.config.ts) splits dependencies with `manualChunks`. Gallery images use `loading="lazy" decoding="async"`, the [Timeline](src/components/TimelineView.tsx) paginates results, and the [Places drawer](src/components/PlacesView.tsx) pre-indexes events in a `Map`. Within the Worker’s 128 MB RAM budget, a 32-entry ETag cache enables scoped `304` responses. Cached response bodies have a separate two-entry, 4 MiB total cap.
 
 ---
 
@@ -134,15 +141,17 @@ family-genealogy-archive-kit/
 |-- docs/
 |   |-- ARCHITECTURE_AND_VISUAL_GUIDE.md
 |   `-- RESEARCH_MARATHON_PLAYBOOK.md
+|-- config/                      Declarative synthetic archive example
 |-- src/                         React 19 + Tailwind 4 + D3 + MapLibre GL v6 UI & synthetic master data
 |-- worker/                      Cloudflare Worker auth, fail-closed treeFilter, Hybrid Archivist & Live Voice
-|   `-- migrations/              D1 FTS5 chunk index & per-user Archivist chat history schemas
+|   `-- migrations/              D1 search, chat, invites, contributions, activity, archive and config
 |-- migrations/                  D1 membership (`allowed_trees DEFAULT '[]'`), audit logs & source catalog
 |-- scripts/
 |   |-- probabilistic_validator.py   Bayesian confidence + 3-color DFS DAG + P0/P1/P2 bio-chronology checks
-|   |-- emit_worker_data.py          Emits Worker archive bundle + fail-closed `asset-scopes.json`
+|   |-- emit_worker_data.py          Optional staging files for indexing and scope checks
+|   |-- seed_archive_to_d1.py        Validates SQL locally and seeds D1 with readback
 |   `-- build_chat_search_index.py   Optional 256d int8 Matryoshka semantic vector index builder
-|-- public/                      Synthetic demo SVG archival plates, Archivist monogram & Worker data
+|-- public/                      Synthetic plates, neutral icons, manifest and service worker
 |-- .env.example                 Required & optional Worker secret variable names
 `-- wrangler.jsonc.example       Cloudflare Workers, ASSETS (`run_worker_first: true`), D1 & KV bindings
 ```
@@ -164,7 +173,7 @@ Open the local URL printed by Vite. The synthetic 3-generation demo (**Familie V
 
 | Local Vite Demo (`npm run dev`) | Private Cloudflare Installation (`wrangler deploy`) |
 |---|---|
-| Runs completely locally on the bundled synthetic demo with zero API keys; switches languages, tree views, stories, plates, map, and caption-timed film scenes. | Cloudflare Worker enforces `/login`, D1 membership, fail-closed `allowedTrees` filtering, private media `asset-scopes.json`, D1 FTS5 + 256d semantic vectors, persistent chat history, and Gemini Live Voice. |
+| Runs completely locally on the bundled synthetic demo with zero API keys; switches languages, tree views, stories, plates, map, and caption-timed film scenes. | Cloudflare Worker enforces `/login`, D1 membership, fail-closed `allowedTrees` filtering, D1 media permissions, D1 FTS5 + 256d semantic vectors, persistent chat history, and Gemini Live Voice. |
 
 > **Security note:** Never deploy Vite's `dist/` or `public/` as an unprotected static site with real family data. In production builds (`npm run build`), the app refuses to fall back to bundled data and requires the authenticated `/api/archive` Worker endpoint.
 
@@ -187,7 +196,7 @@ mkdir -p "$HOME/.agents/skills"
 cp -R skills/family-genealogy "$HOME/.agents/skills/"
 ```
 
-For workspace-scoped skill discovery (Claude Code `.claude/skills/family-genealogy/` or shared `.agents/skills/family-genealogy/`), place the folder in your private family repository and reopen your agent session so it loads under the skill name `family-genealogy`.
+For workspace-scoped skill discovery (Claude Code `.claude/skills/family-genealogy/` or shared `.agents/skills/family-genealogy/`), place the folder in your research workspace and reopen your agent session so it loads under the skill name `family-genealogy`.
 
 Start with a safe dry run on the synthetic demo before pointing it at private family files:
 
@@ -197,25 +206,27 @@ Start with a safe dry run on the synthetic demo before pointing it at private fa
 
 ## Customizing for Your Own Family
 
-Work in a **private fork** (Python 3.10+ for the scripts):
+Start with the [example config](config/archive-config.example.json). The synthetic family uses `demo-root`, the four tree scopes `van-der-meer`, `de-vries`, `bakker` and `jansen`, and the shared branch `core`. Give each branch its own labels, colors and scope mapping. The four tree filters use the IDs in [the UI scope list](src/utils/i18n.tsx). Keep those IDs when relabeling for another family. Check the [record types](src/types/genealogy.ts), [scope filter](worker/treeFilter.ts) and [storage handbook](skills/family-genealogy/references/data-architecture-and-storage.md) when changing IDs.
 
-1. **Define your tree scopes first:** Align `LineageBranch` in [`src/types/genealogy.ts`](src/types/genealogy.ts), `TreeScope` / `TREE_SCOPE_META` in [`worker/treeFilter.ts`](worker/treeFilter.ts), and `ALL_SCOPES` / `BRANCH_TO_SCOPE` in [`scripts/emit_worker_data.py`](scripts/emit_worker_data.py).
-2. **Compile your sanitized master archive:** Replace `src/data/familyArchive.json` following the schema normalization and living-person privacy gates in [`skills/family-genealogy/references/data-architecture-and-storage.md`](skills/family-genealogy/references/data-architecture-and-storage.md).
-3. **Validate and package for the Worker:**
+Run the [D1 seeder](scripts/seed_archive_to_d1.py) from the kit with Python 3.10+ and explicit paths into Repo 2. Set `FAMILY_REPO` to that checkout. The dry run emits sensitive SQL into a fresh private directory and checks it in SQLite.
 
 ```sh
-python3 scripts/probabilistic_validator.py --archive src/data/familyArchive.json
-python3 scripts/emit_worker_data.py
-python3 scripts/probabilistic_validator.py --archive public/data/archive.json
+archive="${FAMILY_REPO:?Set FAMILY_REPO}/data/familyArchive.json"
+config="$FAMILY_REPO/config/archive-config.json"
+seed_dir="$(mktemp -d)"
+python3 scripts/probabilistic_validator.py --archive "$archive" &&
+python3 scripts/seed_archive_to_d1.py --dry-run --archive "$archive" \
+  --config "$config" --out-dir "$seed_dir"
 ```
 
-`emit_worker_data.py` fails closed: any unrecognized branch, unlinked asset, or unclassified non-demo file emits an empty scope array `[]` (denied with `403` by `worker/index.ts`). Pass `--emit-d1-sql data/seed-sources.sql` (gitignored under `data/`) to generate an optional D1 `source_documents` seed.
+Review row counts, roots and asset permissions. Keep generated SQL out of Git and remove it after verification. [The optional emitter](scripts/emit_worker_data.py) prepares local indexing inputs. Its generated JSON files are unnecessary for D1 delivery.
 
 ### Optional 256-Dimensional Semantic Search Index
 
-Count indexable entities locally without calling any external API:
+For the synthetic demo, stage the index input and count entities locally. Run private indexing in an isolated workspace with the approved export as `public/data/archive.json`. Keep that file out of Git and the frontend build.
 
 ```sh
+python3 scripts/emit_worker_data.py
 python3 scripts/build_chat_search_index.py --dry-run
 ```
 
@@ -241,13 +252,17 @@ Update `REPLACE_WITH_YOUR_D1_ID`, `REPLACE_WITH_YOUR_KV_ID`, your custom hostnam
 
 ### 2. Initialize D1 Schemas
 
-Review [`migrations/0001_init.sql`](migrations/0001_init.sql): `allowed_trees` defaults to `'[]'` (least privilege — zero branch access until explicitly granted). On a fresh database, apply all three schemas explicitly:
+The [initial schema](migrations/0001_init.sql) sets `allowed_trees` to `'[]'`. [Migration 0005](worker/migrations/0005_analytics_invites_contributions.sql) adds activity, invite links, contributions and attachments. [Migration 0006](worker/migrations/0006_archive_db_and_config.sql) adds structured archive records, declarative configuration and media permissions. On a fresh database apply the schemas in order.
 
 ```sh
 npx wrangler d1 execute family-archive --remote --file=migrations/0001_init.sql
 npx wrangler d1 execute family-archive --remote --file=worker/migrations/0003_archivist_fts_schema.sql
 npx wrangler d1 execute family-archive --remote --file=worker/migrations/0004_archivist_chat_history.sql
+npx wrangler d1 execute family-archive --remote --file=worker/migrations/0005_analytics_invites_contributions.sql
+npx wrangler d1 execute family-archive --remote --file=worker/migrations/0006_archive_db_and_config.sql
 ```
+
+After the dry run succeeds, repeat the seeder command above with `--remote --db family-archive` in place of `--dry-run`. It verifies remote row counts. **A full seed replaces archive tables.** Back up an existing database and reconcile live edits with Repo 2 before reseeding. Use `--verify-only` for a remote count check without writing.
 
 > Note: `0003_archivist_fts_schema.sql` drops and recreates `archive_chunks` / `archive_chunks_fts`; back up or plan a reindex before re-running on an existing database. After loading approved single-scope text chunks into `archive_chunks`, rebuild FTS5 with `INSERT INTO archive_chunks_fts(archive_chunks_fts) VALUES('rebuild')`.
 
@@ -301,7 +316,7 @@ done
 ```
 
 - [ ] Anonymous `/login` returns **`200`** with neutral zero-leak branding; `/` redirects **`302`** to `/login`.
-- [ ] Anonymous `/api/*` and protected media prefixes return **`401`**.
+- [ ] Anonymous requests to protected archive APIs and media prefixes return **`401`**.
 - [ ] External `/data/*` returns **`403`** even when signed in.
 - [ ] A restricted single-branch member sees only their authorized people, stories, shared-place excerpts, films, search hits, and assets (`403` on unauthorized or unclassified asset paths).
 - [ ] Revoking a member invalidates access immediately and logging out wipes client-side `archivist_history_*` / `archivist_model_prefs_*` caches.

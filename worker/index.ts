@@ -1,37 +1,66 @@
 /**
  * First-party authentication, Cloudflare D1 permissions & strict multi-tree isolation
- * for the Family Genealogy Archive Kit.
  *
  * - Neutral, zero-leak login page (never reveals which family tree before login)
  * - 1-click Google Sign-In (OAuth 2.0 + PKCE + verified email + avatar capture)
- * - Personalized Dutch/English email login (SafeLinks-safe magic link + 6-digit code via Resend)
- * - Cloudflare D1 stores users, admin roles, per-tree scopes, audit logs, and
- *   the centralized source_documents catalog
+ * - Personalized Dutch email login (SafeLinks-safe magic link + 6-digit code via Resend)
+ * - Cloudflare D1 stores users, admin roles, per-tree scopes,
+ *   audit logs, and the centralized source_documents catalog
  * - Strict server-side branch filtering on GET /api/archive and per-asset scope checks
  *   on /documents/*, /portraits/*, /artifacts/*, and /sources/* (fail-closed)
- * - Dual-mode Admin API (/api/admin/*): in-app UI for family admins with
- *   CSRF origin checks + Bearer token auth for CLI/MCP automation
+ * - Dual-mode Admin API (/api/admin/*): in-app UI for admins with
+ *   CSRF origin checks + Bearer token auth for the admin CLI & MCP
  */
 
 import {
-  ALL_TREE_SCOPES,
-  TREE_SCOPE_META,
+  scopeIds,
+  treeScopeMeta,
   TreeScope,
-  filterArchiveForTrees,
   normalizeTreeScopes,
 } from './treeFilter';
+import {
+  ArchiveStorageError,
+  checkScopedArchiveEtag,
+  getArchiveConfig,
+  getAssetScopesFromDb,
+  getScopedArchiveFromDb,
+  isAssetPathAllowed,
+  updateArchiveConfigInDb,
+  type UpdateArchiveConfigInput,
+  type ArchiveSiteConfig,
+} from './archiveDb';
 import { getAvailableArchivistModels, runAgenticChat } from './chatEngine';
 import { handleVoiceLiveWebSocket } from './voiceLive';
-import type { ChatRequestBody, FilteredArchive } from './chatTypes';
+import { handleArchivistTts } from './tts';
+import { handleAdminActivityGet, handleTelemetryPost, logActivity } from './telemetry';
+import {
+  claimInviteAtomically,
+  computeInviteStatus,
+  findInviteByTokenHash,
+  handleAdminCreateInvite,
+  handleAdminListInvites,
+  handleAdminRevokeInvite,
+  handlePublicGetInvite,
+  hashInviteToken,
+} from './invites';
+import {
+  handleAdminListContributions,
+  handleAdminReviewContribution,
+  handleContributionUpload,
+  handleCreateContribution,
+  handleGetContributionAttachment,
+  handleListMyContributions,
+} from './contributions';
+import type { ChatRequestBody } from './chatTypes';
 
 export interface Env {
   ASSETS: Fetcher;
   AUTH_KV: KVNamespace;
   DB: D1Database;
   SESSION_SECRET: string;
-  ADMIN_API_SECRET: string;
   ADMIN_EMAILS?: string;
   ARCHIVE_TITLE?: string;
+  ADMIN_API_SECRET: string;
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
   RESEND_API_KEY: string;
@@ -40,6 +69,8 @@ export interface Env {
   ANTHROPIC_API_KEY?: string;
   GEMINI_API_KEY?: string;
   ARCHIVIST_MODEL?: string;
+  POSTHOG_KEY?: string;
+  POSTHOG_HOST?: string;
 }
 
 export type MemberRole = 'admin' | 'member';
@@ -83,6 +114,7 @@ interface OAuthStatePayload {
   state: string;
   verifier: string;
   exp: number;
+  inviteTokenHash?: string;
 }
 
 interface OtpRecord {
@@ -104,6 +136,7 @@ interface AuditEntry {
 
 const SESSION_COOKIE = '__Host-archive_session';
 const OAUTH_STATE_COOKIE = '__Host-archive_oauth';
+const INVITE_UI_COOKIE = '__Host-archive_invite_ui';
 const SESSION_TTL_S = 30 * 24 * 60 * 60; // 30 days
 const OTP_TTL_S = 15 * 60; // 15 minutes
 const OAUTH_STATE_TTL_S = 10 * 60; // 10 minutes
@@ -111,42 +144,19 @@ const RESEND_COOLDOWN_MS = 30_000;
 const MAX_OTP_ATTEMPTS = 5;
 
 function getProtectedAdminEmails(env: Env): Set<string> {
-  const raw = (env.ADMIN_EMAILS || '').trim();
-  if (!raw) return new Set<string>();
-  return new Set(
-    raw
-      .split(',')
-      .map((s) => s.trim().toLowerCase())
-      .filter((s) => s.includes('@')),
-  );
+  const emails = (env.ADMIN_EMAILS || '').split(',').map((email) => email.trim().toLowerCase());
+  return new Set(emails.filter((email) => /^[^@\s]+@[^@\s]+$/.test(email)));
 }
 
-function getDefaultMembers(env: Env): FamilyMember[] {
-  const now = new Date().toISOString();
-  return Array.from(getProtectedAdminEmails(env)).map((email) => {
-    const localPart = email.split('@')[0] || 'Admin';
-    const displayName = localPart
-      .replace(/[._-]+/g, ' ')
-      .replace(/\b\w/g, (c) => c.toUpperCase());
-    return {
-      email,
-      name: displayName,
-      greeting: `Hoi ${displayName.split(/\s+/)[0] || 'Beheerder'}`,
-      relation: 'Beheerder',
-      role: 'admin',
-      allowedTrees: [...ALL_TREE_SCOPES],
-      addedAt: now,
-    };
-  });
+function bootstrapAdmin(email: string, scopes: TreeScope[]): FamilyMember {
+  return {
+    email, name: 'Beheerder', greeting: 'Hallo', relation: 'Beheerder',
+    role: 'admin', allowedTrees: scopes, addedAt: new Date().toISOString(),
+  };
 }
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
-
-// In-isolate caches for immutable bundle data (reloaded automatically on deploy)
-let cachedArchiveJson: any | null = null;
-let cachedAssetScopes: Record<string, TreeScope[]> | null = null;
-let seededThisIsolate = false;
 
 // ---------------------------------------------------------------------------
 // Crypto & Encoding Utilities
@@ -275,10 +285,10 @@ function isSameOriginMutation(req: Request, url: URL): boolean {
 // ---------------------------------------------------------------------------
 // Cloudflare D1 Data Layer (Users, Permissions, Audit Logs, Source Catalog)
 // ---------------------------------------------------------------------------
-function rowToMember(row: D1UserRow): FamilyMember {
+function rowToMember(row: D1UserRow, config: ArchiveSiteConfig): FamilyMember {
   let trees: TreeScope[] = [];
   try {
-    trees = normalizeTreeScopes(JSON.parse(row.allowed_trees));
+    trees = normalizeTreeScopes(JSON.parse(row.allowed_trees), config);
   } catch {
     trees = [];
   }
@@ -289,7 +299,7 @@ function rowToMember(row: D1UserRow): FamilyMember {
     greeting: row.greeting,
     relation: row.relation ?? '',
     role,
-    allowedTrees: role === 'admin' && trees.length === 0 ? [...ALL_TREE_SCOPES] : trees,
+    allowedTrees: trees,
     defaultRootId: row.default_root_id,
     avatarUrl: row.avatar_url,
     addedAt: row.added_at,
@@ -306,21 +316,30 @@ interface MemberOverlayStore {
   deletes: string[];
 }
 
+class MembershipStorageError extends Error {}
+
 async function readMemberOverlay(env: Env): Promise<MemberOverlayStore> {
-  const raw = await env.AUTH_KV.get(KV_OVERLAY_KEY);
-  if (!raw) return { upserts: {}, deletes: [] };
-  const parsed = JSON.parse(raw) as Partial<MemberOverlayStore>;
-  if (!parsed || typeof parsed !== 'object') {
-    throw new Error('Malformed KV membership overlay');
+  try {
+    const raw = await env.AUTH_KV.get(KV_OVERLAY_KEY);
+    if (raw === null) return { upserts: {}, deletes: [] };
+    const parsed = JSON.parse(raw) as MemberOverlayStore;
+    if (!parsed?.upserts || typeof parsed.upserts !== 'object' || Array.isArray(parsed.upserts) ||
+        !Array.isArray(parsed.deletes) || parsed.deletes.some((email) => typeof email !== 'string')) {
+      throw new Error('Invalid membership overlay');
+    }
+    parsed.deletes = parsed.deletes.map((email) => email.trim().toLowerCase());
+    return parsed;
+  } catch (cause) {
+    throw new MembershipStorageError('Cannot read membership revocations', { cause });
   }
-  return {
-    upserts: parsed.upserts && typeof parsed.upserts === 'object' ? parsed.upserts : {},
-    deletes: Array.isArray(parsed.deletes) ? parsed.deletes : [],
-  };
 }
 
 async function writeMemberOverlay(env: Env, store: MemberOverlayStore): Promise<void> {
-  await env.AUTH_KV.put(KV_OVERLAY_KEY, JSON.stringify(store));
+  try {
+    await env.AUTH_KV.put(KV_OVERLAY_KEY, JSON.stringify(store));
+  } catch (cause) {
+    throw new MembershipStorageError('Cannot persist membership changes', { cause });
+  }
 }
 
 async function readLoginMetaOverlay(env: Env, email: string): Promise<{ avatarUrl?: string | null; lastLoginAt?: string | null } | null> {
@@ -333,53 +352,17 @@ async function readLoginMetaOverlay(env: Env, email: string): Promise<{ avatarUr
   }
 }
 
-function applyProtectedAdminInvariants(env: Env, m: FamilyMember): FamilyMember {
+function applyMemberScopes(m: FamilyMember, admins: Set<string>, config: ArchiveSiteConfig): FamilyMember {
   const email = m.email.toLowerCase();
-  if (getProtectedAdminEmails(env).has(email)) {
-    return { ...m, email, role: 'admin', allowedTrees: [...ALL_TREE_SCOPES] };
-  }
-  return { ...m, email };
-}
-
-async function ensureSeeded(env: Env): Promise<void> {
-  if (seededThisIsolate) return;
-  try {
-    const defaults = getDefaultMembers(env);
-    if (defaults.length > 0) {
-      const row = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM users').first<{ cnt: number }>();
-      if ((row?.cnt ?? 0) === 0) {
-        const now = new Date().toISOString();
-        const stmts = defaults.map((m) =>
-          env.DB.prepare(
-            `INSERT OR IGNORE INTO users
-             (email, name, greeting, relation, role, allowed_trees, default_root_id, avatar_url, added_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          ).bind(
-            m.email.toLowerCase(),
-            m.name,
-            m.greeting,
-            m.relation,
-            m.role,
-            JSON.stringify(m.allowedTrees),
-            m.defaultRootId ?? null,
-            m.avatarUrl ?? null,
-            m.addedAt || now,
-            now,
-          ),
-        );
-        await env.DB.batch(stmts);
-      }
-    }
-  } catch (err) {
-    console.error('ensureSeeded non-fatal warning:', err);
-  }
-  seededThisIsolate = true;
+  const role = admins.has(email) ? 'admin' : m.role;
+  const allowedTrees = admins.has(email) || (role === 'admin' && m.allowedTrees?.length === 0)
+    ? scopeIds(config) : normalizeTreeScopes(m.allowedTrees, config);
+  return { ...m, email, role, allowedTrees };
 }
 
 async function getMembers(env: Env): Promise<FamilyMember[]> {
-  await ensureSeeded(env);
-  const protectedAdmins = getProtectedAdminEmails(env);
-  const defaultMembers = getDefaultMembers(env);
+  const config = await getArchiveConfig(env.DB);
+  const admins = getProtectedAdminEmails(env);
   const byEmail = new Map<string, FamilyMember>();
   try {
     const res = await env.DB.prepare(
@@ -388,36 +371,22 @@ async function getMembers(env: Env): Promise<FamilyMember[]> {
        ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, added_at ASC, email ASC`,
     ).all<D1UserRow>();
     for (const r of res.results ?? []) {
-      const m = applyProtectedAdminInvariants(env, rowToMember(r));
+      const m = rowToMember(r, config);
       byEmail.set(m.email, m);
     }
   } catch (err) {
     console.error('getMembers D1 fallback:', err);
   }
-  if (byEmail.size === 0) {
-    for (const m of defaultMembers) {
-      byEmail.set(m.email.toLowerCase(), applyProtectedAdminInvariants(env, m));
-    }
-  }
-  // Merge any KV fallback mutations made while D1 daily write cap was active
   const overlay = await readMemberOverlay(env);
-  for (const delEmail of overlay.deletes) {
-    const norm = delEmail.toLowerCase();
-    if (!protectedAdmins.has(norm)) byEmail.delete(norm);
+  for (const [email, m] of Object.entries(overlay.upserts)) {
+    const norm = email.toLowerCase();
+    byEmail.set(norm, { ...byEmail.get(norm), ...m, email: norm });
   }
-  for (const [k, m] of Object.entries(overlay.upserts)) {
-    const norm = k.toLowerCase();
-    const prev = byEmail.get(norm);
-    byEmail.set(norm, applyProtectedAdminInvariants(env, { ...prev, ...m, email: norm }));
+  for (const email of overlay.deletes) byEmail.delete(email);
+  for (const email of admins) {
+    if (!byEmail.has(email)) byEmail.set(email, bootstrapAdmin(email, scopeIds(config)));
   }
-  // Ensure protected admins are always present
-  for (const def of defaultMembers) {
-    const norm = def.email.toLowerCase();
-    if (protectedAdmins.has(norm) && !byEmail.has(norm)) {
-      byEmail.set(norm, applyProtectedAdminInvariants(env, def));
-    }
-  }
-  const list = Array.from(byEmail.values());
+  const list = Array.from(byEmail.values(), (m) => applyMemberScopes(m, admins, config));
   // Enrich with KV login metadata (Google avatars / lastLoginAt saved while D1 write quota was full)
   const enriched = await Promise.all(
     list.map(async (m) => {
@@ -436,16 +405,22 @@ async function getMembers(env: Env): Promise<FamilyMember[]> {
   });
 }
 
-async function findMember(env: Env, email: unknown): Promise<FamilyMember | null> {
+async function findMember(env: Env, email: unknown, knownOverlay?: MemberOverlayStore): Promise<FamilyMember | null> {
   if (typeof email !== 'string') return null;
-  await ensureSeeded(env);
-  const protectedAdmins = getProtectedAdminEmails(env);
-  const defaultMembers = getDefaultMembers(env);
   const norm = email.trim().toLowerCase();
   if (!norm) return null;
 
   let member: FamilyMember | null = null;
-  let d1ReadFailed = false;
+  let overlay: MemberOverlayStore;
+  try {
+    overlay = knownOverlay ?? await readMemberOverlay(env);
+  } catch {
+    // A D1 row alone does not establish that the account is still active.
+    return null;
+  }
+  const admins = getProtectedAdminEmails(env);
+  if (overlay.deletes.includes(norm) && !admins.has(norm)) return null;
+  const config = await getArchiveConfig(env.DB);
   try {
     const row = await env.DB.prepare(
       `SELECT email, name, greeting, relation, role, allowed_trees, default_root_id, avatar_url, added_at, updated_at, last_login_at
@@ -453,31 +428,17 @@ async function findMember(env: Env, email: unknown): Promise<FamilyMember | null
     )
       .bind(norm)
       .first<D1UserRow>();
-    if (row) member = applyProtectedAdminInvariants(env, rowToMember(row));
+    if (row) member = rowToMember(row, config);
   } catch (err) {
-    d1ReadFailed = true;
-    console.error('findMember D1 read warning (falling back to KV + defaults):', err);
+    if (knownOverlay && !overlay.upserts[norm] && !admins.has(norm)) {
+      throw new MembershipStorageError('Cannot verify current membership', { cause: err });
+    }
+    console.error('findMember D1 read failed, checking KV and bootstrap admins:', err);
   }
-
-  let overlay: MemberOverlayStore;
-  try {
-    overlay = await readMemberOverlay(env);
-  } catch (err) {
-    // Fail-closed: if the revocation overlay cannot be verified, deny access rather than trusting stale D1 rows.
-    console.error('findMember KV overlay read failed (failing closed):', err);
-    return null;
-  }
-  if (overlay.deletes.includes(norm) && !protectedAdmins.has(norm)) {
-    return null;
-  }
-  if (!member && (d1ReadFailed || protectedAdmins.has(norm))) {
-    const def = defaultMembers.find((d) => d.email.toLowerCase() === norm);
-    if (def) member = applyProtectedAdminInvariants(env, def);
-  }
-  if (overlay.upserts[norm]) {
-    member = applyProtectedAdminInvariants(env, { ...(member ?? {}), ...overlay.upserts[norm]!, email: norm });
-  }
+  if (overlay.upserts[norm]) member = { ...member, ...overlay.upserts[norm]!, email: norm };
+  if (!member && admins.has(norm)) member = bootstrapAdmin(norm, scopeIds(config));
   if (!member) return null;
+  member = applyMemberScopes(member, admins, config);
 
   const lm = await readLoginMetaOverlay(env, norm);
   if (lm) {
@@ -501,17 +462,13 @@ async function upsertMember(
     defaultRootId?: string | null;
   },
 ): Promise<{ member: FamilyMember; updated: boolean }> {
-  await ensureSeeded(env);
-  const protectedAdmins = getProtectedAdminEmails(env);
   const email = input.email.trim().toLowerCase();
-  const existing = await findMember(env, email);
+  const overlay = await readMemberOverlay(env);
+  const existing = await findMember(env, email, overlay);
   const now = new Date().toISOString();
-  const effectiveRole: MemberRole = protectedAdmins.has(email) ? 'admin' : input.role;
-  const effectiveTrees: TreeScope[] = protectedAdmins.has(email)
-    ? [...ALL_TREE_SCOPES]
-    : effectiveRole === 'admin' && input.allowedTrees.length === 0
-      ? [...ALL_TREE_SCOPES]
-      : input.allowedTrees;
+  const { role: effectiveRole, allowedTrees: effectiveTrees } = applyMemberScopes(
+    { ...input, email, addedAt: now }, getProtectedAdminEmails(env), await getArchiveConfig(env.DB),
+  );
 
   const built: FamilyMember = {
     email,
@@ -529,7 +486,7 @@ async function upsertMember(
 
   let d1Ok = false;
   try {
-    await env.DB.prepare(
+    const result = await env.DB.prepare(
       `INSERT INTO users (email, name, greeting, relation, role, allowed_trees, default_root_id, avatar_url, added_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
        ON CONFLICT(email) DO UPDATE SET
@@ -553,54 +510,44 @@ async function upsertMember(
         now,
       )
       .run();
-    d1Ok = true;
+    d1Ok = result.success !== false;
   } catch (err) {
     console.error('upsertMember D1 write failed, saving to KV fallback:', err);
   }
 
-  const overlay = await readMemberOverlay(env);
+  // A stale KV upsert or tombstone would supersede a successful D1 write.
+  if (d1Ok && !overlay.upserts[email] && !overlay.deletes.includes(email)) {
+    return { member: built, updated: !!existing };
+  }
   overlay.deletes = overlay.deletes.filter((e) => e !== email);
   if (d1Ok) {
     delete overlay.upserts[email];
   } else {
     overlay.upserts[email] = built;
   }
-  try {
-    await writeMemberOverlay(env, overlay);
-  } catch (err) {
-    console.error('upsertMember KV overlay write failed:', err);
-    if (!d1Ok) {
-      throw new Error('Failed to persist membership update in both D1 and KV');
-    }
-  }
+  await writeMemberOverlay(env, overlay);
 
   return { member: built, updated: !!existing };
 }
 
 async function deleteMember(env: Env, email: string): Promise<boolean> {
   const norm = email.trim().toLowerCase();
-  const existing = await findMember(env, norm);
+  const overlay = await readMemberOverlay(env);
+  const existing = await findMember(env, norm, overlay);
   if (!existing) return false;
   let d1Ok = false;
   try {
-    await env.DB.prepare('DELETE FROM users WHERE LOWER(email) = ?').bind(norm).run();
-    d1Ok = true;
+    const result = await env.DB.prepare('DELETE FROM users WHERE LOWER(email) = ?').bind(norm).run();
+    d1Ok = result.success !== false;
   } catch (err) {
     console.error('deleteMember D1 write failed, recording in KV fallback:', err);
   }
-  const overlay = await readMemberOverlay(env);
+  if (d1Ok && !overlay.upserts[norm]) return true;
   delete overlay.upserts[norm];
   if (!d1Ok && !overlay.deletes.includes(norm)) {
     overlay.deletes.push(norm);
   }
-  try {
-    await writeMemberOverlay(env, overlay);
-  } catch (err) {
-    console.error('deleteMember KV overlay write failed:', err);
-    if (!d1Ok) {
-      throw new Error('Failed to persist member revocation in both D1 and KV');
-    }
-  }
+  await writeMemberOverlay(env, overlay);
   return true;
 }
 
@@ -664,25 +611,6 @@ async function checkIpRateLimit(env: Env, req: Request, bucket: string, maxPerWi
 }
 
 // ---------------------------------------------------------------------------
-// Internal Protected Archive & Asset-Scope Loaders
-// ---------------------------------------------------------------------------
-async function loadMasterArchive(env: Env, origin: string): Promise<any> {
-  if (cachedArchiveJson) return cachedArchiveJson;
-  const res = await env.ASSETS.fetch(new Request(`${origin}/data/archive.json`));
-  if (!res.ok) throw new Error(`Failed to load /data/archive.json (${res.status})`);
-  cachedArchiveJson = await res.json();
-  return cachedArchiveJson;
-}
-
-async function loadAssetScopes(env: Env, origin: string): Promise<Record<string, TreeScope[]>> {
-  if (cachedAssetScopes) return cachedAssetScopes;
-  const res = await env.ASSETS.fetch(new Request(`${origin}/data/asset-scopes.json`));
-  if (!res.ok) return {};
-  cachedAssetScopes = (await res.json()) as Record<string, TreeScope[]>;
-  return cachedAssetScopes;
-}
-
-// ---------------------------------------------------------------------------
 // Session Authentication
 // ---------------------------------------------------------------------------
 async function createSessionCookie(env: Env, email: string, method: SessionPayload['method']): Promise<string> {
@@ -735,18 +663,13 @@ async function sendFamilyLoginEmail(
   magicUrl: string,
   mode: 'login' | 'invite' = 'login',
 ): Promise<void> {
+  const url = new URL(magicUrl);
+  const title = env.ARCHIVE_TITLE?.trim() || 'Het Familiearchief';
   const spacedCode = formatCodeDisplay(code);
-  const hostLabel = (() => {
-    try {
-      return new URL(magicUrl).host;
-    } catch {
-      return 'stamboom.example.com';
-    }
-  })();
-  const archiveSignOff = env.ARCHIVE_TITLE?.trim() || 'Het Familiearchief';
   const greeting = member.greeting?.trim() || `Hoi ${member.name.split(' ')[0] || 'daar'}`;
+  const scopes = treeScopeMeta(await getArchiveConfig(env.DB));
   const treeNames = member.allowedTrees
-    .map((t) => TREE_SCOPE_META[t]?.label)
+    .map((t) => scopes.find((s) => s.id === t)?.label)
     .filter(Boolean);
   const treeLineHtml =
     treeNames.length > 0
@@ -756,8 +679,8 @@ async function sendFamilyLoginEmail(
 
   const subject =
     mode === 'invite'
-      ? 'Uitnodiging voor de privé-stamboom'
-      : `Je inlogcode voor de stamboom: ${spacedCode}`;
+      ? `Uitnodiging voor ${title}`
+      : `Je inlogcode voor ${title}: ${spacedCode}`;
 
   const introHtml =
     mode === 'invite'
@@ -782,7 +705,7 @@ async function sendFamilyLoginEmail(
                 Besloten familiearchief
               </div>
               <h1 style="margin:0;font-family:Georgia,'Times New Roman',serif;font-weight:400;font-style:italic;font-size:28px;line-height:1.2;color:#1C1A17;">
-                Stamboom
+                ${escapeHtml(title)}
               </h1>
             </td>
           </tr>
@@ -823,15 +746,15 @@ async function sendFamilyLoginEmail(
               <p style="margin:0;font-size:14px;line-height:1.65;color:#3D3A34;">
                 Heb je mooie verhalen, oude foto's of aanvullingen? Beantwoord gerust deze e-mail!
                 <br /><br />
-                Liefs,<br />
-                <strong>${escapeHtml(archiveSignOff)}</strong>
+                Hartelijke groet,<br />
+                <strong>${escapeHtml(title)}</strong>
               </p>
             </td>
           </tr>
           <tr>
             <td style="padding:18px 36px;background-color:#FAF9F5;border-top:1px solid #F1EEE6;text-align:center;">
               <div style="font-size:12px;color:#8C867B;">
-                ${escapeHtml(hostLabel)} &middot; Alleen toegankelijk op uitnodiging
+                ${escapeHtml(url.host)} &middot; Alleen toegankelijk op uitnodiging
               </div>
               <div style="font-size:11px;color:#ABA599;margin-top:4px;">
                 Heb je deze aanvraag niet zelf gedaan? Dan kun je deze e-mail rustig negeren.
@@ -855,13 +778,13 @@ async function sendFamilyLoginEmail(
     'Open de stamboom direct via deze persoonlijke link:',
     magicUrl,
     '',
-    `Of vul deze eenmalige code in op ${hostLabel}: ${spacedCode}`,
+    `Of vul deze eenmalige code in op ${url.host}: ${spacedCode}`,
     '(15 minuten geldig · daarna blijf je 30 dagen ingelogd)',
     '',
     'Heb je aanvullingen, foto\'s of verhalen? Beantwoord gerust deze e-mail.',
     '',
-    'Met vriendelijke groet,',
-    archiveSignOff,
+    'Hartelijke groet,',
+    title,
   ].join('\n');
 
   const res = await fetch('https://api.resend.com/emails', {
@@ -1148,7 +1071,7 @@ function renderLoginPage(errorCode: string | null, prefillEmail = ''): Response 
 
       <form id="email-form" novalidate>
         <label for="email-input">E-mailadres</label>
-        <input id="email-input" name="email" type="email" autocomplete="email" placeholder="naam@voorbeeld.nl" value="${escapeHtml(prefillEmail)}" required />
+        <input id="email-input" name="email" type="email" autocomplete="email" placeholder="Je e-mailadres" value="${escapeHtml(prefillEmail)}" required />
         <button id="send-btn" class="btn-primary" type="submit">Stuur persoonlijke inloglink &amp; code</button>
       </form>
     </div>
@@ -1349,7 +1272,7 @@ function renderMagicConfirmPage(email: string, token: string, greeting: string):
 // ---------------------------------------------------------------------------
 // Google OAuth 2.0 + PKCE Handlers (with avatar capture)
 // ---------------------------------------------------------------------------
-async function handleGoogleStart(env: Env, req: Request): Promise<Response> {
+async function handleGoogleStart(env: Env, req: Request, inviteTokenHash?: string): Promise<Response> {
   const url = new URL(req.url);
   if (!env.SESSION_SECRET || !env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
     return Response.redirect(`${url.origin}/login?error=provider_unavailable`, 302);
@@ -1361,6 +1284,7 @@ async function handleGoogleStart(env: Env, req: Request): Promise<Response> {
     state,
     verifier,
     exp: Math.floor(Date.now() / 1000) + OAUTH_STATE_TTL_S,
+    ...(inviteTokenHash ? { inviteTokenHash } : {}),
   });
 
   const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
@@ -1374,13 +1298,13 @@ async function handleGoogleStart(env: Env, req: Request): Promise<Response> {
   authUrl.searchParams.set('prompt', 'select_account');
 
   const headers = new Headers({ Location: authUrl.toString(), 'Cache-Control': 'no-store' });
-  headers.append('Set-Cookie', setCookieHeader(OAUTH_STATE_COOKIE, signedState, OAUTH_STATE_TTL_S, '/api/auth/google'));
+  headers.append('Set-Cookie', setCookieHeader(OAUTH_STATE_COOKIE, signedState, OAUTH_STATE_TTL_S, '/'));
   return new Response(null, { status: 302, headers });
 }
 
 async function handleGoogleCallback(env: Env, req: Request): Promise<Response> {
   const url = new URL(req.url);
-  const clearState = setCookieHeader(OAUTH_STATE_COOKIE, '', 0, '/api/auth/google');
+  const clearState = setCookieHeader(OAUTH_STATE_COOKIE, '', 0, '/');
   const fail = (errCode: string) => {
     const h = new Headers({ Location: `${url.origin}/login?error=${encodeURIComponent(errCode)}`, 'Cache-Control': 'no-store' });
     h.append('Set-Cookie', clearState);
@@ -1425,7 +1349,36 @@ async function handleGoogleCallback(env: Env, req: Request): Promise<Response> {
   };
   if (userInfo.email_verified !== true || typeof userInfo.email !== 'string') return fail('oauth_failed');
 
-  const member = await findMember(env, userInfo.email);
+  let member = await findMember(env, userInfo.email);
+  if (saved.inviteTokenHash) {
+    const claimed = await claimInviteAtomically(env.DB, saved.inviteTokenHash, userInfo.email);
+    if (!claimed.ok) {
+      if (!member) return fail('invite_invalid');
+    } else {
+      const upserted = await upsertMember(env, {
+        email: userInfo.email,
+        name: claimed.invite.invitee_name,
+        greeting: claimed.invite.greeting || `Hoi ${claimed.invite.invitee_name.split(/\s+/)[0] || claimed.invite.invitee_name}`,
+        relation: claimed.invite.relation || 'Familie',
+        role: claimed.invite.role === 'admin' ? 'admin' : 'member',
+        allowedTrees: claimed.allowedTrees,
+        defaultRootId: claimed.invite.default_root_id || null,
+      });
+      member = upserted.member;
+      await logActivity(env.DB, {
+        userEmail: member.email,
+        userName: member.name,
+        userRole: member.role,
+        eventType: 'invite_claimed',
+        targetType: 'invite',
+        targetId: claimed.invite.id,
+        targetLabel: member.name,
+        metadata: { method: 'google', allowedTrees: member.allowedTrees },
+        country: req.headers.get('cf-ipcountry') ?? '',
+        userAgent: req.headers.get('user-agent') ?? '',
+      });
+    }
+  }
   if (!member) return fail('not_allowed');
 
   const safeAvatar = isSafeGoogleAvatar(userInfo.picture);
@@ -1437,6 +1390,15 @@ async function handleGoogleCallback(env: Env, req: Request): Promise<Response> {
     name: member.name,
     method: 'google',
     ipCountry: req.headers.get('cf-ipcountry') ?? undefined,
+  });
+  await logActivity(env.DB, {
+    userEmail: member.email,
+    userName: member.name,
+    userRole: member.role,
+    eventType: 'login',
+    metadata: { method: 'google' },
+    country: req.headers.get('cf-ipcountry') ?? '',
+    userAgent: req.headers.get('user-agent') ?? '',
   });
 
   const nextPath = consumeNextPath(req);
@@ -1450,7 +1412,7 @@ async function handleGoogleCallback(env: Env, req: Request): Promise<Response> {
 // ---------------------------------------------------------------------------
 // Safe same-origin deep-link preservation across login (/persoon/<id>)
 // ---------------------------------------------------------------------------
-const NEXT_COOKIE = 'stamboom_next';
+const NEXT_COOKIE = '__Host-archive_next';
 function sanitizeNextPath(raw: string | null | undefined): string {
   if (!raw) return '/';
   const s = raw.trim();
@@ -1615,6 +1577,15 @@ async function handleEmailVerify(env: Env, req: Request): Promise<Response> {
     method: 'email_code',
     ipCountry: req.headers.get('cf-ipcountry') ?? undefined,
   });
+  await logActivity(env.DB, {
+    userEmail: member.email,
+    userName: member.name,
+    userRole: member.role,
+    eventType: 'login',
+    metadata: { method: 'email_code' },
+    country: req.headers.get('cf-ipcountry') ?? '',
+    userAgent: req.headers.get('user-agent') ?? '',
+  });
 
   const nextPath = consumeNextPath(req);
   const res = jsonResponse({ ok: true, redirect: nextPath }, 200);
@@ -1672,6 +1643,15 @@ async function handleMagicPost(env: Env, req: Request): Promise<Response> {
     method: 'email_link',
     ipCountry: req.headers.get('cf-ipcountry') ?? undefined,
   });
+  await logActivity(env.DB, {
+    userEmail: member.email,
+    userName: member.name,
+    userRole: member.role,
+    eventType: 'login',
+    metadata: { method: 'email_link' },
+    country: req.headers.get('cf-ipcountry') ?? '',
+    userAgent: req.headers.get('user-agent') ?? '',
+  });
 
   const nextPath = consumeNextPath(req);
   const headers = new Headers({ Location: `${url.origin}${nextPath}`, 'Cache-Control': 'no-store' });
@@ -1716,16 +1696,14 @@ async function handleAdmin(env: Env, req: Request, url: URL): Promise<Response> 
 
   const subPath = url.pathname.replace(/^\/api\/admin\/?/, '');
 
-  const protectedAdmins = getProtectedAdminEmails(env);
-
   // GET /api/admin/members
   if (req.method === 'GET' && subPath === 'members') {
     const members = await getMembers(env);
     return jsonResponse({
       members,
       count: members.length,
-      treeScopes: ALL_TREE_SCOPES.map((id) => TREE_SCOPE_META[id]),
-      protectedAdmins: Array.from(protectedAdmins),
+      treeScopes: treeScopeMeta(await getArchiveConfig(env.DB)),
+      protectedAdmins: Array.from(getProtectedAdminEmails(env)),
     });
   }
 
@@ -1752,31 +1730,26 @@ async function handleAdmin(env: Env, req: Request, url: URL): Promise<Response> 
     const greeting = (body.greeting ?? existing?.greeting ?? `Hoi ${first}`).trim().slice(0, 80);
     const relation = (body.relation ?? existing?.relation ?? 'Familie').trim().slice(0, 80);
     const requestedRole: MemberRole = body.role === 'admin' ? 'admin' : body.role === 'member' ? 'member' : (existing?.role ?? 'member');
-    const role: MemberRole = protectedAdmins.has(email) ? 'admin' : requestedRole;
+    const role: MemberRole = getProtectedAdminEmails(env).has(email) ? 'admin' : requestedRole;
 
-    const rawTrees = body.allowedTrees !== undefined ? normalizeTreeScopes(body.allowedTrees) : (existing?.allowedTrees ?? [ALL_TREE_SCOPES[0]!]);
+    const config = await getArchiveConfig(env.DB);
+    const rawTrees = body.allowedTrees !== undefined
+      ? normalizeTreeScopes(body.allowedTrees, config) : (existing?.allowedTrees ?? []);
     if (role === 'member' && rawTrees.length === 0) {
       return jsonResponse({ error: 'Kies minstens één stamboom voor dit familielid.' }, 400);
     }
-    const allowedTrees = role === 'admin' && rawTrees.length === 0 ? [...ALL_TREE_SCOPES] : rawTrees;
+    const allowedTrees = role === 'admin' && rawTrees.length === 0 ? scopeIds(config) : rawTrees;
     const defaultRootId = body.defaultRootId !== undefined ? (body.defaultRootId || null) : (existing?.defaultRootId ?? null);
 
-    let result: { member: FamilyMember; updated: boolean };
-    try {
-      result = await upsertMember(env, {
-        email,
-        name,
-        greeting,
-        relation,
-        role,
-        allowedTrees,
-        defaultRootId,
-      });
-    } catch (err) {
-      console.error('/api/admin/members upsert error:', err);
-      return jsonResponse({ error: 'Kon wijziging niet opslaan. Probeer het later opnieuw.' }, 503);
-    }
-    const { member, updated } = result;
+    const { member, updated } = await upsertMember(env, {
+      email,
+      name,
+      greeting,
+      relation,
+      role,
+      allowedTrees,
+      defaultRootId,
+    });
     await recordAudit(env, {
       at: new Date().toISOString(),
       email: admin.actor,
@@ -1792,19 +1765,13 @@ async function handleAdmin(env: Env, req: Request, url: URL): Promise<Response> 
   // DELETE /api/admin/members/:email
   if (req.method === 'DELETE' && subPath.startsWith('members/')) {
     const email = decodeURIComponent(subPath.slice('members/'.length)).trim().toLowerCase();
-    if (protectedAdmins.has(email)) {
+    if (getProtectedAdminEmails(env).has(email)) {
       return jsonResponse({ error: `Beheerder kan niet worden verwijderd: ${email}` }, 403);
     }
     if (admin.member && admin.member.email.toLowerCase() === email) {
       return jsonResponse({ error: 'Je kunt jezelf niet verwijderen.' }, 403);
     }
-    let removed = false;
-    try {
-      removed = await deleteMember(env, email);
-    } catch (err) {
-      console.error('/api/admin/members delete error:', err);
-      return jsonResponse({ error: 'Kon intrekking niet opslaan. Probeer het later opnieuw.' }, 503);
-    }
+    const removed = await deleteMember(env, email);
     if (!removed) return jsonResponse({ error: 'Not found', email }, 404);
     await env.AUTH_KV.delete(`otp:${email}`);
     await recordAudit(env, {
@@ -1821,7 +1788,6 @@ async function handleAdmin(env: Env, req: Request, url: URL): Promise<Response> 
 
   // GET /api/admin/logs (and alias /api/admin/audit)
   if (req.method === 'GET' && (subPath === 'logs' || subPath === 'audit')) {
-    await ensureSeeded(env);
     const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit') ?? '30') || 30));
     let d1Logs: AuditEntry[] = [];
     try {
@@ -1862,6 +1828,78 @@ async function handleAdmin(env: Env, req: Request, url: URL): Promise<Response> 
     return jsonResponse({ ok: true, sentTo: member.email, greeting: member.greeting });
   }
 
+  // GET /api/admin/telemetry — aggregated D1 activity telemetry & feed
+  if (req.method === 'GET' && (subPath === 'telemetry' || subPath === 'activity')) {
+    return handleAdminActivityGet(env.DB, url);
+  }
+
+  // POST /api/admin/invites — create a personal WhatsApp invite link
+  if (req.method === 'POST' && subPath === 'invites') {
+    return handleAdminCreateInvite(env.DB, req, url, admin.actor, admin.member?.name ?? 'Beheerder', env.ARCHIVE_TITLE);
+  }
+
+  // GET /api/admin/invites — list invite links with computed status
+  if (req.method === 'GET' && subPath === 'invites') {
+    return handleAdminListInvites(env.DB);
+  }
+
+  // DELETE /api/admin/invites/:id — revoke invite link
+  if (req.method === 'DELETE' && subPath.startsWith('invites/')) {
+    const inviteId = decodeURIComponent(subPath.slice('invites/'.length)).trim();
+    if (!inviteId) return jsonResponse({ error: 'Invalid invite id' }, 400);
+    return handleAdminRevokeInvite(env.DB, inviteId);
+  }
+
+  // GET /api/admin/contributions — list family contributions & pending count
+  if (req.method === 'GET' && subPath === 'contributions') {
+    return handleAdminListContributions(env.DB, url);
+  }
+
+  // PATCH /api/admin/contributions/:id — approve / reject / mark applied (with optional live D1 applyNow)
+  if (req.method === 'PATCH' && subPath.startsWith('contributions/')) {
+    const contribId = decodeURIComponent(subPath.slice('contributions/'.length)).trim();
+    if (!contribId || contribId.includes('/')) return jsonResponse({ error: 'Invalid contribution id' }, 400);
+    return handleAdminReviewContribution(env.DB, contribId, req, {
+      email: admin.actor,
+      name: admin.member?.name ?? 'Beheerder',
+    });
+  }
+
+  // GET /api/admin/config — read full declarative archive_config from D1
+  if (req.method === 'GET' && subPath === 'config') {
+    const config = await getArchiveConfig(env.DB);
+    return jsonResponse({ ok: true, config, ...config });
+  }
+
+  // PUT /api/admin/config — update declarative archive_config keys in D1 & bump archive_version
+  if (req.method === 'PUT' && subPath === 'config') {
+    let body: UpdateArchiveConfigInput;
+    try {
+      body = (await req.json()) as UpdateArchiveConfigInput;
+    } catch {
+      return jsonResponse({ error: 'Ongeldige JSON-payload.' }, 400);
+    }
+    try {
+      const updated = await updateArchiveConfigInDb(env.DB, body);
+      await logActivity(env.DB, {
+        userEmail: admin.actor,
+        userName: admin.member?.name ?? 'Beheerder',
+        userRole: 'admin',
+        eventType: 'admin_config_updated',
+        targetType: 'config',
+        targetId: updated.version,
+        targetLabel: updated.updatedKeys.join(', '),
+        metadata: { updatedKeys: updated.updatedKeys, version: updated.version },
+      });
+      return jsonResponse({ ok: true, ...updated });
+    } catch (err) {
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : 'Kon configuratie niet bijwerken.' },
+        400,
+      );
+    }
+  }
+
   return jsonResponse({ error: 'Not found' }, 404);
 }
 
@@ -1870,176 +1908,802 @@ async function handleAdmin(env: Env, req: Request, url: URL): Promise<Response> 
 // ---------------------------------------------------------------------------
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    const url = new URL(request.url);
-    const { pathname } = url;
-
-    // 1. Public robots.txt and neutral favicon icons (no family info leaked)
-    if (pathname === '/robots.txt') {
-      return new Response('User-agent: *\nDisallow: /\n', {
-        headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-Robots-Tag': 'noindex, nofollow' },
-      });
+    try {
+      const response = await handleRequest(request, env);
+      if (response.status !== 101 && response.headers.has('X-Robots-Tag')) {
+        response.headers.set('X-Content-Type-Options', 'nosniff');
+        if (!response.headers.has('Referrer-Policy')) response.headers.set('Referrer-Policy', 'no-referrer');
+        if (!response.headers.has('X-Frame-Options')) response.headers.set('X-Frame-Options', 'SAMEORIGIN');
+      }
+      return response;
+    } catch (error) {
+      if (error instanceof ArchiveStorageError) {
+        return jsonResponse({ error: 'Het archief is tijdelijk niet beschikbaar.' }, 503);
+      }
+      if (error instanceof MembershipStorageError) {
+        return jsonResponse({ error: 'Ledenbeheer is tijdelijk niet beschikbaar.' }, 503);
+      }
+      throw error;
     }
-    if (
-      pathname === '/favicon.svg' ||
+  },
+};
+
+async function handleRequest(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const { pathname } = url;
+
+  // Reject ambiguous encoded separators before routing public or private assets.
+  let decodedPath: string;
+  try {
+    decodedPath = decodeURIComponent(pathname);
+  } catch {
+    return jsonResponse({ error: 'Bad Request' }, 400);
+  }
+  if (decodedPath.startsWith('/data/') || /%2f|%5c/i.test(pathname) || decodedPath.split('/').includes('..')) {
+    return jsonResponse({ error: 'Forbidden' }, 403);
+  }
+
+  // 1. Public robots.txt, neutral favicons, and PWA shell routes (zero private family data)
+  if (pathname === '/robots.txt') {
+    return new Response('User-agent: *\nDisallow: /\n', {
+      headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-Robots-Tag': 'noindex, nofollow' },
+    });
+  }
+  if ((request.method === 'GET' || request.method === 'HEAD') && pathname === '/manifest.webmanifest') {
+    const manRes = await env.ASSETS.fetch(request);
+    if (manRes.ok) {
+      const outMan = new Response(manRes.body, manRes);
+      outMan.headers.set('Content-Type', 'application/manifest+json; charset=utf-8');
+      outMan.headers.set('Cache-Control', 'public, max-age=3600');
+      outMan.headers.set('X-Robots-Tag', 'noindex, nofollow');
+      return outMan;
+    }
+  }
+  if ((request.method === 'GET' || request.method === 'HEAD') && pathname === '/sw.js') {
+    const swRes = await env.ASSETS.fetch(request);
+    if (swRes.ok) {
+      const outSw = new Response(swRes.body, swRes);
+      outSw.headers.set('Content-Type', 'application/javascript; charset=utf-8');
+      outSw.headers.set('Cache-Control', 'no-cache');
+      outSw.headers.set('Service-Worker-Allowed', '/');
+      outSw.headers.set('X-Robots-Tag', 'noindex, nofollow');
+      return outSw;
+    }
+  }
+  if (
+    (request.method === 'GET' || request.method === 'HEAD') &&
+    (pathname === '/favicon.svg' ||
       pathname === '/favicon.ico' ||
       pathname === '/favicon-32x32.png' ||
       pathname === '/favicon-192x192.png' ||
-      pathname === '/apple-touch-icon.png'
-    ) {
-      const favRes = await env.ASSETS.fetch(request);
-      if (favRes.ok) {
-        const outFav = new Response(favRes.body, favRes);
-        outFav.headers.set('Cache-Control', 'public, max-age=86400');
-        outFav.headers.set('X-Robots-Tag', 'noindex, nofollow');
-        return outFav;
+      pathname === '/apple-touch-icon.png' ||
+      (pathname.startsWith('/icons/') && !pathname.includes('..')))
+  ) {
+    const favRes = await env.ASSETS.fetch(request);
+    if (favRes.ok) {
+      const outFav = new Response(favRes.body, favRes);
+      outFav.headers.set('Cache-Control', 'public, max-age=86400');
+      outFav.headers.set('X-Robots-Tag', 'noindex, nofollow');
+      return outFav;
+    }
+  }
+
+  // 2b. Contribution attachment download (accessible to admins OR original uploader)
+  if (pathname.startsWith('/api/admin/contributions/attachment/') && request.method === 'GET') {
+    const authAtt = await authenticateRequest(env, request);
+    if (!authAtt) return jsonResponse({ error: 'Authentication required' }, 401);
+    const attId = decodeURIComponent(pathname.slice('/api/admin/contributions/attachment/'.length)).trim();
+    if (!attId || attId.length > 80) return jsonResponse({ error: 'Invalid attachment id' }, 400);
+    return handleGetContributionAttachment(env.DB, attId, authAtt.member);
+  }
+
+  // 3. Admin API (Bearer token OR authenticated admin session + CSRF check)
+  if (pathname.startsWith('/api/admin/')) {
+    return handleAdmin(env, request, url);
+  }
+
+  // 3b. Public Personal Invite Claim Page & Public Invite Claim API (zero archive leak!)
+  if ((request.method === 'GET' || request.method === 'HEAD') && pathname.startsWith('/uitnodiging/')) {
+    const idxRes = await env.ASSETS.fetch(new Request(`${url.origin}/index.html`, { method: request.method, headers: request.headers }));
+    const outIdx = new Response(idxRes.body, idxRes);
+    outIdx.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    outIdx.headers.set('Referrer-Policy', 'same-origin');
+    outIdx.headers.set('X-Frame-Options', 'SAMEORIGIN');
+    outIdx.headers.set('Cache-Control', 'private, no-cache');
+    outIdx.headers.append('Set-Cookie', setCookieHeader(INVITE_UI_COOKIE, '1', 1800, '/'));
+    return outIdx;
+  }
+  const preview = pathname === '/api/invites/preview';
+  const claim = pathname === '/api/invites/claim';
+  if (preview || claim || pathname.startsWith('/api/invite/')) {
+    // Both URL forms share the same token, origin, OTP and single-use checks.
+    const parts = pathname.slice('/api/invite/'.length).split('/').filter(Boolean);
+    let inviteBody: { token?: string; email?: string; code?: string } | undefined;
+    if ((preview || claim) && request.method === 'POST') {
+      if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
+      try {
+        inviteBody = (await request.json()) as typeof inviteBody;
+      } catch {
+        return jsonResponse({ error: 'Ongeldig verzoek.' }, 400);
       }
     }
+    const rawToken = preview || claim
+      ? String(inviteBody?.token || url.searchParams.get('token') || '').trim()
+      : decodeURIComponent(parts[0] || '').trim();
+    const action = claim
+      ? (inviteBody?.code === undefined ? 'start-email' : 'verify-email')
+      : preview ? '' : parts[1] || '';
 
-    // 2. Always block raw internal data files from direct external access
-    if (pathname.startsWith('/data/')) {
+    if ((preview && (request.method === 'GET' || request.method === 'POST')) ||
+        (!claim && request.method === 'GET' && parts.length === 1)) {
+      return handlePublicGetInvite(
+        env.DB,
+        rawToken,
+        Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET),
+      );
+    }
+
+    if (request.method === 'GET' && parts.length === 2 && action === 'google') {
+      const tokenHash = await hashInviteToken(rawToken);
+      const inv = await findInviteByTokenHash(env.DB, tokenHash);
+      if (!inv || computeInviteStatus(inv) !== 'active') {
+        return Response.redirect(`${url.origin}/uitnodiging/${encodeURIComponent(rawToken)}`, 302);
+      }
+      return handleGoogleStart(env, request, tokenHash);
+    }
+
+    if (request.method === 'POST' && (claim || parts.length === 2) && action === 'start-email') {
+      if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
+      if (!(await checkIpRateLimit(env, request, 'invreq', 15))) {
+        return jsonResponse({ error: 'Te veel aanvragen vanaf dit netwerk. Probeer het straks opnieuw.' }, 429);
+      }
+      const tokenHash = await hashInviteToken(rawToken);
+      const inv = await findInviteByTokenHash(env.DB, tokenHash);
+      if (!inv || computeInviteStatus(inv) !== 'active') {
+        return jsonResponse({ error: 'Deze uitnodigingslink is niet meer geldig.' }, 400);
+      }
+      let body: { email?: string };
+      try {
+        body = inviteBody ?? (await request.json()) as { email?: string };
+      } catch {
+        return jsonResponse({ error: 'Ongeldig verzoek.' }, 400);
+      }
+      const email = (body.email ?? '').trim().toLowerCase();
+      if (!email || !email.includes('@') || email.length > 180) {
+        return jsonResponse({ error: 'Vul een geldig e-mailadres in.' }, 400);
+      }
+      const code = generateSixDigitCode();
+      const codeHash = await sha256Hex(`invcode:${tokenHash}:${email}:${code}:${env.SESSION_SECRET}`);
+      const otpKey = `invotp:${tokenHash}:${email}`;
+      const now = Date.now();
+      await env.AUTH_KV.put(
+        otpKey,
+        JSON.stringify({ codeHash, attempts: 0, createdAt: now, expiresAt: now + OTP_TTL_S * 1000 }),
+        { expirationTtl: OTP_TTL_S },
+      );
+      const tempMember: FamilyMember = {
+        email,
+        name: inv.invitee_name,
+        greeting: inv.greeting || `Hoi ${inv.invitee_name.split(/\s+/)[0] || inv.invitee_name}`,
+        relation: inv.relation || 'Familie',
+        role: inv.role === 'admin' ? 'admin' : 'member',
+        allowedTrees: [],
+        addedAt: new Date().toISOString(),
+      };
+      try {
+        await sendFamilyLoginEmail(
+          env,
+          tempMember,
+          code,
+          `${url.origin}/uitnodiging/${encodeURIComponent(rawToken)}`,
+          'login',
+        );
+      } catch (err) {
+        await env.AUTH_KV.delete(otpKey);
+        console.error('/api/invite/start-email Resend error:', err);
+        return jsonResponse({ error: 'Kon de verificatiecode even niet versturen.' }, 502);
+      }
+      return jsonResponse({ ok: true, expiresInSeconds: OTP_TTL_S });
+    }
+
+    if (request.method === 'POST' && (claim || parts.length === 2) && action === 'verify-email') {
+      if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
+      if (!(await checkIpRateLimit(env, request, 'invver', 25))) {
+        return jsonResponse({ error: 'Te veel pogingen. Probeer het over een kwartier opnieuw.' }, 429);
+      }
+      let body: { email?: string; code?: string };
+      try {
+        body = inviteBody ?? (await request.json()) as { email?: string; code?: string };
+      } catch {
+        return jsonResponse({ error: 'Ongeldig verzoek.' }, 400);
+      }
+      const email = (body.email ?? '').trim().toLowerCase();
+      const code = (body.code ?? '').replace(/\D/g, '');
+      if (!email || code.length !== 6) {
+        return jsonResponse({ error: 'Vul een geldige 6-cijferige code in.' }, 400);
+      }
+      const tokenHash = await hashInviteToken(rawToken);
+      const otpKey = `invotp:${tokenHash}:${email}`;
+      const rec = await env.AUTH_KV.get<{ codeHash: string; attempts: number; expiresAt: number }>(otpKey, 'json');
+      if (!rec || Date.now() > rec.expiresAt) {
+        await env.AUTH_KV.delete(otpKey);
+        return jsonResponse({ error: 'Deze code is verlopen. Vraag een nieuwe code aan.' }, 401);
+      }
+      if (rec.attempts >= MAX_OTP_ATTEMPTS) {
+        await env.AUTH_KV.delete(otpKey);
+        return jsonResponse({ error: 'Te veel onjuiste pogingen. Vraag een nieuwe code aan.' }, 401);
+      }
+      const expected = await sha256Hex(`invcode:${tokenHash}:${email}:${code}:${env.SESSION_SECRET}`);
+      if (!timingSafeStrEqual(expected, rec.codeHash)) {
+        rec.attempts += 1;
+        await env.AUTH_KV.put(otpKey, JSON.stringify(rec), { expirationTtl: 600 });
+        return jsonResponse({ error: 'Deze code klopt niet. Controleer de 6 cijfers uit je e-mail.' }, 401);
+      }
+      const claimed = await claimInviteAtomically(env.DB, tokenHash, email);
+      if (!claimed.ok) {
+        await env.AUTH_KV.delete(otpKey);
+        return jsonResponse({ error: 'Deze uitnodiging is al gebruikt of verlopen.' }, 410);
+      }
+      await env.AUTH_KV.delete(otpKey);
+      const { member } = await upsertMember(env, {
+        email,
+        name: claimed.invite.invitee_name,
+        greeting: claimed.invite.greeting || `Hoi ${claimed.invite.invitee_name.split(/\s+/)[0] || claimed.invite.invitee_name}`,
+        relation: claimed.invite.relation || 'Familie',
+        role: claimed.invite.role === 'admin' ? 'admin' : 'member',
+        allowedTrees: claimed.allowedTrees,
+        defaultRootId: claimed.invite.default_root_id || null,
+      });
+      await recordLoginMeta(env, member.email, null);
+      const cookie = await createSessionCookie(env, member.email, 'email_code');
+      await recordAudit(env, {
+        at: new Date().toISOString(),
+        email: member.email,
+        name: member.name,
+        method: 'invite_claimed',
+        detail: claimed.invite.id,
+        ipCountry: request.headers.get('cf-ipcountry') ?? undefined,
+      });
+      await logActivity(env.DB, {
+        userEmail: member.email,
+        userName: member.name,
+        userRole: member.role,
+        eventType: 'invite_claimed',
+        targetType: 'invite',
+        targetId: claimed.invite.id,
+        targetLabel: member.name,
+        metadata: { method: 'email_code', allowedTrees: member.allowedTrees },
+        country: request.headers.get('cf-ipcountry') ?? '',
+        userAgent: request.headers.get('user-agent') ?? '',
+      });
+      const res = jsonResponse({ ok: true, redirect: '/' }, 200);
+      res.headers.append('Set-Cookie', cookie);
+      return res;
+    }
+
+    return jsonResponse({ error: 'Not found' }, 404);
+  }
+
+  // 4. Public Auth Endpoints
+  if (pathname === '/login') {
+    const auth = await authenticateRequest(env, request);
+    if (auth) return Response.redirect(`${url.origin}/`, 302);
+    return renderLoginPage(url.searchParams.get('error'), url.searchParams.get('email') ?? '');
+  }
+  if (pathname === '/api/auth/google' && request.method === 'GET') {
+    return handleGoogleStart(env, request);
+  }
+  if (pathname === '/api/auth/google/callback' && request.method === 'GET') {
+    return handleGoogleCallback(env, request);
+  }
+  if (pathname === '/api/auth/email/request' && request.method === 'POST') {
+    if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
+    return handleEmailRequest(env, request);
+  }
+  if (pathname === '/api/auth/email/verify' && request.method === 'POST') {
+    if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
+    return handleEmailVerify(env, request);
+  }
+  if (pathname === '/api/auth/email/magic' && request.method === 'GET') {
+    return handleMagicGet(env, request);
+  }
+  if (pathname === '/api/auth/email/magic' && request.method === 'POST') {
+    if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
+    return handleMagicPost(env, request);
+  }
+  if (pathname === '/api/auth/logout' && request.method === 'POST') {
+    if (!isSameOriginMutation(request, url)) {
       return jsonResponse({ error: 'Forbidden' }, 403);
     }
-
-    // 3. Admin API (Bearer token OR authenticated admin session + CSRF check)
-    if (pathname.startsWith('/api/admin/')) {
-      return handleAdmin(env, request, url);
-    }
-
-    // 4. Public Auth Endpoints
-    if (pathname === '/login') {
-      const auth = await authenticateRequest(env, request);
-      if (auth) return Response.redirect(`${url.origin}/`, 302);
-      return renderLoginPage(url.searchParams.get('error'), url.searchParams.get('email') ?? '');
-    }
-    if (pathname === '/api/auth/google' && request.method === 'GET') {
-      return handleGoogleStart(env, request);
-    }
-    if (pathname === '/api/auth/google/callback' && request.method === 'GET') {
-      return handleGoogleCallback(env, request);
-    }
-    if (pathname === '/api/auth/email/request' && request.method === 'POST') {
-      if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
-      return handleEmailRequest(env, request);
-    }
-    if (pathname === '/api/auth/email/verify' && request.method === 'POST') {
-      if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
-      return handleEmailVerify(env, request);
-    }
-    if (pathname === '/api/auth/email/magic' && request.method === 'GET') {
-      return handleMagicGet(env, request);
-    }
-    if (pathname === '/api/auth/email/magic' && request.method === 'POST') {
-      if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
-      return handleMagicPost(env, request);
-    }
-    if (pathname === '/api/auth/logout' && request.method === 'POST') {
-      if (!isSameOriginMutation(request, url)) {
-        return jsonResponse({ error: 'Forbidden' }, 403);
-      }
-      return jsonResponse({ ok: true }, 200, { 'Set-Cookie': setCookieHeader(SESSION_COOKIE, '', 0, '/') });
-    }
-
-    // 5. STRICT AUTH GATE for every remaining route
-    const auth = await authenticateRequest(env, request);
-    if (!auth) {
-      if (
-        pathname.startsWith('/api/') ||
-        pathname.startsWith('/assets/') ||
-        pathname.startsWith('/artifacts/') ||
-        pathname.startsWith('/portraits/') ||
-        pathname.startsWith('/photos/') ||
-        pathname.startsWith('/documents/') ||
-        pathname.startsWith('/places/') ||
-        pathname.startsWith('/sources/') ||
-        pathname.startsWith('/audio/')
-      ) {
-        return jsonResponse({ error: 'Authentication required' }, 401);
-      }
-      const headers = new Headers({
-        Location: `${url.origin}/login`,
-        'Cache-Control': 'no-store',
-        'X-Robots-Tag': 'noindex, nofollow, noarchive',
+    const curAuth = await authenticateRequest(env, request);
+    if (curAuth) {
+      await logActivity(env.DB, {
+        userEmail: curAuth.member.email,
+        userName: curAuth.member.name,
+        userRole: curAuth.member.role,
+        eventType: 'logout',
+        country: request.headers.get('cf-ipcountry') ?? '',
+        userAgent: request.headers.get('user-agent') ?? '',
       });
-      const wanted = sanitizeNextPath(`${pathname}${url.search}`);
-      if (wanted !== '/') {
-        headers.append('Set-Cookie', setCookieHeader(NEXT_COOKIE, encodeURIComponent(wanted), 900, '/'));
-      }
-      if (readCookie(request, SESSION_COOKIE)) {
-        headers.append('Set-Cookie', setCookieHeader(SESSION_COOKIE, '', 0, '/'));
-      }
-      return new Response(null, { status: 302, headers });
+    }
+    return jsonResponse({ ok: true }, 200, { 'Set-Cookie': setCookieHeader(SESSION_COOKIE, '', 0, '/') });
+  }
+
+  // 4b. Allow SPA JS/CSS bundle assets specifically for the public `/uitnodiging/:token` claim page
+  // Accepts EITHER the short-lived __Host-archive_invite_ui cookie (for WhatsApp/Safari in-app browsers that strip Referer) OR the /uitnodiging/ referer
+  if (
+    (request.method === 'GET' || request.method === 'HEAD') &&
+    pathname.startsWith('/assets/') &&
+    (readCookie(request, INVITE_UI_COOKIE) === '1' ||
+      (request.headers.get('referer') || '').startsWith(`${url.origin}/uitnodiging/`))
+  ) {
+    const pubAsset = await env.ASSETS.fetch(request);
+    const outPub = new Response(pubAsset.body, pubAsset);
+    outPub.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    outPub.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+    return outPub;
+  }
+
+  // 5. STRICT AUTH GATE for every remaining route
+  const auth = await authenticateRequest(env, request);
+  if (!auth) {
+    if (
+      pathname.startsWith('/api/') ||
+      pathname.startsWith('/assets/') ||
+      pathname.startsWith('/artifacts/') ||
+      pathname.startsWith('/portraits/') ||
+      pathname.startsWith('/photos/') ||
+      pathname.startsWith('/documents/') ||
+      pathname.startsWith('/places/') ||
+      pathname.startsWith('/sources/') ||
+      pathname.startsWith('/audio/')
+    ) {
+      return jsonResponse({ error: 'Authentication required' }, 401);
+    }
+    const headers = new Headers({
+      Location: `${url.origin}/login`,
+      'Cache-Control': 'no-store',
+      'X-Robots-Tag': 'noindex, nofollow, noarchive',
+    });
+    const wanted = sanitizeNextPath(`${pathname}${url.search}`);
+    if (wanted !== '/') {
+      headers.append('Set-Cookie', setCookieHeader(NEXT_COOKIE, encodeURIComponent(wanted), 900, '/'));
+    }
+    if (readCookie(request, SESSION_COOKIE)) {
+      headers.append('Set-Cookie', setCookieHeader(SESSION_COOKIE, '', 0, '/'));
+    }
+    return new Response(null, { status: 302, headers });
+  }
+
+  const loadArchive = () => getScopedArchiveFromDb(
+    env.DB,
+    auth.member.allowedTrees,
+    auth.member.role,
+    auth.member.defaultRootId,
+    async () => {
+      const response = await env.ASSETS.fetch(new Request(`${url.origin}/data/archive.json`));
+      if (!response.ok) throw new ArchiveStorageError('Static archive unavailable');
+      return response.json();
+    },
+  );
+
+  // 6. Authenticated viewer identity endpoint (with role, allowedTrees, avatarUrl, analytics)
+  if (pathname === '/api/auth/me' && request.method === 'GET') {
+    const dbConfig = await getArchiveConfig(env.DB);
+    const allowedSet = new Set<string>(auth.member.allowedTrees);
+    const dynamicScopes = treeScopeMeta(dbConfig)
+      .filter((s) => auth.member.role === 'admin' || allowedSet.has(s.id));
+
+    return jsonResponse({
+      email: auth.member.email,
+      name: auth.member.name,
+      greeting: auth.member.greeting,
+      relation: auth.member.relation,
+      role: auth.member.role,
+      allowedTrees: auth.member.allowedTrees,
+      defaultRootId: auth.member.defaultRootId ?? null,
+      avatarUrl: auth.member.avatarUrl ?? null,
+      method: auth.session.method,
+      treeScopesMeta: dynamicScopes,
+      analytics: {
+        posthogKey: env.POSTHOG_KEY || null,
+        posthogHost: env.POSTHOG_HOST || null,
+      },
+    });
+  }
+
+  // 6b. Authenticated Telemetry Event Logging (single or batched up to 25)
+  if (pathname === '/api/telemetry/event' && request.method === 'POST') {
+    if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
+    return handleTelemetryPost(env.DB, request, auth.member);
+  }
+
+  // 6c. Family Contributions Inbox & File Uploads (strictly scoped to allowedTrees)
+  if (pathname === '/api/contributions/upload' && request.method === 'POST') {
+    if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
+    return handleContributionUpload(env.DB, request, auth.member);
+  }
+  if (pathname === '/api/contributions' && request.method === 'POST') {
+    if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
+    return handleCreateContribution(env.DB, request, auth.member);
+  }
+  if (pathname === '/api/contributions/mine' && request.method === 'GET') {
+    return handleListMyContributions(env.DB, auth.member.email);
+  }
+
+  // 7. Server-side D1-backed filtered archive JSON endpoint (TRUE branch isolation + strong ETag/304!)
+  if (pathname === '/api/archive' && request.method === 'GET') {
+    const etagCheck = await checkScopedArchiveEtag(
+      env.DB,
+      auth.member.allowedTrees,
+      auth.member.role,
+      request.headers.get('if-none-match'),
+      auth.member.defaultRootId,
+    );
+    if (etagCheck.matched && etagCheck.etag) {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ETag: etagCheck.etag,
+          'Cache-Control': 'private, no-cache, must-revalidate',
+          Vary: 'Cookie',
+          'X-Robots-Tag': 'noindex, nofollow',
+          'X-Archive-Version': etagCheck.version,
+        },
+      });
     }
 
-    // 6. Authenticated viewer identity endpoint (with role, allowedTrees, avatarUrl)
-    if (pathname === '/api/auth/me' && request.method === 'GET') {
-      return jsonResponse({
+    const { json, etag, version } = await loadArchive();
+    return new Response(json, {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        ETag: etag,
+        'Cache-Control': 'private, no-cache, must-revalidate',
+        Vary: 'Cookie',
+        'X-Robots-Tag': 'noindex, nofollow',
+        'X-Archive-Version': version,
+      },
+    });
+  }
+
+  // 8. Centralized D1 source_documents query (scoped to user's allowedTrees, with archive_sources fallback)
+  if (pathname === '/api/sources' && request.method === 'GET') {
+    try {
+      const res = await env.DB.prepare(
+        'SELECT source_id, title, tree_scope, original_url, app_path, onedrive_rel_path, mime_type, byte_size, status, downloaded_at FROM source_documents ORDER BY source_id ASC',
+      ).all<{
+        source_id: string;
+        title: string;
+        tree_scope: string;
+        original_url: string | null;
+        app_path: string | null;
+        onedrive_rel_path: string | null;
+        mime_type: string | null;
+        byte_size: number;
+        status: string;
+        downloaded_at: string | null;
+      }>();
+      const allowedSet = new Set<string>(auth.member.allowedTrees);
+      const rows = (res.results ?? []).filter((r) => {
+        if (auth.member.role === 'admin') return true;
+        return r.tree_scope.split(',').some((s) => allowedSet.has(s.trim()));
+      });
+      return jsonResponse({ count: rows.length, sources: rows });
+    } catch (err) {
+      console.error('/api/sources D1 read fallback:', err);
+      const { dataset } = await loadArchive();
+      return jsonResponse({ count: (dataset.sources ?? []).length, sources: dataset.sources ?? [] });
+    }
+  }
+
+  // 8b. Archivist models, voice, conversation history and chat
+  if (pathname === '/api/archivist/models' && request.method === 'GET') {
+    return jsonResponse(getAvailableArchivistModels(env));
+  }
+
+  if (pathname === '/api/archivist/tts' && request.method === 'POST') {
+    if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
+    return handleArchivistTts({ request, env, viewer: auth.member });
+  }
+
+  if (pathname === '/api/archivist/voice-live' && request.method === 'GET') {
+    if (request.headers.get('Origin') !== url.origin) return jsonResponse({ error: 'Forbidden' }, 403);
+    await logActivity(env.DB, {
+      userEmail: auth.member.email,
+      userName: auth.member.name,
+      userRole: auth.member.role,
+      eventType: 'archivist_voice',
+      targetType: 'voice_session',
+      targetLabel: url.searchParams.get('lang') || 'nl',
+      country: request.headers.get('cf-ipcountry') ?? '',
+      userAgent: request.headers.get('user-agent') ?? '',
+    });
+    const { dataset: filtered } = await loadArchive();
+    return handleVoiceLiveWebSocket({
+      request,
+      url,
+      env,
+      viewer: {
         email: auth.member.email,
         name: auth.member.name,
-        greeting: auth.member.greeting,
         relation: auth.member.relation,
         role: auth.member.role,
         allowedTrees: auth.member.allowedTrees,
-        defaultRootId: auth.member.defaultRootId ?? null,
-        avatarUrl: auth.member.avatarUrl ?? null,
-        method: auth.session.method,
-        treeScopesMeta: ALL_TREE_SCOPES.map((id) => TREE_SCOPE_META[id]),
-      });
-    }
+        defaultRootId: auth.member.defaultRootId,
+      },
+      filtered,
+    });
+  }
 
-    // 7. Server-side filtered archive JSON endpoint (TRUE branch isolation!)
-    if (pathname === '/api/archive' && request.method === 'GET') {
-      const master = await loadMasterArchive(env, url.origin);
-      const filtered = filterArchiveForTrees(master, auth.member.allowedTrees, auth.member.defaultRootId);
-      return jsonResponse(filtered, 200);
-    }
-
-    // 8. Centralized D1 source_documents query (scoped to user's allowedTrees, with archive fallback on D1 quota limit)
-    if (pathname === '/api/sources' && request.method === 'GET') {
-      try {
-        const res = await env.DB.prepare(
-          'SELECT source_id, title, tree_scope, original_url, app_path, onedrive_rel_path, mime_type, byte_size, status, downloaded_at FROM source_documents ORDER BY source_id ASC',
-        ).all<{
-          source_id: string;
+  if (pathname === '/api/archivist/conversations' && request.method === 'GET') {
+    try {
+      const res = await env.DB.prepare(
+        'SELECT id, title, message_count, preview, updated_at, created_at FROM archivist_conversations WHERE user_email = ? ORDER BY updated_at DESC LIMIT 30',
+      )
+        .bind(auth.member.email)
+        .all<{
+          id: string;
           title: string;
-          tree_scope: string;
-          original_url: string | null;
-          app_path: string | null;
-          onedrive_rel_path: string | null;
-          mime_type: string | null;
-          byte_size: number;
-          status: string;
-          downloaded_at: string | null;
+          message_count: number;
+          preview: string;
+          updated_at: string;
+          created_at: string;
         }>();
-        const allowedSet = new Set<string>(auth.member.allowedTrees);
-        const rows = (res.results ?? []).filter((r) => {
-          if (auth.member.role === 'admin') return true;
-          return r.tree_scope.split(',').some((s) => allowedSet.has(s.trim()));
+      return jsonResponse({ conversations: res.results ?? [] });
+    } catch (err) {
+      console.error('/api/archivist/conversations list error:', err);
+      return jsonResponse({ conversations: [] });
+    }
+  }
+
+  if (pathname.startsWith('/api/archivist/conversations/')) {
+    const convId = decodeURIComponent(pathname.slice('/api/archivist/conversations/'.length)).trim();
+    if (!convId || convId.length > 80 || !/^[a-zA-Z0-9_-]+$/.test(convId)) {
+      return jsonResponse({ error: 'Invalid conversation id' }, 400);
+    }
+    if (request.method === 'GET') {
+      try {
+        const row = await env.DB.prepare(
+          'SELECT id, title, messages_json, message_count, preview, updated_at, created_at FROM archivist_conversations WHERE id = ? AND user_email = ?',
+        )
+          .bind(convId, auth.member.email)
+          .first<{
+            id: string;
+            title: string;
+            messages_json: string;
+            message_count: number;
+            preview: string;
+            updated_at: string;
+            created_at: string;
+          }>();
+        if (!row) return jsonResponse({ error: 'Not found' }, 404);
+        let messages: unknown[] = [];
+        try {
+          messages = JSON.parse(row.messages_json);
+        } catch {
+          messages = [];
+        }
+        return jsonResponse({
+          id: row.id,
+          title: row.title,
+          messages,
+          message_count: row.message_count,
+          preview: row.preview,
+          updated_at: row.updated_at,
+          created_at: row.created_at,
         });
-        return jsonResponse({ count: rows.length, sources: rows });
       } catch (err) {
-        console.error('/api/sources D1 read fallback:', err);
-        const master = await loadMasterArchive(env, url.origin);
-        const filtered = filterArchiveForTrees(master, auth.member.allowedTrees, auth.member.defaultRootId);
-        return jsonResponse({ count: (filtered.sources ?? []).length, sources: filtered.sources ?? [] });
+        console.error('/api/archivist/conversations get error:', err);
+        return jsonResponse({ error: 'Could not load conversation' }, 500);
       }
     }
-
-    // 8b. AI Family Archivist — Live Model Catalog, Real-Time Voice WebSocket, Persistent Chat History (D1), Voice Transcription & Live Tool-Streaming
-    if (pathname === '/api/archivist/models' && request.method === 'GET') {
-      return jsonResponse(getAvailableArchivistModels(env));
+    if (request.method === 'PUT') {
+      if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
+      const body = (await request.json().catch(() => ({}))) as {
+        title?: string;
+        messages?: unknown[];
+      };
+      const title = String(body.title || 'Gesprek met de archivaris').trim().slice(0, 120) || 'Gesprek met de archivaris';
+      const messages = Array.isArray(body.messages) ? body.messages.slice(-60) : [];
+      const messagesJson = JSON.stringify(messages);
+      if (messagesJson.length > 512_000) {
+        return jsonResponse({ error: 'Conversation too large' }, 413);
+      }
+      const lastMsg = messages.length > 0 ? (messages[messages.length - 1] as { text?: string; blocks?: Array<{ type?: string; text?: string }> }) : null;
+      const rawPreview =
+        lastMsg?.text ||
+        (Array.isArray(lastMsg?.blocks)
+          ? lastMsg.blocks
+              .filter((b) => b?.type === 'text' && typeof b.text === 'string')
+              .map((b) => b.text)
+              .join(' ')
+          : '');
+      const preview = String(rawPreview || '').replace(/\[\[[^\]]+\]\]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+      const now = new Date().toISOString();
+      try {
+        const saveRes = await env.DB.prepare(
+          `INSERT INTO archivist_conversations (id, user_email, title, messages_json, message_count, preview, updated_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             title = excluded.title,
+             messages_json = excluded.messages_json,
+             message_count = excluded.message_count,
+             preview = excluded.preview,
+             updated_at = excluded.updated_at
+           WHERE archivist_conversations.user_email = excluded.user_email`,
+        )
+          .bind(convId, auth.member.email, title, messagesJson, messages.length, preview, now, now)
+          .run();
+        if ((saveRes.meta?.changes ?? 0) === 0) {
+          return jsonResponse({ error: 'Forbidden' }, 403);
+        }
+        return jsonResponse({ ok: true, id: convId, updated_at: now });
+      } catch (err) {
+        console.error('/api/archivist/conversations save error:', err);
+        return jsonResponse({ error: 'Could not save conversation' }, 500);
+      }
     }
+    if (request.method === 'PATCH') {
+      if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
+      const body = (await request.json().catch(() => ({}))) as { title?: string };
+      const title = String(body.title || '').trim().slice(0, 120);
+      if (!title) return jsonResponse({ error: 'Title is required' }, 400);
+      const now = new Date().toISOString();
+      try {
+        const res = await env.DB.prepare(
+          'UPDATE archivist_conversations SET title = ?, updated_at = ? WHERE id = ? AND user_email = ?',
+        )
+          .bind(title, now, convId, auth.member.email)
+          .run();
+        if ((res.meta?.changes ?? 0) === 0) {
+          return jsonResponse({ error: 'Not found' }, 404);
+        }
+        return jsonResponse({ ok: true, id: convId, title, updated_at: now });
+      } catch (err) {
+        console.error('/api/archivist/conversations rename error:', err);
+        return jsonResponse({ error: 'Could not rename conversation' }, 500);
+      }
+    }
+    if (request.method === 'DELETE') {
+      if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
+      try {
+        await env.DB.prepare('DELETE FROM archivist_conversations WHERE id = ? AND user_email = ?')
+          .bind(convId, auth.member.email)
+          .run();
+        return jsonResponse({ ok: true });
+      } catch (err) {
+        console.error('/api/archivist/conversations delete error:', err);
+        return jsonResponse({ error: 'Could not delete conversation' }, 500);
+      }
+    }
+    return jsonResponse({ error: 'Method not allowed' }, 405);
+  }
 
-    if (pathname === '/api/archivist/voice-live' && request.method === 'GET') {
-      const master = await loadMasterArchive(env, url.origin);
-      const filtered = filterArchiveForTrees(
-        master,
-        auth.member.allowedTrees,
-        auth.member.defaultRootId,
-      ) as FilteredArchive;
-      return handleVoiceLiveWebSocket({
-        request,
-        url,
+  // Safari / iOS fallback voice-to-text using Gemini audio understanding
+  if (pathname === '/api/archivist/transcribe' && request.method === 'POST') {
+    if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
+    if (!env.GEMINI_API_KEY) {
+      return jsonResponse({ error: 'Spraaktranscriptie niet geconfigureerd.' }, 503);
+    }
+    const rlHour = Math.floor(Date.now() / 3_600_000);
+    const rlKey = `archivist:stt:${auth.member.email}:${rlHour}`;
+    const rlCurr = Number((await env.AUTH_KV.get(rlKey)) || '0');
+    if (rlCurr >= 60) {
+      return jsonResponse({ error: 'Uurslimiet voor spraaktranscriptie bereikt.' }, 429);
+    }
+    await env.AUTH_KV.put(rlKey, String(rlCurr + 1), { expirationTtl: 3900 });
+
+    const body = (await request.json().catch(() => ({}))) as {
+      audioBase64?: string;
+      mimeType?: string;
+      lang?: string;
+    };
+    const audioBase64 = String(body.audioBase64 || '').trim();
+    const mimeType = String(body.mimeType || 'audio/webm').split(';')[0].trim();
+    if (!audioBase64 || audioBase64.length > 5_500_000) {
+      return jsonResponse({ error: 'Geen geldige audio ontvangen (max 4 MB).' }, 400);
+    }
+    const allowedMimes = new Set(['audio/webm', 'audio/mp4', 'audio/m4a', 'audio/ogg', 'audio/wav', 'audio/mpeg']);
+    const safeMime = allowedMimes.has(mimeType) ? mimeType : 'audio/webm';
+    const reqLang = body.lang === 'en' ? 'English' : 'Dutch';
+
+    for (const gModel of ['gemini-flash-lite-latest', 'gemini-flash-latest']) {
+      const gRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${gModel}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'x-goog-api-key': env.GEMINI_API_KEY,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: `Transcribe this short spoken genealogy question in ${reqLang}. Return ONLY the clean verbatim transcript with no quotes or commentary.`,
+                  },
+                  { inlineData: { mimeType: safeMime, data: audioBase64 } },
+                ],
+              },
+            ],
+            generationConfig: { temperature: 0.0, maxOutputTokens: 256 },
+          }),
+        },
+      );
+      if (gRes.ok) {
+        const gJson = (await gRes.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const transcript = (gJson.candidates?.[0]?.content?.parts || [])
+          .map((p) => p.text || '')
+          .join(' ')
+          .trim();
+        return jsonResponse({ transcript });
+      }
+    }
+    return jsonResponse({ error: 'Kon spraak niet omzetten naar tekst.' }, 502);
+  }
+
+  if ((pathname === '/api/chat' || pathname === '/api/archivist/chat') && request.method === 'POST') {
+    if (!isSameOriginMutation(request, url)) {
+      return jsonResponse({ error: 'Forbidden' }, 403);
+    }
+    const rlHour = Math.floor(Date.now() / 3_600_000);
+    const rlKey = `archivist:rl:${auth.member.email}:${rlHour}`;
+    const rlCurr = Number((await env.AUTH_KV.get(rlKey)) || '0');
+    if (rlCurr >= 60) {
+      return jsonResponse(
+        { error: 'De archivaris neemt even pauze (uurslimiet bereikt). Probeer het over een uurtje opnieuw.' },
+        429,
+      );
+    }
+    await env.AUTH_KV.put(rlKey, String(rlCurr + 1), { expirationTtl: 3900 });
+
+    const body = (await request.json().catch(() => ({}))) as ChatRequestBody;
+    const question = String(body.question || '').trim().slice(0, 1200);
+    if (!question) {
+      return jsonResponse({ error: 'Stel eerst een vraag aan de archivaris.' }, 400);
+    }
+    const reqLang = body.lang === 'en' ? 'en' : 'nl';
+    const wantStream =
+      body.stream === true || (request.headers.get('Accept') || '').includes('text/event-stream');
+    const voiceMode = body.voiceMode === true;
+
+    const rawConvId = typeof body.conversationId === 'string' ? body.conversationId.trim() : '';
+    const conversationId =
+      rawConvId && rawConvId.length <= 80 && /^[a-zA-Z0-9_-]+$/.test(rawConvId)
+        ? rawConvId
+        : `archivist_${Date.now().toString(36)}_${randomB64Url(4)}`;
+    const messageId = `msg_${Date.now().toString(36)}_${randomB64Url(4)}`;
+
+    await logActivity(env.DB, {
+      userEmail: auth.member.email,
+      userName: auth.member.name,
+      userRole: auth.member.role,
+      eventType: voiceMode ? 'archivist_voice' : 'archivist_chat',
+      targetType: body.activePersonId ? 'person' : 'chat',
+      targetId: body.activePersonId || conversationId,
+      targetLabel: question.slice(0, 140),
+      metadata: {
+        question: question.slice(0, 220),
+        model: body.model || 'default',
+        reasoningEffort: body.reasoningEffort || 'default',
+        attachmentCount: Array.isArray(body.attachments) ? body.attachments.length : 0,
+      },
+      country: request.headers.get('cf-ipcountry') ?? '',
+      userAgent: request.headers.get('user-agent') ?? '',
+    });
+
+    // Strictly load the D1 archive scoped to the signed-in viewer's allowedTrees ONCE before any tool runs
+    const { dataset: filtered } = await loadArchive();
+
+    const runEngine = (emit: (eventName: string, data: Record<string, unknown>) => Promise<void>) =>
+      runAgenticChat({
         env,
+        origin: url.origin,
         viewer: {
           email: auth.member.email,
           name: auth.member.name,
@@ -2049,397 +2713,119 @@ export default {
           defaultRootId: auth.member.defaultRootId,
         },
         filtered,
+        body,
+        question,
+        lang: reqLang,
+        voiceMode,
+        conversationId,
+        messageId,
+        emit,
       });
-    }
 
-    if (pathname === '/api/archivist/conversations' && request.method === 'GET') {
-      try {
-        const res = await env.DB.prepare(
-          'SELECT id, title, message_count, preview, updated_at, created_at FROM archivist_conversations WHERE user_email = ? ORDER BY updated_at DESC LIMIT 30',
-        )
-          .bind(auth.member.email)
-          .all<{
-            id: string;
-            title: string;
-            message_count: number;
-            preview: string;
-            updated_at: string;
-            created_at: string;
-          }>();
-        return jsonResponse({ conversations: res.results ?? [] });
-      } catch (err) {
-        console.error('/api/archivist/conversations list error:', err);
-        return jsonResponse({ conversations: [] });
-      }
-    }
-
-    if (pathname.startsWith('/api/archivist/conversations/')) {
-      const convId = decodeURIComponent(pathname.slice('/api/archivist/conversations/'.length)).trim();
-      if (!convId || convId.length > 80 || !/^[a-zA-Z0-9_-]+$/.test(convId)) {
-        return jsonResponse({ error: 'Invalid conversation id' }, 400);
-      }
-      if (request.method === 'GET') {
+    if (wantStream) {
+      const { readable, writable } = new TransformStream();
+      const writer = writable.getWriter();
+      const sseEnc = new TextEncoder();
+      const sendSse = async (eventName: string, data: Record<string, unknown>) => {
         try {
-          const row = await env.DB.prepare(
-            'SELECT id, title, messages_json, message_count, preview, updated_at, created_at FROM archivist_conversations WHERE id = ? AND user_email = ?',
-          )
-            .bind(convId, auth.member.email)
-            .first<{
-              id: string;
-              title: string;
-              messages_json: string;
-              message_count: number;
-              preview: string;
-              updated_at: string;
-              created_at: string;
-            }>();
-          if (!row) return jsonResponse({ error: 'Not found' }, 404);
-          let messages: unknown[] = [];
-          try {
-            messages = JSON.parse(row.messages_json);
-          } catch {
-            messages = [];
-          }
-          return jsonResponse({
-            id: row.id,
-            title: row.title,
-            messages,
-            message_count: row.message_count,
-            preview: row.preview,
-            updated_at: row.updated_at,
-            created_at: row.created_at,
-          });
-        } catch (err) {
-          console.error('/api/archivist/conversations get error:', err);
-          return jsonResponse({ error: 'Could not load conversation' }, 500);
+          await writer.write(sseEnc.encode(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`));
+        } catch {
+          // client closed stream
         }
-      }
-      if (request.method === 'PUT') {
-        if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
-        const body = (await request.json().catch(() => ({}))) as {
-          title?: string;
-          messages?: unknown[];
-        };
-        const title = String(body.title || 'Gesprek met de Archivaris').trim().slice(0, 120) || 'Gesprek met de Archivaris';
-        const messages = Array.isArray(body.messages) ? body.messages.slice(-60) : [];
-        const messagesJson = JSON.stringify(messages);
-        if (messagesJson.length > 512_000) {
-          return jsonResponse({ error: 'Conversation too large' }, 413);
-        }
-        const lastMsg = messages.length > 0 ? (messages[messages.length - 1] as { text?: string; blocks?: Array<{ type?: string; text?: string }> }) : null;
-        const rawPreview =
-          lastMsg?.text ||
-          (Array.isArray(lastMsg?.blocks)
-            ? lastMsg.blocks
-                .filter((b) => b?.type === 'text' && typeof b.text === 'string')
-                .map((b) => b.text)
-                .join(' ')
-            : '');
-        const preview = String(rawPreview || '').replace(/\[\[[^\]]+\]\]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
-        const now = new Date().toISOString();
-        try {
-          const saveRes = await env.DB.prepare(
-            `INSERT INTO archivist_conversations (id, user_email, title, messages_json, message_count, preview, updated_at, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(id) DO UPDATE SET
-               title = excluded.title,
-               messages_json = excluded.messages_json,
-               message_count = excluded.message_count,
-               preview = excluded.preview,
-               updated_at = excluded.updated_at
-             WHERE archivist_conversations.user_email = excluded.user_email`,
-          )
-            .bind(convId, auth.member.email, title, messagesJson, messages.length, preview, now, now)
-            .run();
-          if ((saveRes.meta?.changes ?? 0) === 0) {
-            return jsonResponse({ error: 'Forbidden' }, 403);
-          }
-          return jsonResponse({ ok: true, id: convId, updated_at: now });
-        } catch (err) {
-          console.error('/api/archivist/conversations save error:', err);
-          return jsonResponse({ error: 'Could not save conversation' }, 500);
-        }
-      }
-      if (request.method === 'PATCH') {
-        if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
-        const body = (await request.json().catch(() => ({}))) as { title?: string };
-        const title = String(body.title || '').trim().slice(0, 120);
-        if (!title) return jsonResponse({ error: 'Title is required' }, 400);
-        const now = new Date().toISOString();
-        try {
-          const res = await env.DB.prepare(
-            'UPDATE archivist_conversations SET title = ?, updated_at = ? WHERE id = ? AND user_email = ?',
-          )
-            .bind(title, now, convId, auth.member.email)
-            .run();
-          if ((res.meta?.changes ?? 0) === 0) {
-            return jsonResponse({ error: 'Not found' }, 404);
-          }
-          return jsonResponse({ ok: true, id: convId, title, updated_at: now });
-        } catch (err) {
-          console.error('/api/archivist/conversations rename error:', err);
-          return jsonResponse({ error: 'Could not rename conversation' }, 500);
-        }
-      }
-      if (request.method === 'DELETE') {
-        if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
-        try {
-          await env.DB.prepare('DELETE FROM archivist_conversations WHERE id = ? AND user_email = ?')
-            .bind(convId, auth.member.email)
-            .run();
-          return jsonResponse({ ok: true });
-        } catch (err) {
-          console.error('/api/archivist/conversations delete error:', err);
-          return jsonResponse({ error: 'Could not delete conversation' }, 500);
-        }
-      }
-      return jsonResponse({ error: 'Method not allowed' }, 405);
-    }
-
-    // Safari / iOS fallback voice-to-text using Gemini audio understanding
-    if (pathname === '/api/archivist/transcribe' && request.method === 'POST') {
-      if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
-      if (!env.GEMINI_API_KEY) {
-        return jsonResponse({ error: 'Spraaktranscriptie niet geconfigureerd.' }, 503);
-      }
-      const rlHour = Math.floor(Date.now() / 3_600_000);
-      const rlKey = `archivist:stt:${auth.member.email}:${rlHour}`;
-      const rlCurr = Number((await env.AUTH_KV.get(rlKey)) || '0');
-      if (rlCurr >= 60) {
-        return jsonResponse({ error: 'Uurslimiet voor spraaktranscriptie bereikt.' }, 429);
-      }
-      await env.AUTH_KV.put(rlKey, String(rlCurr + 1), { expirationTtl: 3900 });
-
-      const body = (await request.json().catch(() => ({}))) as {
-        audioBase64?: string;
-        mimeType?: string;
-        lang?: string;
       };
-      const audioBase64 = String(body.audioBase64 || '').trim();
-      const mimeType = String(body.mimeType || 'audio/webm').split(';')[0].trim();
-      if (!audioBase64 || audioBase64.length > 5_500_000) {
-        return jsonResponse({ error: 'Geen geldige audio ontvangen (max 4 MB).' }, 400);
-      }
-      const allowedMimes = new Set(['audio/webm', 'audio/mp4', 'audio/m4a', 'audio/ogg', 'audio/wav', 'audio/mpeg']);
-      const safeMime = allowedMimes.has(mimeType) ? mimeType : 'audio/webm';
-      const reqLang = body.lang === 'en' ? 'English' : 'Dutch';
 
-      for (const gModel of ['gemini-flash-lite-latest', 'gemini-flash-latest']) {
-        const gRes = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${gModel}:generateContent`,
-          {
-            method: 'POST',
-            headers: {
-              'x-goog-api-key': env.GEMINI_API_KEY,
-              'content-type': 'application/json',
-            },
-            body: JSON.stringify({
-              contents: [
-                {
-                  role: 'user',
-                  parts: [
-                    {
-                      text: `Transcribe this short spoken genealogy question in ${reqLang}. Return ONLY the clean verbatim transcript with no quotes or commentary.`,
-                    },
-                    { inlineData: { mimeType: safeMime, data: audioBase64 } },
-                  ],
-                },
-              ],
-              generationConfig: { temperature: 0.0, maxOutputTokens: 256 },
-            }),
-          },
-        );
-        if (gRes.ok) {
-          const gJson = (await gRes.json()) as {
-            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-          };
-          const transcript = (gJson.candidates?.[0]?.content?.parts || [])
-            .map((p) => p.text || '')
-            .join(' ')
-            .trim();
-          return jsonResponse({ transcript });
-        }
-      }
-      return jsonResponse({ error: 'Kon spraak niet omzetten naar tekst.' }, 502);
-    }
-
-    if ((pathname === '/api/archivist/chat' || pathname === '/api/chat') && request.method === 'POST') {
-      if (!isSameOriginMutation(request, url)) {
-        return jsonResponse({ error: 'Forbidden' }, 403);
-      }
-      const rlHour = Math.floor(Date.now() / 3_600_000);
-      const rlKey = `archivist:rl:${auth.member.email}:${rlHour}`;
-      const rlCurr = Number((await env.AUTH_KV.get(rlKey)) || '0');
-      if (rlCurr >= 60) {
-        return jsonResponse(
-          { error: 'De archivaris neemt even pauze (uurslimiet bereikt). Probeer het over een uurtje opnieuw.' },
-          429,
-        );
-      }
-      await env.AUTH_KV.put(rlKey, String(rlCurr + 1), { expirationTtl: 3900 });
-
-      const body = (await request.json().catch(() => ({}))) as ChatRequestBody;
-      const question = String(body.question || '').trim().slice(0, 1200);
-      if (!question) {
-        return jsonResponse({ error: 'Stel eerst een vraag aan de archivaris.' }, 400);
-      }
-      const reqLang = body.lang === 'en' ? 'en' : 'nl';
-      const wantStream =
-        body.stream === true || (request.headers.get('Accept') || '').includes('text/event-stream');
-      const voiceMode = body.voiceMode === true;
-
-      const rawConvId = typeof body.conversationId === 'string' ? body.conversationId.trim() : '';
-      const conversationId =
-        rawConvId && rawConvId.length <= 80 && /^[a-zA-Z0-9_-]+$/.test(rawConvId)
-          ? rawConvId
-          : `archivist_${Date.now().toString(36)}_${randomB64Url(4)}`;
-      const messageId = `msg_${Date.now().toString(36)}_${randomB64Url(4)}`;
-
-      // Strictly filter the master archive to the signed-in viewer's allowedTrees ONCE before any tool runs
-      const master = await loadMasterArchive(env, url.origin);
-      const filtered = filterArchiveForTrees(
-        master,
-        auth.member.allowedTrees,
-        auth.member.defaultRootId,
-      ) as FilteredArchive;
-
-      const runEngine = (emit: (eventName: string, data: Record<string, unknown>) => Promise<void>) =>
-        runAgenticChat({
-          env,
-          origin: url.origin,
-          viewer: {
-            email: auth.member.email,
-            name: auth.member.name,
-            relation: auth.member.relation,
-            role: auth.member.role,
-            allowedTrees: auth.member.allowedTrees,
-            defaultRootId: auth.member.defaultRootId,
-          },
-          filtered,
-          body,
-          question,
-          lang: reqLang,
-          voiceMode,
-          conversationId,
-          messageId,
-          emit,
-        });
-
-      if (wantStream) {
-        const { readable, writable } = new TransformStream();
-        const writer = writable.getWriter();
-        const sseEnc = new TextEncoder();
-        const sendSse = async (eventName: string, data: Record<string, unknown>) => {
-          try {
-            await writer.write(sseEnc.encode(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`));
-          } catch {
-            // client closed stream
-          }
-        };
-
-        (async () => {
-          try {
-            const result = await runEngine(sendSse);
-            if (!result.providerLabel || !result.reply) {
-              await sendSse('error', {
-                error:
-                  reqLang === 'nl'
-                    ? 'De archivaris kon even geen volledig antwoord genereren. Probeer het zo opnieuw.'
-                    : 'The archivist could not complete the answer right now. Please try again.',
-              });
-            } else {
-              await sendSse('done', result as unknown as Record<string, unknown>);
-            }
-          } catch (err) {
-            console.error('/api/archivist/chat stream error:', err);
+      (async () => {
+        try {
+          const result = await runEngine(sendSse);
+          if (!result.providerLabel || !result.reply) {
             await sendSse('error', {
               error:
                 reqLang === 'nl'
-                  ? 'Er ging iets mis bij het doorzoeken van het archief.'
-                  : 'Something went wrong while searching the archive.',
+                  ? 'De archivaris kon even geen volledig antwoord genereren. Probeer het zo opnieuw.'
+                  : 'Archivist could not complete the answer right now. Please try again.',
             });
-          } finally {
-            await writer.close().catch(() => {});
+          } else {
+            await sendSse('done', result as unknown as Record<string, unknown>);
           }
-        })();
-
-        return new Response(readable, {
-          status: 200,
-          headers: {
-            'Content-Type': 'text/event-stream; charset=utf-8',
-            'Cache-Control': 'no-cache, no-store',
-            'X-Robots-Tag': 'noindex, nofollow',
-          },
-        });
-      }
-
-      const result = await runEngine(async () => {});
-      if (!result.providerLabel || !result.reply) {
-        return jsonResponse(
-          {
+        } catch (err) {
+          console.error('/api/archivist/chat stream error:', err);
+          await sendSse('error', {
             error:
               reqLang === 'nl'
-                ? 'De archivaris heeft nog geen actieve AI-sleutel of kon even geen volledig antwoord genereren.'
-                : 'The archivist has no active AI key or could not complete the answer right now.',
-          },
-          503,
-        );
-      }
-      return jsonResponse(result);
+                ? 'Er ging iets mis bij het doorzoeken van het archief.'
+                : 'Something went wrong while searching the archive.',
+          });
+        } finally {
+          await writer.close().catch(() => {});
+        }
+      })();
+
+      return new Response(readable, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-store',
+          'X-Robots-Tag': 'noindex, nofollow',
+        },
+      });
     }
 
-    // 9. Fail-closed tree-scope check on private branch assets (/documents/*, /portraits/*, /photos/*, /artifacts/*, /places/*, /sources/*)
-    if (
-      auth.member.role !== 'admin' &&
-      (pathname.startsWith('/documents/') ||
-        pathname.startsWith('/portraits/') ||
-        pathname.startsWith('/photos/') ||
-        pathname.startsWith('/artifacts/') ||
-        pathname.startsWith('/places/') ||
-        pathname.startsWith('/sources/') ||
-        pathname.startsWith('/audio/'))
-    ) {
-      const scopesMap = await loadAssetScopes(env, url.origin);
-      let decodedPath: string;
-      try {
-        decodedPath = decodeURIComponent(pathname);
-      } catch {
-        return jsonResponse({ error: 'Bad Request' }, 400);
-      }
-      const required = scopesMap[decodedPath] ?? scopesMap[pathname];
-      if (!required || required.length === 0) {
-        return jsonResponse({ error: 'Forbidden' }, 403);
-      }
-      const allowedSet = new Set<string>(auth.member.allowedTrees);
-      if (!required.some((s) => allowedSet.has(s))) {
-        return jsonResponse({ error: 'Forbidden' }, 403);
-      }
+    const result = await runEngine(async () => {});
+    if (!result.providerLabel || !result.reply) {
+      return jsonResponse(
+        {
+          error:
+            reqLang === 'nl'
+              ? 'De archivaris heeft nog geen actieve AI-sleutel of kon even geen volledig antwoord genereren.'
+              : 'Archivist has no active AI key or could not complete the answer right now.',
+        },
+        503,
+      );
     }
+    return jsonResponse(result);
+  }
 
-    // 10. Serve static SPA (including /persoon/:id deep links) & authorized private assets with strict privacy headers
-    const isPersonDeepLink =
-      (request.method === 'GET' || request.method === 'HEAD') &&
-      (pathname.startsWith('/persoon/') || pathname.startsWith('/person/'));
-    const assetReq = isPersonDeepLink
-      ? new Request(`${url.origin}/index.html`, { method: request.method, headers: request.headers })
-      : request;
-    const assetRes = await env.ASSETS.fetch(assetReq);
-    const out = new Response(assetRes.body, assetRes);
-    out.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
-    out.headers.set('Referrer-Policy', 'no-referrer');
-    out.headers.set('X-Frame-Options', 'SAMEORIGIN');
-    if (
-      (out.headers.get('content-type') ?? '').includes('text/html') ||
-      pathname.startsWith('/documents/') ||
-      pathname.startsWith('/portraits/') ||
-      pathname.startsWith('/photos/') ||
-      pathname.startsWith('/artifacts/') ||
-      pathname.startsWith('/places/') ||
-      pathname.startsWith('/sources/') ||
-      pathname.startsWith('/audio/')
-    ) {
-      out.headers.set('Cache-Control', 'private, no-cache');
+  // 9. Fail-closed D1 tree-scope check on private branch assets (/documents/*, /portraits/*, /photos/*, /artifacts/*, /places/*, /sources/*, /audio/*)
+  const isPrivateMediaPath =
+    decodedPath.startsWith('/documents/') ||
+    decodedPath.startsWith('/portraits/') ||
+    decodedPath.startsWith('/photos/') ||
+    decodedPath.startsWith('/artifacts/') ||
+    decodedPath.startsWith('/places/') ||
+    decodedPath.startsWith('/sources/') ||
+    decodedPath.startsWith('/audio/');
+
+  if (auth.member.role !== 'admin' && isPrivateMediaPath) {
+    const scopesMap = await getAssetScopesFromDb(env.DB, undefined, async () => {
+      const response = await env.ASSETS.fetch(new Request(`${url.origin}/data/asset-scopes.json`));
+      return response.ok ? await response.json() as Record<string, unknown> : {};
+    });
+    if (!isAssetPathAllowed(scopesMap, pathname, auth.member.allowedTrees)) {
+      return jsonResponse({ error: 'Forbidden' }, 403);
     }
-    return out;
-  },
-};
+  }
+
+  // 10. Serve static SPA (including /persoon/:id deep links) & authorized private assets with strict privacy + cache headers
+  const isPersonDeepLink =
+    (request.method === 'GET' || request.method === 'HEAD') &&
+    (pathname.startsWith('/persoon/') || pathname.startsWith('/person/'));
+  const assetReq = isPersonDeepLink
+    ? new Request(`${url.origin}/index.html`, { method: request.method, headers: request.headers })
+    : request;
+  const assetRes = await env.ASSETS.fetch(assetReq);
+  const out = new Response(assetRes.body, assetRes);
+  out.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  out.headers.set('Referrer-Policy', 'no-referrer');
+  out.headers.set('X-Frame-Options', 'SAMEORIGIN');
+
+  if (pathname.startsWith('/assets/')) {
+    out.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+  } else if (isPrivateMediaPath) {
+    out.headers.set('Cache-Control', 'private, max-age=300, stale-while-revalidate=86400');
+    out.headers.set('Vary', 'Cookie');
+  } else if ((out.headers.get('content-type') ?? '').includes('text/html')) {
+    out.headers.set('Cache-Control', 'private, no-cache');
+    out.headers.set('Vary', 'Cookie');
+  }
+  return out;
+}

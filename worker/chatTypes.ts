@@ -1,5 +1,5 @@
 /**
- * Shared TypeScript contracts for the AI Family Archivist's Hybrid Retrieval + Agentic Chat Engine.
+ * Shared TypeScript contracts for the Archivist's Hybrid Retrieval + Agentic Chat Engine.
  *
  * Matches the Claude.ai-style interleaved SSE contract coordinated with `src/components/ArchivistWidget.tsx`.
  */
@@ -141,6 +141,7 @@ export interface ChatRequestBody {
   voiceMode?: boolean;
   model?: string;
   reasoningEffort?: ReasoningEffort;
+  attachments?: Array<{ attachmentId: string; filename?: string; mimeType?: string }>;
   history?: Array<{ role: string; text: string }>;
 }
 
@@ -304,6 +305,7 @@ export interface ArchiveEvent {
 }
 
 export interface FilteredArchive {
+  config?: import('./archiveDb').ArchiveSiteConfig;
   people: ArchivePerson[];
   stories: ArchiveStory[];
   events: ArchiveEvent[];

@@ -1,3 +1,4 @@
+import { useArchiveConfig } from '../utils/archiveConfig';
 import React, { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -200,17 +201,20 @@ export const PersonAvatar: React.FC<{
   onImageError?: () => void;
 }> = ({ person, className, textClassName = 'text-xs font-medium', onImageError }) => {
   const { lang } = useLanguage();
+  const { branches } = useArchiveConfig();
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const showPortrait = !!person.portrait && failedSrc !== person.portrait;
   return (
     <div
       className={`flex shrink-0 items-center justify-center overflow-hidden rounded-full ${className}`}
-      style={{ backgroundColor: `${getBranchColor(person.branch)}28`, color: '#2B2823' }}
+      style={{ backgroundColor: `${getBranchColor(person.branch, branches)}28`, color: '#2B2823' }}
     >
       {showPortrait ? (
         <img
           src={person.portrait}
           alt={personName(person, lang)}
+          loading="lazy"
+          decoding="async"
           onError={() => {
             setFailedSrc(person.portrait ?? null);
             onImageError?.();
@@ -374,7 +378,7 @@ export const PortraitProvenanceNote: React.FC<{ provenance: PortraitProvenance; 
 };
 
 const SOURCE_TYPE: Record<SourceRecord['type'], { nl: string; en: string; cls: string }> = {
-  primary_archive: { nl: 'Primair archief', en: 'Primary archive', cls: 'bg-[#E8F1EE] text-[#2E6254]' },
+  primary_archive: { nl: 'Originele archiefbron', en: 'Primary archive', cls: 'bg-[#E8F1EE] text-[#2E6254]' },
   newspaper: { nl: 'Krantenarchief', en: 'Newspaper archive', cls: 'bg-[#EEF1E8] text-[#455B2D]' },
   family_archive: { nl: 'Familiearchief', en: 'Family archive', cls: 'bg-[#EAEFF4] text-[#2E526B]' },
   published_genealogy: { nl: 'Gepubliceerde genealogie', en: 'Published genealogy', cls: 'bg-[#F5EFE2] text-[#7D5E2A]' },
@@ -394,10 +398,8 @@ const SOURCE_MEDIUM: Record<SourceMedium, { nl: string; en: string; cls: string;
 
 const BOOK_TEXT =
   /\bisbn\b|\bdoi\b|\bthesis\b|proefschrift|dissertati|catalogus|\bpp?\. ?\d|\bvol\. ?\d|law review|spectator|annual report|jaarverslag|\bedition\b|preadvies|preadviez/i;
-// Classify media by service name across regional domains.
 const BOOK_URL =
-  /\.pdf($|[?#])|(?:^|[/.])(?:dbnl|doi|hdl\.handle|dare\.uva|worldcat|books\.google|delpher)\./i;
-const VIDEO_URL = /(?:^|[/.])(?:youtube|youtu|vimeo)\./i;
+  /\.pdf($|[?#])|dbnl\.org\/tekst|doi\.org|hdl\.handle\.net|dare\.uva\.nl|worldcat\.org|books\.google|delpher\.nl/i;
 const INTERVIEW_TAPE = /\b(audio|mp3|tapes?|cassettes?|bands?|bandopnames?|geluid\w*|sides? [ab]|kant [ab])\b/i;
 
 /**
@@ -409,7 +411,7 @@ export function getSourceMedium(source: SourceRecord): SourceMedium | null {
   const url = source.url ?? '';
   const { title } = source;
   const text = `${title} ${source.repository} ${source.reference ?? ''}`;
-  if (VIDEO_URL.test(url) || /\/catalog\/vha\d+/i.test(url) || /^video\b/i.test(title)) return 'video';
+  if (/youtube\.com|youtu\.be|vimeo\.com|\/catalog\/vha\d+/i.test(url) || /^video\b/i.test(title)) return 'video';
   if (/shoah foundation/i.test(text) && /testimony|getuigenis/i.test(title)) return 'video';
   if (/\.(mp3|m4a|wav|ogg)($|[?#])/i.test(url)) return 'audio';
   if (/\b(audio|geluidsopnames?|bandopnames?|cassettes?)\b/i.test(title)) return 'audio';
@@ -533,7 +535,7 @@ const PreviewCard: React.FC<{ preview: Preview }> = ({ preview }) => {
     return (
       <>
         <div className="flex h-60 items-center justify-center border-b border-[#ECE8DF] bg-[#F4F2EC] p-3">
-          <img src={artifact.imageUrl} alt="" className="max-h-full max-w-full object-contain" />
+          <img src={artifact.imageUrl} alt="" decoding="async" className="max-h-full max-w-full object-contain" />
         </div>
         <div className="space-y-1.5 p-4 text-xs">
           <div className="text-[11px] text-[#8C867B]">
@@ -618,7 +620,7 @@ export const SourceCard: React.FC<{
               className="inline-flex items-center gap-1.5 rounded-full border border-[#D5E3E4] bg-white px-3 py-1 text-[11px] max-sm:min-h-10 sm:px-2.5 font-medium whitespace-nowrap text-[#2F666D] transition hover:border-[#3B7A82] hover:bg-[#3B7A82] hover:text-white"
             >
               {isFamilyDocument(source.url) && <FileText className="h-3 w-3" />}
-              {VIDEO_URL.test(source.url)
+              {/youtube\.com|youtu\.be|vimeo\.com/i.test(source.url)
                 ? t('Bekijk video', 'Watch video')
                 : isFamilyPdf(source.url)
                 ? t('Open pdf-bron', 'Open PDF source')
@@ -877,6 +879,7 @@ export const PhotoModal: React.FC<{
           ref={imgRef}
           src={photo.url}
           alt={caption}
+          decoding="async"
           draggable={false}
           onClick={(e) => {
             e.stopPropagation();
@@ -940,7 +943,7 @@ export const PhotoModal: React.FC<{
                   i === index ? 'ring-2 ring-[#F5F2EA]' : 'opacity-50 hover:opacity-90'
                 }`}
               >
-                <img src={ph.url} alt="" draggable={false} className="h-full w-full object-cover" />
+                <img src={ph.url} alt="" loading="lazy" decoding="async" draggable={false} className="h-full w-full object-cover" />
               </button>
             ))}
           </div>
@@ -981,6 +984,7 @@ const PhotoGallery: React.FC<{
                 src={ph.url}
                 alt={photoCaption(ph, lang)}
                 loading="lazy"
+                decoding="async"
                 onError={() => onFail(ph.url)}
                 className="h-28 w-full bg-[#F4F2EC] object-cover transition duration-300 group-hover:scale-[1.03]"
               />
@@ -1047,10 +1051,11 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
     : failed
     ? t('Kopiëren mislukt', 'Copy failed')
     : t('Kopieer deelbare link', 'Copy shareable link');
+  const { branches } = useArchiveConfig();
   const rootPerson = peopleById.get(rootId);
   const relation = useMemo(
-    () => describeRelationToRoot(rootId, person.id, peopleById, lang),
-    [rootId, person.id, peopleById, lang]
+    () => describeRelationToRoot(rootId, person.id, peopleById, lang, branches),
+    [rootId, person.id, peopleById, lang, branches]
   );
   const isFormerOfRoot = !!rootPerson && areFormerPartners(rootPerson, person);
 
@@ -1199,9 +1204,9 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
       <div className="flex shrink-0 items-center justify-between gap-3 px-6 pt-3 pb-1">
         <span
           className="min-w-0 truncate text-[11px] whitespace-nowrap text-[#6B665D]"
-          title={getBranchLabel(person.branch, lang)}
+          title={getBranchLabel(person.branch, lang, branches)}
         >
-          {getBranchLabel(person.branch, lang)}
+          {getBranchLabel(person.branch, lang, branches)}
         </span>
         <div className="-mr-3 flex shrink-0 items-center sm:-mr-2">
           <button
@@ -1560,6 +1565,8 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
                           <img
                             src={art.imageUrl}
                             alt={artifactTitle(art, lang)}
+                            loading="lazy"
+                            decoding="async"
                             className="h-full w-full object-cover transition duration-300 group-hover:scale-105"
                           />
                         </button>
@@ -1698,6 +1705,8 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
                         <img
                           src={art.imageUrl}
                           alt={artifactTitle(art, lang)}
+                          loading="lazy"
+                          decoding="async"
                           className="h-12 w-12 shrink-0 rounded-lg border border-[#E5E1D7] object-cover"
                         />
                         <div className="min-w-0 flex-1">

@@ -1,3 +1,4 @@
+import { useArchiveConfig } from '../../utils/archiveConfig';
 import React, { useEffect, useMemo, useState } from 'react';
 import type { FilmLegacyNode, FilmMilestone, FilmPersonRef, StageProps } from '../../types/film';
 
@@ -904,6 +905,7 @@ export const PhotoWallStage: React.FC<StageProps> = ({ scene, sceneProgress, tim
 /* ------------------------------------------------------------------ */
 
 export const LegacyConstellationStage: React.FC<StageProps> = ({ scene, sceneProgress, time, dims, voiceLevel, lang, onOpenPerson }) => {
+  const { site } = useArchiveConfig();
   const { compact } = dims;
   const nodes = scene.legacyNodes ?? [];
   const present = nodes.filter((n) => n.ring === 'present');
@@ -1015,7 +1017,7 @@ export const LegacyConstellationStage: React.FC<StageProps> = ({ scene, scenePro
         )}
         <div style={{ marginTop: compact ? '0.7em' : '1.5em', opacity: closing }}>
           {!compact && <div style={{ height: 1, width: '100%', background: FILM.gold, transform: `scaleX(${closing})`, transformOrigin: '0 50%', marginBottom: '0.8em' }} />}
-          <div style={{ fontFamily: SERIF, fontStyle: 'italic', fontSize: '1em', color: FILM.paper }}>{lang === 'nl' ? 'Stamboom Van der Meer & De Vries' : 'Van der Meer & De Vries Family Tree'}</div>
+          <div style={{ fontFamily: SERIF, fontStyle: 'italic', fontSize: '1em', color: FILM.paper }}>{lang === 'nl' ? site.titleNl : site.titleEn}</div>
         </div>
       </div>
     </div>

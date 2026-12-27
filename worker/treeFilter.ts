@@ -1,165 +1,77 @@
-/**
- * Server-side multi-tree scope filtering & authorization for the Family Genealogy Archive Kit.
- *
- * Enforces strict branch isolation on Cloudflare Workers so a signed-in family member
- * ONLY receives people, stories, events, artifacts, places, chapters, sources, and static
- * files belonging to the tree scopes assigned to their account in Cloudflare D1.
- *
- * Customize `TreeScope`, `ALL_TREE_SCOPES`, `TREE_SCOPE_META`, and `branchToTreeScope`
- * to match your own family branches (keep in sync with `src/types/genealogy.ts` and
- * `scripts/emit_worker_data.py`).
- */
+/** Request-local scope resolution for the Worker and its static archive fallback. */
+import demo from '../config/archive-config.example.json';
+import type { ArchiveSiteConfig } from './archiveDb';
 
-export type TreeScope = 'van-der-meer' | 'de-vries' | 'bakker' | 'jansen';
+export type TreeScope = string;
+type TreeConfig = Pick<ArchiveSiteConfig, 'branches' | 'treeScopes' | 'site'>;
+export const ALL_TREE_SCOPES: TreeScope[] = ['van-der-meer', 'de-vries', 'bakker', 'jansen'];
 
-export const ALL_TREE_SCOPES: TreeScope[] = [
-  'van-der-meer',
-  'de-vries',
-  'bakker',
-  'jansen',
-];
+export function scopeIds(config?: TreeConfig): TreeScope[] {
+  return config ? config.treeScopes.map((scope) => scope.id) : ALL_TREE_SCOPES;
+}
 
-export const TREE_SCOPE_META: Record<
-  TreeScope,
-  { id: TreeScope; label: string; shortLabel: string; description: string; defaultRootId: string }
-> = {
-  'van-der-meer': {
-    id: 'van-der-meer',
-    label: 'Van der Meer',
-    shortLabel: 'Van der Meer',
-    description: 'Paternal line across Haarlem and Delft (demo branch)',
-    defaultRootId: 'thomas-van-der-meer',
-  },
-  'de-vries': {
-    id: 'de-vries',
-    label: 'De Vries',
-    shortLabel: 'De Vries',
-    description: 'Maternal line across Zwolle and Overijssel (demo branch)',
-    defaultRootId: 'sophie-de-vries',
-  },
-  bakker: {
-    id: 'bakker',
-    label: 'Bakker',
-    shortLabel: 'Bakker',
-    description: 'Zwolle & IJssel valley line (demo branch)',
-    defaultRootId: 'clara-bakker',
-  },
-  jansen: {
-    id: 'jansen',
-    label: 'Jansen',
-    shortLabel: 'Jansen',
-    description: 'Delft & South Holland line (demo branch)',
-    defaultRootId: 'anna-jansen',
-  },
-};
+export function treeScopeMeta(config?: TreeConfig) {
+  return (config?.treeScopes ?? demo.tree_scopes).map((scope) => ({
+    id: scope.id,
+    label: scope.labelNl,
+    shortLabel: scope.shortLabelNl || scope.labelNl,
+    description: scope.descriptionNl,
+    defaultRootId: scope.defaultRootId,
+  }));
+}
 
-export function normalizeTreeScopes(input: unknown): TreeScope[] {
+export const TREE_SCOPE_META = Object.fromEntries(treeScopeMeta().map((meta) => [meta.id, meta]));
+
+export function normalizeTreeScopes(input: unknown, config?: TreeConfig): TreeScope[] {
   if (!Array.isArray(input)) return [];
-  const valid = new Set<string>(ALL_TREE_SCOPES);
-  const out: TreeScope[] = [];
-  for (const item of input) {
-    if (item === 'all') return [...ALL_TREE_SCOPES];
-    if (typeof item === 'string' && valid.has(item) && !out.includes(item as TreeScope)) {
-      out.push(item as TreeScope);
-    }
-  }
-  return out;
+  const valid = new Set(scopeIds(config));
+  if (input.includes('all')) return [...valid];
+  return [...new Set(input.filter((id): id is string => typeof id === 'string' && valid.has(id)))];
 }
 
-export function branchToTreeScope(branch: string | undefined): TreeScope | 'core' | null {
-  switch (branch) {
-    case 'van-der-meer':
-      return 'van-der-meer';
-    case 'de-vries':
-      return 'de-vries';
-    case 'bakker':
-      return 'bakker';
-    case 'jansen':
-      return 'jansen';
-    case 'core':
-      return 'core';
-    default:
-      // Fail-closed: unrecognized or missing branch is NEVER exposed to partial tree scopes
-      return null;
-  }
-}
-
-const EXPLICIT_CORE_IDS = new Set(['demo-root', 'demo-sibling', 'demo-half-sibling']);
-
-function isGalleryPhotoAllowed(item: any, allowed: Set<TreeScope>): boolean {
-  if (allowed.size === ALL_TREE_SCOPES.length) return true;
-  const hay = `${item?.url || ''} ${item?.source || ''}`.toLowerCase();
-  for (const scope of ALL_TREE_SCOPES) {
-    if (hay.includes(scope)) return allowed.has(scope);
-  }
-  return true;
-}
-
-function isPersonAllowed(person: any, allowed: Set<TreeScope>): boolean {
-  const pid: string = person.id;
-  if (EXPLICIT_CORE_IDS.has(pid)) {
-    return allowed.size > 0;
-  }
-  const scope = branchToTreeScope(person.branch);
-  if (scope === null) {
-    return allowed.size === ALL_TREE_SCOPES.length;
-  }
-  if (scope === 'core') {
-    return EXPLICIT_CORE_IDS.has(pid) && allowed.size > 0;
-  }
-  return allowed.has(scope);
-}
-
-function pickDefaultRoot(
-  allowedPeopleIds: Set<string>,
-  allowed: Set<TreeScope>,
-  preferredRootId?: string | null,
-): string {
-  if (preferredRootId && allowedPeopleIds.has(preferredRootId)) {
-    return preferredRootId;
-  }
-  if (allowed.size >= 2 && allowedPeopleIds.has('demo-root')) {
-    return 'demo-root';
-  }
-  for (const scope of ALL_TREE_SCOPES) {
-    if (allowed.has(scope)) {
-      const candidate = TREE_SCOPE_META[scope].defaultRootId;
-      if (allowedPeopleIds.has(candidate)) return candidate;
-    }
-  }
-  return Array.from(allowedPeopleIds)[0] || 'demo-root';
+export function branchToTreeScope(branch: string | undefined, config?: TreeConfig): TreeScope | null {
+  if (!branch) return null;
+  const scopes = config?.treeScopes ?? demo.tree_scopes;
+  const direct = (config?.branches ?? demo.branches).find((b) => b.id === branch)?.treeScope;
+  const listed = scopes.find((s) => s.branches?.includes(branch))?.id;
+  if (direct && listed && direct !== listed) return null;
+  const id = direct || listed;
+  if (id === 'core' || (!id && branch === 'core')) return 'core';
+  return id && scopes.some((s) => s.id === id) ? id : null;
 }
 
 export function filterArchiveForTrees(
   archive: any,
   allowedTrees: TreeScope[],
   preferredRootId?: string | null,
+  config?: TreeConfig,
 ): any {
-  const allowed = new Set<TreeScope>(allowedTrees);
-  if (allowed.size === ALL_TREE_SCOPES.length && !preferredRootId) {
-    return archive;
-  }
+  const allowed = new Set(normalizeTreeScopes(allowedTrees, config));
+  const full = allowed.size > 0 && scopeIds(config).every((id) => allowed.has(id));
+  const scopeFor = (branch: string) => branchToTreeScope(branch, config);
+  const branchAllowed = (branch: string) => {
+    const scope = scopeFor(branch);
+    return scope === 'core' ? allowed.size > 0 : scope ? allowed.has(scope) : full;
+  };
 
-  // 1. Filter people strictly
-  const rawAllowedPeople = (archive.people || []).filter((p: any) => isPersonAllowed(p, allowed));
+  const rawAllowedPeople = (archive.people || []).filter((p: any) => branchAllowed(p.branch));
   const allowedPeopleIds = new Set<string>(rawAllowedPeople.map((p: any) => p.id));
 
-  // 2. Filter artifacts (at least one linked person allowed, or explicit allowed branch)
+  // 2. Filter artifacts (at least one linked person allowed, OR category/source matches allowed tree)
   const filteredArtifacts = (archive.artifacts || []).filter((a: any) => {
+    if (a.branch && !branchAllowed(a.branch)) return false;
     const linked: string[] = a.linkedPersonIds || [];
     if (linked.length > 0) {
       return linked.some((pid) => allowedPeopleIds.has(pid));
     }
-    const sc = branchToTreeScope(a.branch);
-    if (sc && sc !== 'core') return allowed.has(sc);
-    return allowed.size === ALL_TREE_SCOPES.length;
+    return full;
   });
   const allowedArtifactIds = new Set<string>(filteredArtifacts.map((a: any) => a.id));
 
   // 3. Filter stories (fail-closed on null/unclassified branch)
   const filteredStories = (archive.stories || []).filter((st: any) => {
-    const sc = branchToTreeScope(st.branch);
-    if (sc === null) return allowed.size === ALL_TREE_SCOPES.length;
+    const sc = scopeFor(st.branch);
+    if (sc === null || full) return full;
     if (sc === 'core') {
       const linked: string[] = st.linkedPersonIds || [];
       return linked.length > 0 && linked.every((pid) => allowedPeopleIds.has(pid));
@@ -170,14 +82,14 @@ export function filterArchiveForTrees(
     return true;
   });
 
-  // 4. Filter events (fail-closed: every participant on an event must be authorized so
-  // mixed-branch event prose never leaks an excluded branch's name)
-  const isEventAllowed = (ev: any): boolean => {
-    const pids: string[] = ev?.personIds || [];
-    if (pids.length === 0) return allowed.size === ALL_TREE_SCOPES.length;
-    return pids.every((pid) => allowedPeopleIds.has(pid));
-  };
-  const filteredEvents = (archive.events || []).filter((ev: any) => isEventAllowed(ev));
+  // Event prose may identify every participant, even on a single person’s timeline.
+  const excludedEventIds = new Set<string>();
+  const filteredEvents = (archive.events || []).filter((ev: any) => {
+    const pids: string[] = ev.personIds || [];
+    const visible = pids.length === 0 ? full : pids.every((pid) => allowedPeopleIds.has(pid));
+    if (!visible && ev.id) excludedEventIds.add(ev.id);
+    return visible;
+  });
   const allowedEventIds = new Set<string>(filteredEvents.map((e: any) => e.id));
 
   // 5. Collect only sources referenced by allowed people/events
@@ -188,7 +100,7 @@ export function filterArchiveForTrees(
   for (const ev of filteredEvents) {
     for (const sid of ev.sourceIds || []) referencedSourceIds.add(sid);
   }
-  const filteredSources = (archive.sources || []).filter((s: any) => referencedSourceIds.has(s.id));
+  const filteredSources = (archive.sources || []).filter((s: any) => full || referencedSourceIds.has(s.id));
   const allowedSourceIds = new Set<string>(filteredSources.map((s: any) => s.id));
 
   // 6. Sanitize person links so NO dangling IDs to excluded branches remain
@@ -203,13 +115,14 @@ export function filterArchiveForTrees(
     const artifactIds = (p.artifactIds || []).filter((id: string) => allowedArtifactIds.has(id));
     const sourceIds = (p.sourceIds || []).filter((id: string) => allowedSourceIds.has(id));
     const events = (p.events || []).filter((ev: any) => {
-      if (ev?.id && allowedEventIds.has(ev.id)) return true;
-      const pids: string[] = ev?.personIds || [];
-      if (pids.length === 0) return allowed.size === ALL_TREE_SCOPES.length;
+      const pids: string[] = ev.personIds || [];
+      // A shortened nested copy cannot override a mixed top-level participant list.
+      if (excludedEventIds.has(ev.id)) return false;
+      if (pids.length === 0) return full || allowedEventIds.has(ev.id);
       return pids.every((pid) => allowedPeopleIds.has(pid));
     });
     const gallery = Array.isArray(p.gallery)
-      ? p.gallery.filter((item: any) => isGalleryPhotoAllowed(item, allowed))
+      ? p.gallery.filter((item: any) => !item.branch || branchAllowed(item.branch))
       : undefined;
     return {
       ...p,
@@ -225,7 +138,7 @@ export function filterArchiveForTrees(
     };
   });
 
-  // 7. Filter places (prevents shared-place branch leaks)
+  // 7. Filter places
   const filteredPlaces = (archive.places || [])
     .map((pl: any) => ({
       ...pl,
@@ -233,23 +146,17 @@ export function filterArchiveForTrees(
       eventIds: (pl.eventIds || []).filter((id: string) => allowedEventIds.has(id)),
       artifactIds: (pl.artifactIds || []).filter((id: string) => allowedArtifactIds.has(id)),
     }))
-    .filter((pl: any) => pl.personIds.length > 0 || pl.eventIds.length > 0 || pl.artifactIds.length > 0);
+    .filter((pl: any) => full || pl.personIds.length > 0 || pl.eventIds.length > 0 || pl.artifactIds.length > 0);
 
   // 8. Filter chapters & research gaps (fail-closed on unknown/unclassified)
   const filteredChapters = (archive.chapters || []).filter((ch: any) => {
-    const sc = branchToTreeScope(ch.branch);
-    if (sc === null || sc === 'core') return allowed.size === ALL_TREE_SCOPES.length;
+    const sc = scopeFor(ch.branch);
+    if (sc === null || sc === 'core') return full;
     return allowed.has(sc);
   });
   const filteredGaps = (archive.researchGaps || []).filter((g: any) => {
-    const text = `${g.branch || ''} ${g.questionToUnlock || ''}`.toLowerCase();
-    for (const scope of ALL_TREE_SCOPES) {
-      const label = TREE_SCOPE_META[scope].shortLabel.toLowerCase();
-      if (text.includes(scope) || text.includes(label)) {
-        return allowed.has(scope);
-      }
-    }
-    return allowed.size === ALL_TREE_SCOPES.length;
+    const scope = scopeFor(g.branch);
+    return scope && scope !== 'core' ? allowed.has(scope) : full;
   });
 
   // 8b. Filter curated multi-voice documentary scripts & audio clip manifest strictly by allowedTrees
@@ -257,8 +164,8 @@ export function filterArchiveForTrees(
   const filteredCuratedFilms: Record<string, any> = {};
   const allowedFilmIds = new Set<string>();
   for (const [fid, film] of Object.entries(rawCurated)) {
-    const sc = branchToTreeScope(film?.branch);
-    const branchOk = sc === null || sc === 'core' ? allowed.size === ALL_TREE_SCOPES.length : allowed.has(sc);
+    const sc = scopeFor(film?.branch);
+    const branchOk = sc === null || sc === 'core' ? full : allowed.has(sc);
     const personOk = !film?.personId || allowedPeopleIds.has(film.personId);
     if (branchOk && personOk) {
       filteredCuratedFilms[fid] = film;
@@ -277,8 +184,8 @@ export function filterArchiveForTrees(
   // 8c. Filter PDF dossiers strictly by branch & linked people
   const filteredPdfDossiers = (archive.pdfDossiers || [])
     .filter((doc: any) => {
-      const sc = branchToTreeScope(doc.branch);
-      if (sc === null) return allowed.size === ALL_TREE_SCOPES.length;
+      const sc = scopeFor(doc.branch);
+      if (sc === null) return full;
       if (sc !== 'core' && !allowed.has(sc)) return false;
       const linked: string[] = doc.linkedPersonIds || [];
       if (linked.length > 0 && !linked.some((pid) => allowedPeopleIds.has(pid))) return false;
@@ -290,27 +197,40 @@ export function filterArchiveForTrees(
     }));
 
   // 9. Compute scoped root presets & accurate stats
-  const defaultRootId = pickDefaultRoot(allowedPeopleIds, allowed, preferredRootId);
+  const visibleScopes = treeScopeMeta(config).filter((s) => allowed.has(s.id));
+  const siteRoot = config?.site.defaultRootId || archive.meta?.defaultRootId || 'demo-root';
+  const defaultRootId = [
+    preferredRootId,
+    full || allowed.size > 1 ? siteRoot : null,
+    ...visibleScopes.map((s) => s.defaultRootId),
+  ].find((id) => id && allowedPeopleIds.has(id)) || allowedPeopleIds.values().next().value || '';
   const filteredPresets = (archive.meta?.rootPresets || []).filter((pr: any) =>
-    allowedPeopleIds.has(pr.personId),
+    allowedPeopleIds.has(pr.personId) &&
+      (!Array.isArray(pr.requiredScopes) || pr.requiredScopes.every((scope: string) => allowed.has(scope))),
   );
   const years = sanitizedPeople
     .flatMap((p: any) => [p.birthYear, p.deathYear])
     .filter((y: unknown): y is number => typeof y === 'number' && y > 1000 && y < 2100);
-  const earliestYear = years.length ? Math.min(...years) : archive.meta?.stats?.earliestYear || 1928;
-  const latestYear = years.length ? Math.max(...years) : 2026;
+  const earliestYear = years.length ? Math.min(...years) : 0;
+  const latestYear = years.length ? Math.max(...years) : 0;
   const confirmedCount = sanitizedPeople.filter((p: any) => p.confidence === 'confirmed').length;
 
-  const scopeLabels = ALL_TREE_SCOPES.filter((s) => allowed.has(s)).map((s) => TREE_SCOPE_META[s].shortLabel);
-  const dynamicTitle =
-    allowed.size === ALL_TREE_SCOPES.length
-      ? archive.meta?.title || 'Stamboom Van der Meer & De Vries'
-      : `Stamboom ${scopeLabels.join(' · ')}`;
+  // Dynamic title matching ONLY the trees this viewer may see
+  const dynamicTitle = full
+    ? archive.meta?.title || config?.site.titleNl || 'Het Familiearchief'
+    : `Stamboom ${visibleScopes.map((s) => s.shortLabel).join(' · ')}`.trim();
 
   return {
     ...archive,
+    ...(!full ? {
+      books: (archive.books || []).filter((b: any) => branchAllowed(b.branch)),
+      audioInterviews: (archive.audioInterviews || []).filter((a: any) => branchAllowed(a.branch)),
+      footnotes: (archive.footnotes || []).filter((n: any) => branchAllowed(n?.branch)),
+      validationSummary: undefined,
+    } : {}),
     meta: {
       ...archive.meta,
+      ...(!full ? { validationSummary: undefined } : {}),
       title: dynamicTitle,
       defaultRootId,
       rootPresets: filteredPresets,

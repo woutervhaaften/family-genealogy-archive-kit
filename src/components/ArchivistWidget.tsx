@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowUpRight,
   AudioLines,
+  FilePlus2,
+  FileText,
   Maximize2,
   Minimize2,
   PanelLeft,
@@ -15,8 +17,10 @@ import {
   Person,
   SourceRecord,
 } from '../types/genealogy';
-import { TREE_SCOPES, useLanguage, type TreeScopeId } from '../utils/i18n';
+import { getArchivistName, useArchiveConfig } from '../utils/archiveConfig';
+import { useLanguage } from '../utils/i18n';
 import { AssistantMessage } from './chat/AssistantMessage';
+import { branchToTreeScope, prepareAndUploadAttachment } from './chat/attachments';
 import { AutoGrowComposer } from './chat/AutoGrowComposer';
 import { ChatSidebar } from './chat/ChatSidebar';
 import {
@@ -31,6 +35,7 @@ import {
   ToolPreviewItem,
   toSpokenPlainText,
   ArchivistArtifactChip,
+  ArchivistAttachment,
   ArchivistCitation,
   ArchivistMessage,
   ArchivistModelsResponse,
@@ -42,9 +47,9 @@ import { RealtimeTurnPayload, useRealtimeVoice } from './chat/useRealtimeVoice';
 import { VoiceModeView } from './chat/VoiceModeView';
 
 interface ArchivistWidgetProps {
-  viewerEmail?: string;
   viewerName?: string;
-  allowedTrees?: TreeScopeId[];
+  viewerEmail?: string;
+  allowedTrees?: string[];
   activePersonId?: string | null;
   activePersonName?: string | null;
   compactBottom?: boolean;
@@ -52,6 +57,8 @@ interface ArchivistWidgetProps {
   rightDrawerOpen?: boolean;
   /** True when the mobile tree controls bar sits above the bottom nav (<640px). */
   mobileTreeBarActive?: boolean;
+  /** When mounted lazily from the floating launcher, open the chat dialog immediately. */
+  initialOpen?: boolean;
   peopleById?: Map<string, Person>;
   artifactsById?: Map<string, Artifact>;
   sourcesById?: Map<string, SourceRecord>;
@@ -60,6 +67,15 @@ interface ArchivistWidgetProps {
   onOpenArtifact?: (artifactId: string) => void;
   onPlayBranchFilm: (branch: LineageBranch) => void;
   onPlayPersonFilm: (personId: string) => void;
+  onTrackEvent?: (
+    eventType: string,
+    payload?: {
+      targetType?: string;
+      targetId?: string;
+      targetLabel?: string;
+      metadata?: Record<string, unknown>;
+    },
+  ) => void;
 }
 
 const LOCAL_CACHE_PREFIX = 'archivist_history_v3';
@@ -72,14 +88,14 @@ function makeConvId(): string {
 
 /**
  * Derives a clean sidebar conversation title from the user's first message,
- * stripping leading filler greetings (e.g. "Goedemorgen archivaris, kun je...").
+ * stripping leading filler greetings (e.g. "Goedemorgen, archivaris, kan je...").
  */
 function makeCleanChatTitle(rawText: string, lang: 'nl' | 'en'): string {
   const collapsed = String(rawText || '').replace(/\s+/g, ' ').trim();
   if (!collapsed) return lang === 'nl' ? 'Gesprek met de archivaris' : 'Chat with the archivist';
 
   const greetingRe =
-    /^(?:(?:good\s+(?:morning|afternoon|evening|day)|goedemorgen|goedemiddag|goedenavond|goedendag|goededag|hallo|hello|hey|hoi|hi|h[eé]|dag|beste|dear)(?:\s+(?:(?:de|the)\s+)?(?:familiearchivaris|family\s+archivist|archivaris|archivist)\b)?\s*[,!.:;—–-]*\s*)+/i;
+    /^(?:(?:good\s+(?:morning|afternoon|evening|day)|goedemorgen|goedemiddag|goedenavond|goedendag|goededag|hallo|hello|hey|hoi|hi|h[eé]|dag|beste|dear)(?:\s+(?:archivaris|archivist))?\s*[,!.:;—–-]*\s*)+/i;
   const stripped = collapsed.replace(greetingRe, '').trim();
   const base = stripped || collapsed;
   const capitalized = base.charAt(0).toUpperCase() + base.slice(1);
@@ -128,14 +144,15 @@ function createSpeechRecognition(): BrowserSpeechRecognition | null {
 }
 
 export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
-  viewerEmail,
   viewerName,
+  viewerEmail,
   allowedTrees,
   activePersonId,
   activePersonName,
   compactBottom = false,
   rightDrawerOpen = false,
   mobileTreeBarActive = false,
+  initialOpen = false,
   peopleById,
   artifactsById,
   sourcesById,
@@ -144,9 +161,17 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
   onOpenArtifact,
   onPlayBranchFilm,
   onPlayPersonFilm,
+  onTrackEvent,
 }) => {
   const { lang } = useLanguage();
-  const [open, setOpen] = useState(false);
+  const { site, treeScopes, branches, getStarterPrompts } = useArchiveConfig();
+  const archivistName = getArchivistName(site, lang);
+  const archivistRole =
+    lang === 'nl'
+      ? site.archivist?.roleNl || 'Familie-archivaris'
+      : site.archivist?.roleEn || 'Family Archivist';
+  const archivistAvatar = site.archivist?.avatarUrl || '/archivist-avatar.svg';
+  const [open, setOpen] = useState(initialOpen);
   const [expanded, setExpanded] = useState(false);
   const [panelView, setPanelView] = useState<'chat' | 'voice'>('chat');
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
@@ -160,6 +185,9 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [pendingAttachments, setPendingAttachments] = useState<ArchivistAttachment[]>([]);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
 
   // Model & reasoning strength state (synced with GET /api/archivist/models + localStorage)
   const [modelsConfig, setModelsConfig] = useState<ArchivistModelsResponse>(DEFAULT_MODELS_FALLBACK);
@@ -174,15 +202,29 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(() => {
     try {
       const rawV2 = localStorage.getItem(MODEL_PREFS_KEY);
-      const saved = JSON.parse(rawV2 || localStorage.getItem(LEGACY_MODEL_PREFS_KEY) || '{}') as {
-        reasoningEffort?: string;
-      };
+      const savedV2 = rawV2 ? (JSON.parse(rawV2) as { reasoningEffort?: string }) : null;
       if (
-        saved.reasoningEffort === 'low' ||
-        saved.reasoningEffort === 'medium' ||
-        saved.reasoningEffort === 'high'
+        savedV2?.reasoningEffort === 'low' ||
+        savedV2?.reasoningEffort === 'medium' ||
+        savedV2?.reasoningEffort === 'high'
       ) {
-        return saved.reasoningEffort;
+        return savedV2.reasoningEffort;
+      }
+      // Migrate reasoningEffort from v1 when v2 is absent (leaving model on the new Sonnet 5.6 default)
+      if (!rawV2) {
+        const rawV1 = localStorage.getItem(LEGACY_MODEL_PREFS_KEY);
+        const savedV1 = rawV1 ? (JSON.parse(rawV1) as { reasoningEffort?: string }) : null;
+        if (
+          savedV1?.reasoningEffort === 'low' ||
+          savedV1?.reasoningEffort === 'medium' ||
+          savedV1?.reasoningEffort === 'high'
+        ) {
+          localStorage.setItem(
+            MODEL_PREFS_KEY,
+            JSON.stringify({ reasoningEffort: savedV1.reasoningEffort }),
+          );
+          return savedV1.reasoningEffort;
+        }
       }
     } catch {
       // ignore
@@ -197,6 +239,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
   const [liveTranscript, setLiveTranscript] = useState('');
   const [voiceMuted, setVoiceMuted] = useState(false);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [loadingSpeechMsgId, setLoadingSpeechMsgId] = useState<string | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -208,13 +251,19 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
   const voiceLoopActiveRef = useRef(false);
   const voiceCancelledRef = useRef(false);
   const abortCtrlRef = useRef<AbortController | null>(null);
+  const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const ttsAbortRef = useRef<AbortController | null>(null);
+  const ttsCacheRef = useRef<Map<string, string>>(new Map());
   const activeConvIdRef = useRef(conversationId);
   activeConvIdRef.current = conversationId;
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
   const deletedConvIdsRef = useRef<Set<string>>(new Set());
 
-  const safeAllowedTrees = allowedTrees ?? TREE_SCOPES;
+  const safeAllowedTrees = useMemo(
+    () => allowedTrees ?? treeScopes.map((scope) => scope.id),
+    [allowedTrees, treeScopes],
+  );
 
   const archiveLookup = useMemo<ArchiveLookupContext>(() => {
     const pdfById = new Map<string, PdfDossier>();
@@ -241,54 +290,31 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
     };
   }, [peopleById, artifactsById, sourcesById, pdfDossiers]);
 
-  // Namespace localStorage cache per immutable viewer email + allowedTrees so switching accounts
+  // Namespace localStorage cache per viewer + allowedTrees so switching accounts
   // on a shared family device never leaks another member's cached chats.
   const localCacheKey = useMemo(() => {
-    const scope = [...safeAllowedTrees].sort().join(',');
-    const who = (viewerEmail || 'demo').trim().toLowerCase().replace(/[^a-z0-9@._-]+/g, '_');
-    return `${LOCAL_CACHE_PREFIX}_${who}_${scope}`;
+    const email = viewerEmail?.trim().toLowerCase();
+    if (!email) return null;
+    const scopes = [...safeAllowedTrees].sort();
+    return LOCAL_CACHE_PREFIX + '_' + encodeURIComponent(JSON.stringify([email, scopes]));
   }, [viewerEmail, safeAllowedTrees]);
+
+  // Ignore late history responses after logout, unmount or a viewer change.
+  const activeCacheKey = useRef(localCacheKey);
+  useEffect(() => {
+    activeCacheKey.current = localCacheKey;
+    return () => { activeCacheKey.current = null; };
+  }, [localCacheKey]);
 
   const firstName = useMemo(() => {
     const clean = (viewerName || '').trim().split(/\s+/)[0];
     return clean || (lang === 'nl' ? 'familie' : 'family');
   }, [viewerName, lang]);
 
-  const starterPrompts = useMemo(() => {
-    const has = (scope: TreeScopeId) => safeAllowedTrees.includes(scope);
-    const list: { nl: string; en: string }[] = [];
-    if (activePersonName) {
-      list.push({
-        nl: `Vertel mij alles over ${activePersonName}`,
-        en: `Tell me everything about ${activePersonName}`,
-      });
-    }
-    if (has('van-der-meer')) {
-      list.push({
-        nl: 'Wat schreef Hendrik van der Meer in 1954 in het Haarlemse werfboek?',
-        en: 'What did Hendrik van der Meer record in the Haarlem shipyard ledger in 1954?',
-      });
-    }
-    if (has('de-vries')) {
-      list.push({
-        nl: 'Wat laat de waterkaart van Pieter de Vries uit 1961 bij Zwolle zien?',
-        en: 'What does Pieter de Vries’s 1961 water chart show near Zwolle?',
-      });
-    }
-    if (has('jansen')) {
-      list.push({
-        nl: 'Welke bloem tekende Anna Jansen in 1968 in haar Delftse plantenfolio?',
-        en: 'Which flower did Anna Jansen draw in her 1968 botanical folio in Delft?',
-      });
-    }
-    if (has('bakker')) {
-      list.push({
-        nl: 'Hoe is Lucas van der Meer verwant aan Clara Bakker?',
-        en: 'How is Lucas van der Meer related to Clara Bakker?',
-      });
-    }
-    return list.slice(0, 4);
-  }, [safeAllowedTrees, activePersonName]);
+  const starterPrompts = useMemo(
+    () => getStarterPrompts(safeAllowedTrees, activePersonName, lang),
+    [getStarterPrompts, safeAllowedTrees, activePersonName, lang],
+  );
 
   // Pre-warm speech synthesis voices & fetch live available models
   useEffect(() => {
@@ -370,7 +396,9 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
         if (Array.isArray(data.conversations)) {
           setConversations(data.conversations);
           try {
-            localStorage.setItem(localCacheKey, JSON.stringify(data.conversations.slice(0, 30)));
+            if (localCacheKey && activeCacheKey.current === localCacheKey) {
+              localStorage.setItem(localCacheKey, JSON.stringify(data.conversations.slice(0, 30)));
+            }
           } catch {
             // ignore storage quota
           }
@@ -384,7 +412,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
       // Genuine network error: fall through to viewer-namespaced local cache
     }
     try {
-      const cached = localStorage.getItem(localCacheKey);
+      const cached = localCacheKey && localStorage.getItem(localCacheKey);
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed)) setConversations(parsed);
@@ -422,9 +450,25 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
 
   // Stop speech/mic cleanly on unmount or close
   const stopSpeaking = useCallback(() => {
+    if (ttsAbortRef.current) {
+      ttsAbortRef.current.abort();
+      ttsAbortRef.current = null;
+    }
+    if (ttsAudioRef.current) {
+      try {
+        ttsAudioRef.current.onended = null;
+        ttsAudioRef.current.onerror = null;
+        ttsAudioRef.current.pause();
+        ttsAudioRef.current.currentTime = 0;
+      } catch {
+        // ignore
+      }
+      ttsAudioRef.current = null;
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
+    setLoadingSpeechMsgId(null);
     setSpeakingMsgId(null);
     setVoicePhase((p) => (p === 'speaking' ? 'idle' : p));
   }, []);
@@ -458,11 +502,16 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
   }, [stopListening, stopSpeaking]);
 
   useEffect(() => {
+    const cache = ttsCacheRef.current;
     return () => {
       voiceLoopActiveRef.current = false;
       stopListening();
       stopSpeaking();
       abortCtrlRef.current?.abort();
+      for (const objUrl of cache.values()) {
+        URL.revokeObjectURL(objUrl);
+      }
+      cache.clear();
     };
   }, [stopListening, stopSpeaking]);
 
@@ -499,6 +548,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
         id: m.id,
         role: m.role,
         text: m.text,
+        attachments: m.attachments,
         blocks: m.blocks,
         citations: m.citations,
         sources: m.sources,
@@ -509,7 +559,9 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
         createdAt: m.createdAt,
       }));
       try {
-        localStorage.setItem(`${localCacheKey}_msg_${convId}`, JSON.stringify(compact));
+        if (localCacheKey && activeCacheKey.current === localCacheKey) {
+          localStorage.setItem(`${localCacheKey}_msg_${convId}`, JSON.stringify(compact));
+        }
       } catch {
         // ignore
       }
@@ -563,7 +615,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
       // Genuine network error: fallback to viewer-namespaced localStorage
     }
     try {
-      const raw = localStorage.getItem(`${localCacheKey}_msg_${id}`);
+      const raw = localCacheKey && localStorage.getItem(`${localCacheKey}_msg_${id}`);
       if (raw) {
         const cleanMsgs = sanitizeMessages(JSON.parse(raw));
         const found = conversations.find((c) => c.id === id);
@@ -626,7 +678,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
     deletedConvIdsRef.current.add(id);
     setConversations((prev) => (prev ?? []).filter((c) => c.id !== id));
     try {
-      localStorage.removeItem(`${localCacheKey}_msg_${id}`);
+      if (localCacheKey) localStorage.removeItem(`${localCacheKey}_msg_${id}`);
     } catch {
       // ignore
     }
@@ -663,6 +715,8 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
     setConversationTitle('');
     setMessages([]);
     setInput('');
+    setPendingAttachments([]);
+    setAttachmentError(null);
     setPanelView('chat');
     window.setTimeout(() => inputRef.current?.focus(), 100);
   }, [stopListening, stopSpeaking]);
@@ -674,47 +728,194 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
   }, [startNewChat]);
 
   const speakText = useCallback(
-    (msgId: string, rawText: string, onComplete?: () => void) => {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window) || voiceMuted) {
+    async (msgId: string, rawText: string, onComplete?: () => void) => {
+      if (typeof window === 'undefined' || voiceMuted) {
         onComplete?.();
         return;
       }
-      window.speechSynthesis.cancel();
+      stopSpeaking();
       const plain = toSpokenPlainText(rawText);
       if (!plain) {
         onComplete?.();
         return;
       }
-      const utter = new SpeechSynthesisUtterance(plain);
-      utter.lang = lang === 'nl' ? 'nl-NL' : 'en-US';
-      const best = pickBestVoice(lang);
-      if (best) utter.voice = best;
-      utter.rate = 1.02;
-      utter.pitch = 0.96;
-      setSpeakingMsgId(msgId);
-      setVoicePhase('speaking');
-      utter.onend = () => {
-        setSpeakingMsgId(null);
-        setVoicePhase('idle');
+
+      const playWavUrl = (url: string): Promise<boolean> =>
+        new Promise((resolve) => {
+          const audio = new Audio(url);
+          ttsAudioRef.current = audio;
+          setLoadingSpeechMsgId(null);
+          setSpeakingMsgId(msgId);
+          setVoicePhase('speaking');
+          audio.onended = () => {
+            if (ttsAudioRef.current === audio) ttsAudioRef.current = null;
+            setSpeakingMsgId(null);
+            setVoicePhase('idle');
+            onComplete?.();
+            resolve(true);
+          };
+          audio.onerror = () => {
+            if (ttsAudioRef.current === audio) ttsAudioRef.current = null;
+            setSpeakingMsgId(null);
+            setVoicePhase('idle');
+            resolve(false);
+          };
+          audio.play().catch(() => {
+            if (ttsAudioRef.current === audio) ttsAudioRef.current = null;
+            setSpeakingMsgId(null);
+            setVoicePhase('idle');
+            resolve(false);
+          });
+        });
+
+      const cacheKey = `${msgId}:${lang}`;
+      const cachedUrl = ttsCacheRef.current.get(cacheKey);
+      if (cachedUrl) {
+        const played = await playWavUrl(cachedUrl);
+        if (played) return;
+      }
+
+      const ctrl = new AbortController();
+      ttsAbortRef.current = ctrl;
+      setLoadingSpeechMsgId(msgId);
+
+      try {
+        const res = await fetch('/api/archivist/tts', {
+          method: 'POST',
+          credentials: 'same-origin',
+          signal: ctrl.signal,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: plain, lang }),
+        });
+        if (!res.ok) throw new Error('TTS unavailable');
+        const blob = await res.blob();
+        if (ctrl.signal.aborted) return;
+        const objUrl = URL.createObjectURL(blob);
+        ttsCacheRef.current.set(cacheKey, objUrl);
+        if (ttsAbortRef.current === ctrl) ttsAbortRef.current = null;
+        const played = await playWavUrl(objUrl);
+        if (played) return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') {
+          return;
+        }
+        // Silent last-resort fallback to browser speechSynthesis
+        if (ttsAbortRef.current === ctrl) ttsAbortRef.current = null;
+        setLoadingSpeechMsgId(null);
+        if ('speechSynthesis' in window) {
+          window.speechSynthesis.cancel();
+          const utter = new SpeechSynthesisUtterance(plain);
+          utter.lang = lang === 'nl' ? 'nl-NL' : 'en-US';
+          const best = pickBestVoice(lang);
+          if (best) utter.voice = best;
+          utter.rate = 1.02;
+          utter.pitch = 0.96;
+          setSpeakingMsgId(msgId);
+          setVoicePhase('speaking');
+          utter.onend = () => {
+            setSpeakingMsgId(null);
+            setVoicePhase('idle');
+            onComplete?.();
+          };
+          utter.onerror = () => {
+            setSpeakingMsgId(null);
+            setVoicePhase('idle');
+          };
+          window.speechSynthesis.speak(utter);
+          return;
+        }
         onComplete?.();
-      };
-      utter.onerror = () => {
-        setSpeakingMsgId(null);
-        setVoicePhase('idle');
-      };
-      window.speechSynthesis.speak(utter);
+      }
     },
-    [lang, voiceMuted],
+    [lang, stopSpeaking, voiceMuted],
   );
 
-  // Stream interleaved text and tool blocks over SSE
+  const emitTelemetry = useCallback(
+    (
+      eventType: string,
+      payload?: {
+        targetType?: string;
+        targetId?: string;
+        targetLabel?: string;
+        metadata?: Record<string, unknown>;
+      },
+    ) => {
+      if (onTrackEvent) {
+        onTrackEvent(eventType, payload);
+        return;
+      }
+      try {
+        void fetch('/api/telemetry/event', {
+          method: 'POST',
+          credentials: 'same-origin',
+          keepalive: true,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            eventType,
+            targetType: payload?.targetType || '',
+            targetId: payload?.targetId || '',
+            targetLabel: payload?.targetLabel || '',
+            metadata: payload?.metadata || {},
+            path: typeof window !== 'undefined' ? window.location.pathname : '/',
+          }),
+        }).catch(() => {});
+      } catch {
+        // ignore telemetry failures
+      }
+    },
+    [onTrackEvent],
+  );
+
+  const handlePickFiles = useCallback(
+    async (files: FileList) => {
+      setAttachmentError(null);
+      const activePerson = activePersonId ? peopleById?.get(activePersonId) : undefined;
+      const treeScope = branchToTreeScope(activePerson?.branch, safeAllowedTrees, branches);
+      const fileArray = Array.from(files).slice(0, 3);
+      if (fileArray.length === 0) return;
+
+      setUploadingAttachment(true);
+      try {
+        for (const file of fileArray) {
+          const uploaded = await prepareAndUploadAttachment(file, treeScope, lang);
+          setPendingAttachments((prev) => [...prev.slice(-3), uploaded]);
+        }
+      } catch (err) {
+        setAttachmentError(
+          err instanceof Error
+            ? err.message
+            : lang === 'nl'
+              ? 'Bijlage uploaden mislukt.'
+              : 'Failed to upload attachment.',
+        );
+      } finally {
+        setUploadingAttachment(false);
+      }
+    },
+    [activePersonId, lang, peopleById, safeAllowedTrees, branches],
+  );
+
+  const handleRemoveAttachment = useCallback((attachmentId: string) => {
+    setPendingAttachments((prev) => prev.filter((a) => a.attachmentId !== attachmentId));
+  }, []);
+
+  // Core SSE streaming question sender supporting Claude.ai interleaved blocks
   const sendQuestion = useCallback(
     async (rawQ: string, opts?: { fromVoice?: boolean; baseHistory?: ArchivistMessage[] }) => {
-      const question = rawQ.trim();
+      const attachedNow = opts?.baseHistory ? [] : pendingAttachments;
+      const rawTrimmed = rawQ.trim();
+      const question =
+        rawTrimmed ||
+        (attachedNow.length > 0
+          ? lang === 'nl'
+            ? `Ik heb ${attachedNow.length === 1 ? 'een bijlage' : `${attachedNow.length} bijlagen`} toegevoegd (${attachedNow.map((a) => a.filename).join(', ')}). Kun je dit bekijken en vastleggen als suggestie voor het familiearchief?`
+            : `I attached ${attachedNow.length === 1 ? 'a file' : `${attachedNow.length} files`} (${attachedNow.map((a) => a.filename).join(', ')}). Could you review it and save a suggestion for the family archive?`
+          : '');
       if (!question || loading) return;
 
       stopSpeaking();
       setVoiceError(null);
+      setAttachmentError(null);
       const isVoice = opts?.fromVoice === true || panelView === 'voice';
       const nowIso = new Date().toISOString();
       const baseMessages = opts?.baseHistory ?? messages;
@@ -723,6 +924,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
         id: `u-${Date.now()}`,
         role: 'user',
         text: question,
+        attachments: attachedNow.length > 0 ? attachedNow : undefined,
         createdAt: nowIso,
       };
       const asstId = `a-${Date.now() + 1}`;
@@ -762,8 +964,20 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
       userScrolledUpRef.current = false;
       setMessages([...nextHistory, placeholderAsst]);
       setInput('');
+      if (attachedNow.length > 0) setPendingAttachments([]);
       setLoading(true);
       if (isVoice) setVoicePhase('thinking');
+
+      emitTelemetry('archivist_chat', {
+        targetType: activePersonId ? 'person' : 'chat',
+        targetId: activePersonId || startedConvId,
+        targetLabel: question.slice(0, 80),
+        metadata: {
+          model: isVoice ? modelsConfig.defaultVoiceModel : selectedModelId,
+          reasoningEffort: isVoice ? 'low' : reasoningEffort,
+          attachmentCount: attachedNow.length,
+        },
+      });
 
       const ctrl = new AbortController();
       abortCtrlRef.current = ctrl;
@@ -786,6 +1000,14 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
             reasoningEffort: isVoice ? 'low' : reasoningEffort,
             conversationId,
             activePersonId: activePersonId || undefined,
+            attachments:
+              attachedNow.length > 0
+                ? attachedNow.map((a) => ({
+                    attachmentId: a.attachmentId,
+                    filename: a.filename,
+                    mimeType: a.mimeType,
+                  }))
+                : undefined,
             history: nextHistory.slice(-8).map((m) => ({
               role: m.role,
               text: getMessageCombinedText(m).slice(0, 900),
@@ -1198,10 +1420,13 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
       activePersonId,
       conversationId,
       conversationTitle,
+      emitTelemetry,
       lang,
       loading,
       messages,
+      modelsConfig.defaultVoiceModel,
       panelView,
+      pendingAttachments,
       persistConversation,
       reasoningEffort,
       selectedModelId,
@@ -1459,6 +1684,10 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
       stopListening();
       stopSpeaking();
       setPanelView('voice');
+      emitTelemetry('archivist_voice', {
+        targetType: activePersonId ? 'person' : 'voice',
+        targetId: activePersonId || activeConvIdRef.current,
+      });
       void realtimeVoice.start();
     }
   };
@@ -1538,11 +1767,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
         <div
           role="dialog"
           aria-modal="true"
-          aria-label={
-            lang === 'nl'
-              ? 'Familiearchivaris'
-              : 'Family Archivist'
-          }
+          aria-label={`${archivistName} — ${archivistRole}`}
           className={`fixed z-[60] flex overflow-hidden bg-[#FAF9F5] text-[#1C1A17] transition-all duration-200 ${
             expanded
               ? 'inset-0 sm:inset-4 sm:rounded-3xl sm:border sm:border-[#DFD9CE] sm:shadow-[0_28px_80px_rgba(20,18,15,0.28)]'
@@ -1597,8 +1822,9 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="relative shrink-0">
                     <img
-                      src="/archivist-avatar.svg"
-                      alt={lang === 'nl' ? 'Archivaris' : 'Archivist'}
+                      src={archivistAvatar}
+                      alt={archivistName}
+                      decoding="async"
                       className="w-8 h-8 rounded-full object-cover ring-1 ring-[#DFC097]"
                     />
                     <span
@@ -1617,7 +1843,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="font-serif-editorial text-[15.5px] font-medium text-[#1C1A17] whitespace-nowrap">
-                        {lang === 'nl' ? 'Archivaris' : 'Archivist'}
+                        {archivistName}
                       </span>
                       {conversationTitle && safeMessages.length > 0 ? (
                         <>
@@ -1630,7 +1856,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                         <>
                           <span className="hidden sm:inline text-[#CFC8BC]">·</span>
                           <span className="hidden sm:inline text-[12.5px] text-[#7D776D] whitespace-nowrap">
-                            {lang === 'nl' ? 'Familiearchief' : 'Family archive'}
+                            {archivistRole}
                           </span>
                         </>
                       )}
@@ -1722,7 +1948,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                 onEndVoice={toggleVoiceConversation}
               />
             ) : (
-              /* VIEW 2: CHAT + AUTO-GROWING COMPOSER */
+              /* VIEW 2: CLAUDE.AI EDITORIAL CHAT + AUTO-GROWING COMPOSER */
               <>
                 <div
                   ref={scrollRef}
@@ -1731,11 +1957,12 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                 >
                   <div className="max-w-[680px] mx-auto">
                     {safeMessages.length === 0 ? (
-                      /* Empty conversation */
+                      /* Calm Claude.ai Empty State */
                       <div className="pt-6 sm:pt-12 pb-6 flex flex-col items-center text-center">
                         <img
-                          src="/archivist-avatar.svg"
-                          alt={lang === 'nl' ? 'Archivaris' : 'Archivist'}
+                          src={archivistAvatar}
+                          alt={archivistName}
+                          decoding="async"
                           className="w-16 h-16 rounded-full object-cover ring-2 ring-[#DFC097] shadow-sm mb-4"
                         />
                         <h2 className="font-serif-editorial text-[26px] sm:text-[30px] font-normal tracking-tight text-[#1C1A17] leading-tight">
@@ -1765,6 +1992,27 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                             );
                           })}
                         </div>
+
+                        {/* Quick discovery pill for sharing corrections, memories, or documents */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInput(
+                              lang === 'nl'
+                                ? 'Ik wil graag een correctie, herinnering of document doorgeven voor het archief: '
+                                : "I'd like to share a correction, memory, or document for the archive: ",
+                            );
+                            window.setTimeout(() => inputRef.current?.focus(), 40);
+                          }}
+                          className="mt-4 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#F3F1EB] hover:bg-[#EAE6DC] border border-[#E3DDD1] text-[12.5px] font-medium text-[#3A352E] transition-colors"
+                        >
+                          <FilePlus2 className="w-3.5 h-3.5 text-[#1F514C] shrink-0" />
+                          <span>
+                            {lang === 'nl'
+                              ? 'Correctie of document doorgeven'
+                              : 'Share a correction or document'}
+                          </span>
+                        </button>
                       </div>
                     ) : (
                       /* Message Stream */
@@ -1772,8 +2020,31 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                         {safeMessages.map((m, idx) =>
                           m.role === 'user' ? (
                             <div key={m.id} className="flex justify-end">
-                              <div className="max-w-[85%] rounded-[20px] bg-[#F1EFE9] text-[#1C1A17] px-4 py-2.5 text-[14.5px] leading-relaxed whitespace-pre-wrap border border-[#E7E3D8]/70">
-                                {m.text}
+                              <div className="max-w-[85%] rounded-[20px] bg-[#F1EFE9] text-[#1C1A17] px-4 py-2.5 text-[14.5px] leading-relaxed whitespace-pre-wrap border border-[#E7E3D8]/70 space-y-2">
+                                {(m.attachments ?? []).length > 0 && (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {(m.attachments ?? []).map((att) => (
+                                      <span
+                                        key={att.attachmentId}
+                                        className="inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-xl bg-white/90 border border-[#E2DDD2] text-[12px] text-[#2B2723] max-w-[220px]"
+                                      >
+                                        {att.previewUrl ? (
+                                          <img
+                                            src={att.previewUrl}
+                                            alt={att.filename}
+                                            loading="lazy"
+                                            decoding="async"
+                                            className="w-5 h-5 rounded object-cover border border-[#DFD9CE] shrink-0"
+                                          />
+                                        ) : (
+                                          <FileText className="w-3.5 h-3.5 text-[#8A5A2B] shrink-0" />
+                                        )}
+                                        <span className="truncate font-medium">{att.filename}</span>
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                                <div>{m.text}</div>
                               </div>
                             </div>
                           ) : (
@@ -1784,13 +2055,14 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                               nav={navHandlers}
                               archive={archiveLookup}
                               isSpeaking={speakingMsgId === m.id}
+                              isLoadingSpeech={loadingSpeechMsgId === m.id}
                               copied={copiedId === m.id}
                               canRegenerate={!loading && idx > 0}
                               onCopy={() => copyMessage(m)}
                               onToggleSpeak={() =>
-                                speakingMsgId === m.id
+                                speakingMsgId === m.id || loadingSpeechMsgId === m.id
                                   ? stopSpeaking()
-                                  : speakText(m.id, getMessageCombinedText(m))
+                                  : void speakText(m.id, getMessageCombinedText(m))
                               }
                               onRegenerate={() => handleRegenerate(idx)}
                             />
@@ -1801,7 +2073,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                   </div>
                 </div>
 
-                {/* Auto-Growing Multi-Line Composer with Model & Reasoning Strength Selector */}
+                {/* Auto-Growing Multi-Line Composer with Model, Reasoning Strength & Attachments */}
                 <AutoGrowComposer
                   value={input}
                   onChange={setInput}
@@ -1821,6 +2093,12 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                   reasoningEffort={reasoningEffort}
                   onSelectModel={handleSelectModel}
                   onSelectReasoning={handleSelectReasoning}
+                  attachments={pendingAttachments}
+                  uploadingAttachment={uploadingAttachment}
+                  attachmentError={attachmentError}
+                  onClearAttachmentError={() => setAttachmentError(null)}
+                  onPickFiles={(files) => void handlePickFiles(files)}
+                  onRemoveAttachment={handleRemoveAttachment}
                 />
               </>
             )}
@@ -1834,14 +2112,15 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
           type="button"
           onClick={openFreshChat}
           aria-expanded={open}
-          aria-label={lang === 'nl' ? 'Vraag de archivaris' : 'Ask the archivist'}
-          title={lang === 'nl' ? 'Vraag de archivaris' : 'Ask the archivist'}
+          aria-label={lang === 'nl' ? `Vraag ${archivistName}` : `Ask ${archivistName}`}
+          title={lang === 'nl' ? `Vraag ${archivistName}` : `Ask ${archivistName}`}
           className={`fixed z-40 ${launcherPosition} group flex h-11 w-11 items-center justify-center gap-2.5 sm:h-auto sm:w-auto sm:justify-start sm:pl-1.5 sm:pr-4 sm:py-1.5 rounded-full bg-[#1B1917] text-[#FAF8F3] shadow-[0_10px_28px_rgba(27,25,23,0.34)] hover:bg-[#272421] hover:shadow-[0_14px_34px_rgba(27,25,23,0.42)] active:scale-[0.98] transition-all duration-200 border border-white/10`}
         >
           <span className="relative flex shrink-0">
             <img
-              src="/archivist-avatar.svg"
-              alt={lang === 'nl' ? 'Archivaris' : 'Archivist'}
+              src={archivistAvatar}
+              alt={archivistName}
+              decoding="async"
               className="w-9 h-9 rounded-full object-cover ring-2 ring-[#D96B3B] group-hover:ring-[#E88456] transition-all"
             />
             <span
@@ -1850,7 +2129,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
             />
           </span>
           <span className="hidden sm:inline text-[14px] font-semibold tracking-tight whitespace-nowrap">
-            {lang === 'nl' ? 'Vraag de archivaris' : 'Ask the archivist'}
+            {lang === 'nl' ? `Vraag ${archivistName}` : `Ask ${archivistName}`}
           </span>
         </button>
       )}

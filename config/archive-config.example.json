@@ -1,0 +1,238 @@
+{
+  "site": {
+    "titleNl": "Stamboom Van der Meer & De Vries (Demo)",
+    "titleEn": "Van der Meer & De Vries Family Archive (Demo)",
+    "shortTitleNl": "Stamboom",
+    "shortTitleEn": "Family Tree",
+    "subtitleNl": "Een synthetisch driegeneratie-voorbeeldarchief in Haarlem, Delft en Zwolle",
+    "subtitleEn": "A synthetic three-generation starter archive across Haarlem, Delft, and Zwolle",
+    "monogram": "VD",
+    "heraldryNl": "Synthetisch voorbeeldarchief · drie generaties langs Spaarne, IJssel en Schie",
+    "heraldryEn": "Synthetic starter archive · three generations along the Spaarne, IJssel, and Schie",
+    "gedcomFilename": "van-der-meer-de-vries-demo-tree.ged",
+    "archivist": {
+      "name": "Archivaris",
+      "fullNameNl": "Familie-archivaris",
+      "fullNameEn": "Family Archivist",
+      "roleNl": "Familie-archivaris",
+      "roleEn": "Family Archivist",
+      "avatarUrl": "/archivist-avatar.svg"
+    },
+    "defaultRootId": "demo-root",
+    "theme": {
+      "bg": "#F9F8F4",
+      "surface": "#FAF9F5",
+      "ink": "#1C1A17",
+      "accent": "#1B433B",
+      "gold": "#C4A470",
+      "themeColor": "#1B433B"
+    }
+  },
+  "branches": [
+    {
+      "id": "van-der-meer",
+      "labelNl": "Van der Meer (Haarlem · Delft)",
+      "labelEn": "Van der Meer (Haarlem · Delft)",
+      "shortNl": "Van der Meer",
+      "shortEn": "Van der Meer",
+      "color": "#1B433B",
+      "accentHex": "#1B433B",
+      "tintHex": "#EEF4F1",
+      "treeScope": "van-der-meer",
+      "filmMeta": {
+        "titleNl": "De tak Van der Meer",
+        "titleEn": "The Van der Meer Lineage",
+        "subtitleNl": "Drie generaties van de Haarlemse scheepswerf aan het Spaarne tot Delft",
+        "subtitleEn": "Three generations from the Haarlem shipyard on the Spaarne to Delft",
+        "eraLabel": "1928 – 2026",
+        "corePlaceKeywords": ["haarlem", "delft"]
+      }
+    },
+    {
+      "id": "de-vries",
+      "labelNl": "De Vries (Zwolle · IJssel)",
+      "labelEn": "De Vries (Zwolle · IJssel)",
+      "shortNl": "De Vries",
+      "shortEn": "De Vries",
+      "color": "#2E4C6D",
+      "accentHex": "#2E4C6D",
+      "tintHex": "#EEF2F7",
+      "treeScope": "de-vries",
+      "filmMeta": {
+        "titleNl": "De tak De Vries",
+        "titleEn": "The De Vries Lineage",
+        "subtitleNl": "Waterbouwkunde, dijkkartering en papierrestauratie langs de IJssel",
+        "subtitleEn": "Hydraulic engineering, dyke surveys, and paper conservation along the IJssel",
+        "eraLabel": "1932 – 2026",
+        "corePlaceKeywords": ["zwolle", "delft"]
+      }
+    },
+    {
+      "id": "bakker",
+      "labelNl": "Bakker (Zwolle · Haarlem)",
+      "labelEn": "Bakker (Zwolle · Haarlem)",
+      "shortNl": "Bakker",
+      "shortEn": "Bakker",
+      "color": "#7B4F2A",
+      "accentHex": "#7B4F2A",
+      "tintHex": "#F6F0E9",
+      "treeScope": "bakker",
+      "filmMeta": {
+        "titleNl": "De tak Bakker",
+        "titleEn": "The Bakker Lineage",
+        "subtitleNl": "Textielarchieven en boekbindkunst tussen Zwolle en Haarlem",
+        "subtitleEn": "Textile archives and master bookbinding between Zwolle and Haarlem",
+        "eraLabel": "1931 – 2026",
+        "corePlaceKeywords": ["zwolle", "haarlem"]
+      }
+    },
+    {
+      "id": "jansen",
+      "labelNl": "Jansen (Delft · Zwolle)",
+      "labelEn": "Jansen (Delft · Zwolle)",
+      "shortNl": "Jansen",
+      "shortEn": "Jansen",
+      "color": "#6B3438",
+      "accentHex": "#6B3438",
+      "tintHex": "#F6ECEC",
+      "treeScope": "jansen",
+      "filmMeta": {
+        "titleNl": "De tak Jansen",
+        "titleEn": "The Jansen Lineage",
+        "subtitleNl": "Botanische aquarellen en keramiek van Delft tot Zwolle",
+        "subtitleEn": "Botanical watercolors and ceramics from Delft to Zwolle",
+        "eraLabel": "1935 – 2026",
+        "corePlaceKeywords": ["delft", "zwolle"]
+      }
+    },
+    {
+      "id": "core",
+      "labelNl": "Kernfamilie",
+      "labelEn": "Core Family",
+      "shortNl": "Familie",
+      "shortEn": "Family",
+      "color": "#4A463F",
+      "accentHex": "#4A463F",
+      "tintHex": "#F3F1EC",
+      "treeScope": "core"
+    }
+  ],
+  "tree_scopes": [
+    {
+      "id": "van-der-meer",
+      "labelNl": "Van der Meer",
+      "labelEn": "Van der Meer",
+      "shortLabelNl": "Van der Meer",
+      "shortLabelEn": "Van der Meer",
+      "descriptionNl": "Vaders kant: Haarlemse scheepswerf en Delftse bouwhistorie (demo)",
+      "descriptionEn": "Paternal side: Haarlem shipyard and Delft architectural history (demo)",
+      "color": "#1B433B",
+      "defaultRootId": "thomas-van-der-meer",
+      "branches": ["van-der-meer"],
+      "starterQuestionsNl": [
+        "Wat schreef Hendrik van der Meer in 1954 in het Haarlemse werfboek?",
+        "Hoe is Lucas van der Meer verwant aan Clara Bakker?"
+      ],
+      "starterQuestionsEn": [
+        "What did Hendrik van der Meer record in the 1954 Haarlem shipyard ledger?",
+        "How is Lucas van der Meer related to Clara Bakker?"
+      ]
+    },
+    {
+      "id": "de-vries",
+      "labelNl": "De Vries",
+      "labelEn": "De Vries",
+      "shortLabelNl": "De Vries",
+      "shortLabelEn": "De Vries",
+      "descriptionNl": "Moeders kant: Zwolle, IJssel-waterpeilen en papierrestauratie (demo)",
+      "descriptionEn": "Maternal side: Zwolle, IJssel hydraulic surveys, and paper conservation (demo)",
+      "color": "#2E4C6D",
+      "defaultRootId": "sophie-de-vries",
+      "branches": ["de-vries"],
+      "starterQuestionsNl": [
+        "Wat bracht Pieter de Vries in 1961 in kaart op de IJssel-waterkaart?"
+      ],
+      "starterQuestionsEn": [
+        "What did Pieter de Vries survey on the 1961 IJssel water chart?"
+      ]
+    },
+    {
+      "id": "bakker",
+      "labelNl": "Bakker",
+      "labelEn": "Bakker",
+      "shortLabelNl": "Bakker",
+      "shortLabelEn": "Bakker",
+      "descriptionNl": "Tak Bakker: Zwolle en Haarlem — textielarchieven en boekbindkunst (demo)",
+      "descriptionEn": "Bakker branch: Zwolle and Haarlem — textile archives and bookbinding (demo)",
+      "color": "#7B4F2A",
+      "defaultRootId": "clara-bakker",
+      "branches": ["bakker"],
+      "starterQuestionsNl": [
+        "Welke band heeft de familie met Zwolle en Haarlem?"
+      ],
+      "starterQuestionsEn": [
+        "What ties the family to Zwolle and Haarlem?"
+      ]
+    },
+    {
+      "id": "jansen",
+      "labelNl": "Jansen",
+      "labelEn": "Jansen",
+      "shortLabelNl": "Jansen",
+      "shortLabelEn": "Jansen",
+      "descriptionNl": "Tak Jansen: Delftse botanische folia en keramiek (demo)",
+      "descriptionEn": "Jansen branch: Delft botanical folios and ceramics (demo)",
+      "color": "#6B3438",
+      "defaultRootId": "anna-jansen",
+      "branches": ["jansen"],
+      "starterQuestionsNl": [
+        "Vertel over Anna Jansens botanisch folio uit Delft (1968)"
+      ],
+      "starterQuestionsEn": [
+        "Tell me about Anna Jansen's 1968 Delft botanical folio"
+      ]
+    }
+  ],
+  "perspectives": [
+    {
+      "id": "demo-root",
+      "personId": "demo-root",
+      "mode": "ancestors",
+      "labelNl": "Lucas van der Meer",
+      "labelEn": "Lucas van der Meer",
+      "subtitleNl": "3 generaties · Van der Meer, De Vries, Bakker en Jansen komen samen",
+      "subtitleEn": "3 generations · Uniting Van der Meer, De Vries, Bakker, and Jansen",
+      "requiredScopes": ["van-der-meer", "de-vries"]
+    },
+    {
+      "id": "thomas-descendants",
+      "personId": "thomas-van-der-meer",
+      "mode": "descendants",
+      "labelNl": "Thomas van der Meer (nazaten & partners)",
+      "labelEn": "Thomas van der Meer (descendants & partners)",
+      "subtitleNl": "Voorbeeld van gescheiden en hertrouwde partners met kindgroepen",
+      "subtitleEn": "Showcase of divorced and remarried partners with child attribution",
+      "requiredScopes": ["van-der-meer"]
+    },
+    {
+      "id": "hendrik-descendants",
+      "personId": "hendrik-van-der-meer",
+      "mode": "descendants",
+      "labelNl": "Hendrik van der Meer (1928–2009)",
+      "labelEn": "Hendrik van der Meer (1928–2009)",
+      "subtitleNl": "Tak Van der Meer & Bakker vanuit Haarlem",
+      "subtitleEn": "Van der Meer & Bakker branch from Haarlem",
+      "requiredScopes": ["van-der-meer"]
+    },
+    {
+      "id": "pieter-descendants",
+      "personId": "pieter-de-vries",
+      "mode": "descendants",
+      "labelNl": "Pieter de Vries (1932–2014)",
+      "labelEn": "Pieter de Vries (1932–2014)",
+      "subtitleNl": "Tak De Vries & Jansen vanuit Zwolle en Delft",
+      "subtitleEn": "De Vries & Jansen branch from Zwolle and Delft",
+      "requiredScopes": ["de-vries"]
+    }
+  ]
+}

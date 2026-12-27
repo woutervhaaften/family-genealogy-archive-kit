@@ -1,3 +1,4 @@
+import type { ArchiveBranchConfig } from './archiveConfig';
 import {
   Artifact,
   FamilyArchiveDataset,
@@ -30,69 +31,19 @@ import type {
   FilmTreeLink,
   FilmTreeNode,
 } from '../types/film';
-import curatedFilmsJson from '../data/curatedFilms.json';
-import audioManifestJson from '../data/filmAudioManifest.json';
 import { describeRelationToRoot, formatLifespan, getLinkedSources, isFormerCouple } from './treeLayout';
-import { BRANCH_PALETTE, TREE_SCOPES, pickLang, translateEventType, type TreeScopeId } from './i18n';
+import { getBranchStyle, pickLang, translateEventType } from './i18n';
 
-export { BRANCH_PALETTE };
+import {
+  BRANCH_FILM_CATALOG,
+  getBranchFilmCatalog,
+  BRANCH_PALETTE,
+  type BranchFilmMeta,
+} from './branchFilmCatalog';
+
+export { BRANCH_FILM_CATALOG, BRANCH_PALETTE };
+export type { BranchFilmMeta };
 export type { FilmBeat, FilmScene, FilmScript } from '../types/film';
-
-const CURATED = (curatedFilmsJson as unknown as CuratedFilmsFile).films;
-const CLIPS = (audioManifestJson as unknown as FilmAudioManifest).clips;
-
-export interface BranchFilmMeta {
-  branch: LineageBranch;
-  scopeId: TreeScopeId;
-  titleNl: string;
-  titleEn: string;
-  subtitleNl: string;
-  subtitleEn: string;
-  eraLabel: string;
-  accentHex: string;
-  tintHex: string;
-  corePlaceKeywords: string[];
-}
-
-const BRANCH_STORIES: Record<TreeScopeId, Pick<BranchFilmMeta, 'subtitleNl' | 'subtitleEn' | 'eraLabel' | 'corePlaceKeywords'>> = {
-  'van-der-meer': {
-    subtitleNl: 'Hendrik van der Meer en het werfboek uit Haarlem',
-    subtitleEn: 'Hendrik van der Meer and the Haarlem shipyard ledger',
-    eraLabel: '1928 – 2026',
-    corePlaceKeywords: ['haarlem'],
-  },
-  'de-vries': {
-    subtitleNl: 'Pieter de Vries brengt de waterstanden bij Zwolle in kaart',
-    subtitleEn: 'Pieter de Vries charts the water levels near Zwolle',
-    eraLabel: '1932 – 2026',
-    corePlaceKeywords: ['zwolle'],
-  },
-  bakker: {
-    subtitleNl: 'Textielarchivaris Clara en boekbinder Bram uit Zwolle',
-    subtitleEn: 'Clara the textile archivist and Bram the bookbinder in Zwolle',
-    eraLabel: '1931 – 2026',
-    corePlaceKeywords: ['zwolle'],
-  },
-  jansen: {
-    subtitleNl: 'De botanische tekeningen van Anna Jansen in Delft',
-    subtitleEn: 'Anna Jansen’s botanical drawings in Delft',
-    eraLabel: '1935 – 2026',
-    corePlaceKeywords: ['delft'],
-  },
-};
-
-export const BRANCH_FILM_CATALOG: BranchFilmMeta[] = TREE_SCOPES.map((branch) => {
-  const { labelNl, labelEn, accent, tint } = BRANCH_PALETTE[branch];
-  return {
-    branch,
-    scopeId: branch,
-    titleNl: 'De tak ' + labelNl,
-    titleEn: 'The ' + labelEn + ' Lineage',
-    accentHex: accent,
-    tintHex: tint,
-    ...BRANCH_STORIES[branch],
-  };
-});
 
 /* ------------------------------------------------------------------ */
 /* Timing                                                              */
@@ -395,12 +346,16 @@ function linkToPresent(present: Person, members: Set<string>, people: People): L
   return walk(around) ? 'kin' : 'none';
 }
 
-const PRESENT_IDS = ['demo-root', 'demo-sibling', 'demo-half-sibling'];
+function presentIds(archive: FamilyArchiveDataset): string[] {
+  const living = archive.people.filter((p) => p.isLiving);
+  const root = living.find((p) => p.id === archive.meta.defaultRootId);
+  const family = living.filter((p) => p.branch === 'core' && p !== root);
+  return (root ? [root, ...family] : family).slice(0, 3).map((p) => p.id);
+}
 
-function presentNodes(members: Set<string>, people: People, lang: Lang): FilmLegacyNode[] {
+function presentNodes(ids: string[], members: Set<string>, people: People, lang: Lang): FilmLegacyNode[] {
   const nl = lang === 'nl';
-  // Resolve only the people included in this viewer's archive.
-  return resolve(PRESENT_IDS, people).map((p) => ({
+  return resolve(ids, people).map((p) => ({
     ...personRef(p, lang),
     name: p.firstName || personName(p),
     role: nl ? 'Heden' : 'Present',
@@ -575,12 +530,12 @@ const clipKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '_');
 
 function getCuratedMap(archive: FamilyArchiveDataset): CuratedFilmsFile['films'] {
   const fromArchive = (archive as unknown as { curatedFilms?: CuratedFilmsFile['films'] }).curatedFilms;
-  return fromArchive && Object.keys(fromArchive).length > 0 ? fromArchive : CURATED;
+  return fromArchive ?? {};
 }
 
 function getClipIndex(archive: FamilyArchiveDataset): Map<string, FilmAudioManifest['clips'][string]> {
   const fromArchive = (archive as unknown as { filmAudioManifest?: FilmAudioManifest['clips'] }).filmAudioManifest;
-  const src = fromArchive && Object.keys(fromArchive).length > 0 ? fromArchive : CLIPS;
+  const src = fromArchive ?? {};
   return new Map(Object.entries(src).map(([k, v]) => [clipKey(k), v]));
 }
 
@@ -778,6 +733,7 @@ function legacyFields(
   const sourceIds = new Set(members.flatMap((p) => p.sourceIds ?? []));
   const sources = archive.sources.filter((s) => sourceIds.has(s.id));
   const memberIds = new Set(members.map((p) => p.id));
+  const presentPeople = presentIds(archive);
   const repositories = uniqueBy(
     sources.map((s) => (s.repository || '').split('(')[0].trim()).filter(Boolean),
     (r) => r
@@ -797,7 +753,7 @@ function legacyFields(
         ...partners.map((p) => ({ p, role: isFormerCouple(subject, p) ? role('Voormalig partner', 'Former partner') : role('Partner', 'Partner'), link: 'kin' as const })),
         ...children.map((p) => ({ p, role: role('Kind', 'Child'), link: 'descent' as const })),
         ...parents.map((p) => ({ p, role: role('Ouder', 'Parent'), link: 'descent' as const })),
-      ].filter(({ p }) => !PRESENT_IDS.includes(p.id)),
+      ].filter(({ p }) => !presentPeople.includes(p.id)),
       (x) => x.p.id
     )
       .slice(0, 7)
@@ -805,8 +761,8 @@ function legacyFields(
     if (children.length) stats.push({ value: children.length, label: nl ? (children.length === 1 ? 'Kind' : 'Kinderen') : children.length === 1 ? 'Child' : 'Children' });
   } else {
     // Prefer faces, then dates; spread the picks over the centuries.
-    const pool = members.filter((p) => p.portrait && p.portraitProvenance?.status === 'verified' && !PRESENT_IDS.includes(p.id));
-    const base = (pool.length >= 5 ? pool : [...pool, ...members.filter((p) => p.birthYear && !pool.includes(p) && !PRESENT_IDS.includes(p.id))]).sort(byBirth);
+    const pool = members.filter((p) => p.portrait && p.portraitProvenance?.status === 'verified' && !presentPeople.includes(p.id));
+    const base = (pool.length >= 5 ? pool : [...pool, ...members.filter((p) => p.birthYear && !pool.includes(p) && !presentPeople.includes(p.id))]).sort(byBirth);
     const n = Math.min(7, base.length);
     family = uniqueBy(
       Array.from({ length: n }, (_, i) => base[Math.floor((i * (base.length - 1)) / Math.max(1, n - 1))]),
@@ -818,7 +774,7 @@ function legacyFields(
   if (sources.length) stats.push({ value: sources.length, label: nl ? (sources.length === 1 ? 'Bron' : 'Bronnen') : sources.length === 1 ? 'Source' : 'Sources' });
   if (places) stats.push({ value: places, label: nl ? (places === 1 ? 'Plaats' : 'Plaatsen') : places === 1 ? 'Place' : 'Places' });
 
-  const present = presentNodes(memberIds, people, lang).filter((n) => n.personId !== subject?.id);
+  const present = presentNodes(presentPeople, memberIds, people, lang).filter((n) => n.personId !== subject?.id);
 
   return {
     centre: subject ? personRef(subject, lang) : { name: label, years: '', initials: label.replace(/^(De tak|The) /, '').slice(0, 1) },
@@ -880,9 +836,10 @@ export function composePersonFilm(
   sourcesById: Map<string, SourceRecord>,
   artifactsById: Map<string, Artifact>,
   rootId: string,
-  lang: Lang
+  lang: Lang,
+  branches?: readonly ArchiveBranchConfig[],
 ): FilmScript {
-  const pal = BRANCH_PALETTE[person.branch] || BRANCH_PALETTE.core;
+  const pal = getBranchStyle(person.branch, branches);
   const nl = lang === 'nl';
   const t = (a: string, b: string) => (nl ? a : b);
   const branchLabel = nl ? pal.labelNl : pal.labelEn;
@@ -1328,7 +1285,7 @@ export function composePersonFilm(
   }
 
   /* 10. Finale */
-  const relation = describeRelationToRoot(rootId, person.id, peopleById, lang);
+  const relation = describeRelationToRoot(rootId, person.id, peopleById, lang, branches);
   const root = peopleById.get(rootId);
   const related = root && root.id !== person.id && relation && relation !== branchLabel;
   const legacy: SceneDraft = {
@@ -1371,7 +1328,7 @@ export function composePersonFilm(
 /* ------------------------------------------------------------------ */
 
 /** The longest parent-to-child line inside the branch that reaches the present family, else the longest line. */
-function longestLine(members: Person[], people: People): Person[] {
+function longestLine(members: Person[], people: People, archive: FamilyArchiveDataset): Person[] {
   const inBranch = new Set(members.map((p) => p.id));
   const climb = (start: Person): Person[] => {
     const memo = new Map<string, Person[]>();
@@ -1390,7 +1347,7 @@ function longestLine(members: Person[], people: People): Person[] {
     };
     return up(start, 0);
   };
-  const fromPresent = resolve(PRESENT_IDS, people)
+  const fromPresent = resolve(presentIds(archive), people)
     .flatMap((p) => {
       // Walk up from today until the branch begins.
       const seen = new Set([p.id]);
@@ -1416,9 +1373,10 @@ function longestLine(members: Person[], people: People): Person[] {
 export function composeBranchFilm(
   branch: LineageBranch,
   archive: FamilyArchiveDataset,
-  lang: Lang
+  lang: Lang,
+  branches?: readonly ArchiveBranchConfig[],
 ): FilmScript | null {
-  const meta = BRANCH_FILM_CATALOG.find((b) => b.branch === branch);
+  const meta = getBranchFilmCatalog(branches).find((b) => b.branch === branch);
   if (!meta) return null;
   const members = archive.people.filter((p) => p.branch === branch);
   if (members.length === 0) return null;
@@ -1451,26 +1409,28 @@ export function composeBranchFilm(
     .sort((a, b) => a.year - b.year);
   const portraits = members.filter((p) => p.portrait && p.portraitProvenance?.status === 'verified').sort(byBirth);
   const years = members.map((p) => p.birthYear).filter((y): y is number => !!y);
-  const firstYear = years.length ? Math.min(...years) : Number(/\d{4}/.exec(meta.eraLabel)?.[0]);
+  const firstYear = years.length ? Math.min(...years) : Number(/\d{4}/.exec(meta.eraLabel)?.[0] ?? archive.meta.stats.earliestYear);
+  const lastYear = Number(meta.eraLabel.match(/\d{4}/g)?.pop() ?? archive.meta.stats.latestYear);
+  const eraLabel = meta.eraLabel || [firstYear, lastYear].filter(Boolean).join(' – ');
   const sourceTotal = new Set(members.flatMap((p) => p.sourceIds)).size;
 
   const title: SceneDraft = {
     sceneType: 'chapter_title',
     mood: 'dramatic',
     chapterLabel: t('Proloog', 'Prologue'),
-    eyebrow: `${t('Familiedocumentaire', 'Family documentary')} · ${meta.eraLabel}`,
+    eyebrow: `${t('Familiedocumentaire', 'Family documentary')} · ${eraLabel}`,
     headline: label,
     subline: nl ? meta.subtitleNl : meta.subtitleEn,
     imageUrl: heroPlaces[0]?.heroImageUrl ?? artifacts[0]?.imageUrl,
     yearStart: firstYear,
-    yearEnd: Number(meta.eraLabel.match(/\d{4}/g)?.pop() ?? 2026),
+    yearEnd: lastYear,
     say: [
       ['narrator_main', `${nl ? meta.subtitleNl : meta.subtitleEn}.`],
       ['narrator_female', t(`${members.length} mensen in deze tak, teruggevonden in ${sourceTotal} bronnen.`, `${members.length} people in this branch, traced through ${sourceTotal} sources.`)],
     ],
   };
 
-  const line = longestLine(members, people);
+  const line = longestLine(members, people, archive);
   const wanted = Math.min(6, line.length);
   // Oldest first; consecutive picks stay parent and child as far as six nodes allow.
   const climbers = line.length <= 6 ? line : [line[0], ...line.slice(line.length - wanted + 1)];
@@ -1675,7 +1635,7 @@ export function composeBranchFilm(
     chapterLabel: t('Slot', 'Epilogue'),
     eyebrow: t('Verbonden met het heden', 'Connected to the present'),
     headline: label,
-    subline: meta.eraLabel,
+    subline: eraLabel,
     ...legacyFields(undefined, members, archive, people, lang, label),
     say: [['narrator_main', t(`${label}. ${members.length} namen, bewaard in het familiearchief.`, `${label}. ${members.length} names, kept in the family archive.`)]],
   };
@@ -1685,7 +1645,7 @@ export function composeBranchFilm(
     id: `film-branch-${branch}`,
     kind: 'branch',
     title: label,
-    subtitle: `${meta.eraLabel} · ${members.length} ${t('personen', 'people')}`,
+    subtitle: `${eraLabel} · ${members.length} ${t('personen', 'people')}`,
     branchLabel: label,
     accentHex: meta.accentHex,
     tintHex: meta.tintHex,

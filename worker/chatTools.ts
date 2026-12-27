@@ -1,5 +1,5 @@
 /**
- * Agentic Genealogy Tools for the AI Family Archivist.
+ * Genealogy tools for the Archivist.
  *
  * SECURITY INVARIANT:
  *   Every tool operates EXCLUSIVELY on `filteredArchive` (produced by
@@ -8,7 +8,8 @@
  *   `allowed.peopleById` / `allowed.*` before reading any field.
  */
 
-import type { TreeScope } from './treeFilter';
+import { branchToTreeScope, type TreeScope } from './treeFilter';
+import { createContributionRecord } from './contributions';
 import {
   bm25SearchArchive,
   fts5SearchChunks,
@@ -61,6 +62,10 @@ export interface ToolExecutionContext {
   lang: ChatLang;
   activePersonId?: string | null;
   citations?: CitationRegistry;
+  viewerEmail?: string;
+  viewerName?: string;
+  viewerRole?: string;
+  conversationId?: string;
 }
 
 export interface ToolExecutionResult {
@@ -80,7 +85,8 @@ export type GenealogyToolName =
   | 'search_sources_and_documents'
   | 'read_document_content'
   | 'query_family_tree'
-  | 'get_place_history';
+  | 'get_place_history'
+  | 'submit_archive_suggestion';
 
 function formatYears(p: ArchivePerson): string {
   const b = p.birthYear || (p.birthDate ? String(p.birthDate).slice(0, 4) : '');
@@ -228,6 +234,14 @@ export function getToolRunningLabel(name: string, args: Record<string, unknown>,
               ? `Exploring place history for ${shortQ}…`
               : 'Exploring place history…',
       };
+    case 'submit_archive_suggestion':
+      return {
+        query: String(args.title || args.person_name || '').trim(),
+        label:
+          lang === 'nl'
+            ? 'Suggestie vastleggen voor beoordeling…'
+            : 'Recording suggestion for review…',
+      };
     default:
       return {
         query: q,
@@ -270,6 +284,8 @@ export function getToolDoneLabel(name: string, args: Record<string, unknown>, la
       return withSubject(lang === 'nl' ? 'Stamboom geanalyseerd' : 'Analyzed family tree');
     case 'get_place_history':
       return withSubject(lang === 'nl' ? 'Plaatsgeschiedenis' : 'Place history');
+    case 'submit_archive_suggestion':
+      return lang === 'nl' ? 'Suggestie opgeslagen voor beoordeling' : 'Suggestion saved for review';
     default:
       return withSubject(lang === 'nl' ? 'Archief geraadpleegd' : 'Consulted archive');
   }
@@ -1715,6 +1731,116 @@ async function execQueryFamilyTree(
   };
 }
 
+// ---------------------------------------------------------------------------
+// Tool 8: submit_archive_suggestion (queues family suggestion in Admin Review Inbox)
+// ---------------------------------------------------------------------------
+async function execSubmitArchiveSuggestion(
+  ctx: ToolExecutionContext,
+  args: Record<string, unknown>,
+): Promise<ToolExecutionResult> {
+  if (!ctx.viewerEmail) {
+    return {
+      resultForLlm: 'ERROR: Viewer identity unavailable for submitting suggestions.',
+      count: 0,
+      summary: ctx.lang === 'nl' ? 'Kon suggestie niet opslaan' : 'Could not save suggestion',
+      previewItems: [],
+      discoveredSources: [],
+      discoveredPeople: [],
+      discoveredArtifacts: [],
+    };
+  }
+
+  const personIdRaw = String(args.person_id || '').trim();
+  const personNameRaw = String(args.person_name || '').trim();
+  const matchedPerson = personIdRaw
+    ? resolvePersonInAllowed(ctx, personIdRaw, true)
+    : personNameRaw
+      ? resolvePersonInAllowed(ctx, personNameRaw, false)
+      : null;
+
+  const allowedSet = new Set<string>(ctx.allowedTrees);
+  let treeScope = String(args.tree_scope || '').trim();
+  if (!treeScope || !allowedSet.has(treeScope)) {
+    const personScope = matchedPerson ? branchToTreeScope(matchedPerson.branch, ctx.filtered.config) : null;
+    if (personScope && personScope !== 'core' && allowedSet.has(personScope)) {
+      treeScope = personScope;
+    } else {
+      treeScope = ctx.allowedTrees[0] || '';
+    }
+  }
+
+  const title = String(args.title || '').trim().slice(0, 180);
+  const summaryText = String(args.summary || '').trim().slice(0, 4000);
+  const category = String(args.category || 'correction').trim();
+  const attachmentId = String(args.attachment_id || '').trim();
+  const sourceContext = String(args.source_context || '').trim();
+  const proposedChanges =
+    args.proposed_changes && typeof args.proposed_changes === 'object' && !Array.isArray(args.proposed_changes)
+      ? (args.proposed_changes as Record<string, unknown>)
+      : {};
+
+  const res = await createContributionRecord(
+    ctx.env.DB,
+    {
+      email: ctx.viewerEmail,
+      name: ctx.viewerName || ctx.viewerEmail,
+      role: ctx.viewerRole || 'member',
+      allowedTrees: ctx.allowedTrees,
+    },
+    {
+      category,
+      treeScope,
+      personId: matchedPerson?.id || '',
+      personName: matchedPerson?.displayName || personNameRaw,
+      title,
+      summary: summaryText,
+      proposedChanges,
+      sourceContext,
+      attachmentId,
+      via: 'archivist',
+      conversationId: ctx.conversationId || '',
+    },
+  );
+
+  if (!res.ok) {
+    return {
+      resultForLlm: `SUGGESTION_FAILED: ${res.error}`,
+      count: 0,
+      summary: ctx.lang === 'nl' ? 'Kon suggestie niet vastleggen' : 'Could not record suggestion',
+      previewItems: [],
+      discoveredSources: [],
+      discoveredPeople: [],
+      discoveredArtifacts: [],
+    };
+  }
+
+  const cid = String(res.contribution.id || '');
+  return {
+    resultForLlm: `SUGGESTION_QUEUED [id=${cid}, status=pending, tree_scope=${treeScope}]: "${title}". Tell the user warmly that their suggestion has been recorded in the administrator's review inbox (pending administrator approval) — NEVER claim the live archive has already been modified!`,
+    count: 1,
+    summary:
+      ctx.lang === 'nl'
+        ? `Opgeslagen voor beoordeling: “${title}”`
+        : `Saved for review: “${title}”`,
+    previewItems: [
+      {
+        kind: 'document',
+        id: cid,
+        title,
+        subtitle:
+          ctx.lang === 'nl'
+            ? 'In afwachting van goedkeuring door de beheerder'
+            : 'Pending administrator approval',
+      },
+    ],
+    discoveredSources: [],
+    discoveredPeople: matchedPerson
+      ? [{ id: matchedPerson.id, displayName: matchedPerson.displayName || matchedPerson.id, years: formatYears(matchedPerson) || undefined, branch: matchedPerson.branch }]
+      : [],
+    discoveredArtifacts: [],
+  };
+}
+
 export async function executeGenealogyTool(
   ctx: ToolExecutionContext,
   name: string,
@@ -1735,6 +1861,8 @@ export async function executeGenealogyTool(
       return execQueryFamilyTree(ctx, args);
     case 'get_place_history':
       return execPlaceHistory(ctx, args);
+    case 'submit_archive_suggestion':
+      return execSubmitArchiveSuggestion(ctx, args);
     default:
       return {
         resultForLlm: `UNKNOWN_TOOL("${name}")`,
@@ -1804,7 +1932,7 @@ export const ANTHROPIC_TOOLS = [
   {
     name: 'search_sources_and_documents',
     description:
-      'Deep search across all 6,730 institutional sources, 62 PDF dossiers, 1,907 artifacts, and 428 transcribed PDFs/books/wartime letters/audio transcripts (D1 FTS5). Returns IDs & titles you can pass to read_document_content.',
+      'Deep search across institutional sources, PDF dossiers, artifacts, and transcribed documents and audio (D1 FTS5). Returns IDs & titles you can pass to read_document_content.',
     input_schema: {
       type: 'object',
       properties: {
@@ -1867,6 +1995,30 @@ export const ANTHROPIC_TOOLS = [
       required: ['place'],
     },
   },
+  {
+    name: 'submit_archive_suggestion',
+    description:
+      'Queue a family member’s correction, new fact, memory, new relative, or uploaded photo/document into the admin review inbox (status=pending). NEVER modifies the live archive directly.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        category: {
+          type: 'string',
+          enum: ['correction', 'new_fact', 'new_story', 'new_person', 'document', 'photo', 'other'],
+          description: 'Type of contribution',
+        },
+        title: { type: 'string', description: 'Clear concise title for the admin review card' },
+        summary: { type: 'string', description: 'Detailed description of the correction, memory, or document contents' },
+        tree_scope: { type: 'string', description: 'Authorized tree scope (van-der-meer, de-vries, bakker, jansen)' },
+        person_id: { type: 'string', description: 'Optional exact person ID if about an existing person' },
+        person_name: { type: 'string', description: 'Optional person name' },
+        proposed_changes: { type: 'object', description: 'Optional structured key-value fields proposed (e.g. birthDate, deathPlace, spouseName)' },
+        source_context: { type: 'string', description: 'Optional source or family memory provenance' },
+        attachment_id: { type: 'string', description: 'Optional verified attachmentId uploaded by the user in this message' },
+      },
+      required: ['category', 'title', 'summary'],
+    },
+  },
 ];
 
 export const GEMINI_TOOL_DECLARATIONS = [
@@ -1924,7 +2076,7 @@ export const GEMINI_TOOL_DECLARATIONS = [
       {
         name: 'search_sources_and_documents',
         description:
-          'Deep search across institutional sources, PDF dossiers, artifacts, and 428 transcribed PDFs/books/wartime letters/audio transcripts (D1 FTS5).',
+          'Deep search across institutional sources, PDF dossiers, artifacts, and transcribed documents and audio (D1 FTS5).',
         parameters: {
           type: 'OBJECT',
           properties: {
@@ -1985,6 +2137,25 @@ export const GEMINI_TOOL_DECLARATIONS = [
             limit: { type: 'INTEGER', description: 'Max people to list (default 12)' },
           },
           required: ['place'],
+        },
+      },
+      {
+        name: 'submit_archive_suggestion',
+        description:
+          'Queue a family member’s correction, new fact, memory, new relative, or uploaded photo/document into the admin review inbox (status=pending).',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            category: { type: 'STRING', description: 'correction, new_fact, new_story, new_person, document, photo, or other' },
+            title: { type: 'STRING', description: 'Clear concise title for the admin review card' },
+            summary: { type: 'STRING', description: 'Detailed description of the correction, memory, or document' },
+            tree_scope: { type: 'STRING', description: 'Authorized tree scope' },
+            person_id: { type: 'STRING', description: 'Optional exact person ID' },
+            person_name: { type: 'STRING', description: 'Optional person name' },
+            source_context: { type: 'STRING', description: 'Optional provenance / family context' },
+            attachment_id: { type: 'STRING', description: 'Optional attachmentId uploaded by the user' },
+          },
+          required: ['category', 'title', 'summary'],
         },
       },
     ],

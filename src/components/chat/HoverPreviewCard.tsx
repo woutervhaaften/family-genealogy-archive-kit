@@ -1,3 +1,5 @@
+import { useArchiveConfig, type ArchiveBranchConfig } from '../../utils/archiveConfig';
+import { getBranchStyle } from '../../utils/i18n';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -10,7 +12,6 @@ import {
   X,
 } from 'lucide-react';
 import { Artifact, PdfDossier, Person, SourceRecord } from '../../types/genealogy';
-import { BRANCH_PALETTE } from '../../utils/i18n';
 import { safeHref } from '../../utils/safeUrl';
 import { ArchiveLookupContext, SourceKind, ArchivistCitation } from './types';
 
@@ -51,7 +52,7 @@ function getInitials(name: string): string {
     .trim()
     .split(/\s+/)
     .filter(Boolean);
-  if (parts.length === 0) return '?';
+  if (parts.length === 0) return 'W';
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
@@ -76,6 +77,7 @@ export function resolvePreviewData(
   target: PreviewTarget,
   archive: ArchiveLookupContext | undefined,
   lang: 'nl' | 'en',
+  branches: readonly ArchiveBranchConfig[] = [],
 ): ResolvedPreview {
   const peopleById = archive?.peopleById;
   const artifactsById = archive?.artifactsById;
@@ -101,7 +103,7 @@ export function resolvePreviewData(
       summary: bio.replace(/\s+/g, ' ').trim().slice(0, 160) || target.summary,
       imageUrl: portraitOk ? person.portrait : undefined,
       initials: getInitials(person.displayName),
-      branchColor: (BRANCH_PALETTE[person.branch] ?? BRANCH_PALETTE.core).accent,
+      branchColor: getBranchStyle(person.branch, branches).accent,
       badgeText: lang === 'nl' ? 'Persoon' : 'Person',
       actionPersonId: person.id,
     };
@@ -271,9 +273,10 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
   const [imgFailed, setImgFailed] = useState(false);
   const [coords, setCoords] = useState<{ left: number; top: number }>({ left: 12, top: 12 });
 
+  const { branches } = useArchiveConfig();
   const resolved = useMemo(
-    () => resolvePreviewData(target, archive, lang),
-    [target, archive, lang],
+    () => resolvePreviewData(target, archive, lang, branches),
+    [target, archive, lang, branches],
   );
   const hasValidImage = Boolean(resolved.imageUrl && !imgFailed);
 
@@ -401,6 +404,8 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
                 <img
                   src={resolved.imageUrl}
                   alt={resolved.title}
+                  loading="lazy"
+                  decoding="async"
                   onError={() => setImgFailed(true)}
                   className="block w-full h-full object-cover object-top"
                 />
@@ -435,13 +440,15 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
                     <img
                       src={resolved.imageUrl}
                       alt={resolved.title}
+                      loading="lazy"
+                      decoding="async"
                       onError={() => setImgFailed(true)}
                       className="w-12 h-12 rounded-full object-cover ring-2 ring-[#E5DFD3] shrink-0"
                     />
                   ) : (
                     <div
                       className="w-11 h-11 rounded-full flex items-center justify-center text-[13px] font-semibold text-white shrink-0"
-                      style={{ backgroundColor: resolved.branchColor || BRANCH_PALETTE.core.accent }}
+                      style={{ backgroundColor: resolved.branchColor || '#1F514C' }}
                     >
                       {resolved.initials || <User className="w-4 h-4" />}
                     </div>
@@ -450,7 +457,7 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
                     <div className="flex items-center gap-1.5">
                       <span
                         className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: resolved.branchColor || BRANCH_PALETTE.core.accent }}
+                        style={{ backgroundColor: resolved.branchColor || '#1F514C' }}
                       />
                       <span className="font-serif-editorial text-[14.5px] font-semibold text-[#171512] leading-tight truncate">
                         {resolved.title}

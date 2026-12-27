@@ -1,3 +1,4 @@
+import { useArchiveConfig } from '../utils/archiveConfig';
 import React, { useEffect } from 'react';
 import { X, ShieldCheck, BookOpen, HelpCircle, Library } from 'lucide-react';
 import { FamilyArchiveDataset } from '../types/genealogy';
@@ -12,6 +13,7 @@ interface AboutModalProps {
 
 export const AboutModal: React.FC<AboutModalProps> = ({ dataset, onClose }) => {
   const { lang, t } = useLanguage();
+  const { site } = useArchiveConfig();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -34,13 +36,15 @@ export const AboutModal: React.FC<AboutModalProps> = ({ dataset, onClose }) => {
       >
         <div className="sticky top-0 z-10 flex items-start justify-between gap-2 border-b border-[#E8E5DC] bg-white px-4 py-4 sm:px-6 sm:py-5">
           <div className="flex min-w-0 items-center gap-3 sm:gap-4">
-            <img src="/archivist-avatar.svg" alt="" className="h-10 w-10 shrink-0 rounded-full sm:h-12 sm:w-12" />
+            <span className="grid h-12 w-12 shrink-0 place-items-center rounded-full font-serif text-lg text-white" style={{ backgroundColor: site.theme.accent }}>
+              {site.monogram}
+            </span>
             <div className="min-w-0">
               <h2 className="font-serif-editorial text-xl leading-tight text-[#1C1A17] sm:text-2xl">
-                {t('Over het Stamboomarchief', 'About the Family Archive')}
+                {t(site.titleNl, site.titleEn)}
               </h2>
               <p className="mt-0.5 text-xs text-[#6B665D]">
-                {t('Familie Van der Meer & De Vries', 'The Van der Meer & De Vries family')} · Demo
+                {t(site.subtitleNl, site.subtitleEn)}
               </p>
             </div>
           </div>
@@ -85,8 +89,8 @@ export const AboutModal: React.FC<AboutModalProps> = ({ dataset, onClose }) => {
               </div>
               <p className="mt-2 text-[#3F534A]">
                 {t(
-                  'De scores laten zien hoe je de zekerheid van een familieband kunt aangeven. In deze demo zijn ook de bronnen en de scores fictief.',
-                  'The scores illustrate how to show confidence in a family connection. The sources and scores in this demo are fictional.'
+                  'Elke persoon en verwantschap wordt ingedeeld op zekerheid (Zeer hoog, Hoog, Gemiddeld of Laag) op basis van originele brontypen (BS/DTB, kranten, familiearchief), onafhankelijke archiefbevestiging en biologisch-chronologische controles.',
+                  'Every person and kinship link is classified into clear confidence levels (Very high, High, Medium, or Low) based on primary institutional records (civil/church registers, newspapers, family papers), independent corroboration, and biological-chronological checks.'
                 )}
               </p>
               <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
@@ -118,16 +122,8 @@ export const AboutModal: React.FC<AboutModalProps> = ({ dataset, onClose }) => {
               {t('Bronnen en privacy', 'Sources and privacy')}
             </div>
             <p className="mt-2">
-              {t(
-                'De personen en archiefstukken in deze demo zijn verzonnen. Bekijk het werfboek uit Haarlem, de waterkaart uit Zwolle en het plantenfolio uit Delft om te zien hoe bronnen en verhalen met elkaar verbonden zijn.',
-                'The people and records in this demo are fictional. Explore the Haarlem shipyard ledger, the Zwolle water chart and the Delft botanical folio to see how records connect to family stories.'
-              )}
-            </p>
-            <p className="mt-2 text-[#6B665D]">
-              {t(
-                'Deel bij een eigen familiearchief alleen gegevens van levende personen waarvoor je toestemming hebt.',
-                'When sharing your own family archive, ask living relatives for permission before publishing their details.'
-              )}
+              {t('Bekijk bij elke persoon welke bronnen het verhaal ondersteunen. Deel gegevens van levende familieleden alleen met hun toestemming.',
+                 'Check the sources on each person’s page. Ask living relatives for permission before sharing their details.')}
             </p>
           </div>
 
@@ -176,7 +172,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({ dataset, onClose }) => {
           <div className="flex items-start gap-2 text-[11px] text-[#8C867B]">
             <BookOpen className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <div className="flex min-w-0 flex-wrap gap-x-3">
-              <span>Haarlem · Delft · Zwolle</span>
+              <span>{pickLang(lang, site.heraldryNl, site.heraldryEn, dataset.meta.title)}</span>
             </div>
           </div>
         </div>

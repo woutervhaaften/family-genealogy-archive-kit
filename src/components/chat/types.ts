@@ -145,19 +145,19 @@ export const DEFAULT_MODELS_FALLBACK: ArchivistModelsResponse = {
       id: 'claude-sonnet-5-6',
       label: 'Sonnet 5.6',
       provider: 'anthropic',
-      available: false,
+      available: true,
       supportsReasoning: true,
-      descriptionNl: 'Snel en scherp · standaard voor dagelijkse archiefvragen',
-      descriptionEn: 'Fast and sharp · default for everyday archive questions',
+      descriptionNl: 'Snel, scherp en zorgvuldig (standaard)',
+      descriptionEn: 'Fast, sharp and thoughtful (default)',
     },
     {
       id: 'claude-opus-5-6',
       label: 'Opus 5.6',
       provider: 'anthropic',
-      available: false,
+      available: true,
       supportsReasoning: true,
-      descriptionNl: 'Diepste genealogische analyse & rijkste vertelstijl',
-      descriptionEn: 'Deepest archival reasoning & warmest storytelling',
+      descriptionNl: 'Diepste redenering & archiefanalyse',
+      descriptionEn: 'Deepest reasoning & archival analysis',
     },
     {
       id: 'gemini-3.1-pro-preview',
@@ -165,8 +165,8 @@ export const DEFAULT_MODELS_FALLBACK: ArchivistModelsResponse = {
       provider: 'gemini',
       available: true,
       supportsReasoning: true,
-      descriptionNl: 'Nieuwste & slimste Gemini Pro voor diep archiefonderzoek',
-      descriptionEn: 'Newest & smartest Gemini Pro for deep archival reasoning',
+      descriptionNl: 'Sterk in stamboom- en brononderzoek',
+      descriptionEn: 'Strong genealogy & source research',
     },
     {
       id: 'gemini-flash-latest',
@@ -187,14 +187,23 @@ export const DEFAULT_MODELS_FALLBACK: ArchivistModelsResponse = {
     { id: 'medium', labelNl: 'Gemiddeld', labelEn: 'Medium' },
     { id: 'high', labelNl: 'Hoog', labelEn: 'High' },
   ],
-  anthropicConfigured: false,
+  anthropicConfigured: true,
   geminiConfigured: true,
 };
+
+export interface ArchivistAttachment {
+  attachmentId: string;
+  filename: string;
+  mimeType: string;
+  byteSize?: number;
+  previewUrl?: string;
+}
 
 export interface ArchivistMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  attachments?: ArchivistAttachment[];
   blocks?: MessageBlock[];
   thinking?: string;
   statusPhase?: 'thinking' | 'searching' | 'writing';
@@ -278,10 +287,17 @@ export function sanitizeMessages(raw: unknown): ArchivistMessage[] {
     const rawArtifacts = Array.isArray(obj.artifacts)
       ? obj.artifacts.filter((a): a is ArchivistArtifactChip => Boolean(a && typeof a === 'object'))
       : undefined;
+    const rawAttachments = Array.isArray(obj.attachments)
+      ? obj.attachments.filter(
+          (a): a is ArchivistAttachment =>
+            Boolean(a && typeof a === 'object' && typeof (a as ArchivistAttachment).attachmentId === 'string'),
+        )
+      : undefined;
     out.push({
       id: typeof obj.id === 'string' && obj.id ? obj.id : `msg-${i}`,
       role,
       text: typeof obj.text === 'string' ? obj.text : '',
+      attachments: rawAttachments,
       blocks: rawBlocks,
       toolSteps: rawToolSteps,
       citations: rawCitations,
@@ -382,7 +398,7 @@ export function getMessageCombinedText(msg: ArchivistMessage): string {
   return msg.text || '';
 }
 
-/** Converts the assistant's reply into clean plain text for copy and speech synthesis. */
+/** Converts Archivist's reply into clean plain text for copy and speech synthesis. */
 export function toSpokenPlainText(raw: string): string {
   return String(raw || '')
     .replace(/\[\[(?:(?:person|film:branch|film:person|doc):)?[^|\]]+\|([^\]]+)\]\]/g, '$1')

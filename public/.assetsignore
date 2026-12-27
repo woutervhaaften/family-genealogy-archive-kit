@@ -1,0 +1,8 @@
+# Exclude large static archive JSON & ACL files from Cloudflare Workers Assets
+# when serving structured records and fail-closed ACLs live from Cloudflare D1 (`0006`).
+#
+# Keep `data/chat-vectors.bin` and `data/chat-vectors-meta.json` included so the
+# Worker can fetch semantic RAG vectors via internal `env.ASSETS.fetch(...)`
+# while external `/data/*` requests remain blocked with HTTP 403.
+data/archive.json
+data/asset-scopes.json

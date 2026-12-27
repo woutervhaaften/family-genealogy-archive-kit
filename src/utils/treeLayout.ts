@@ -1,5 +1,6 @@
+import type { ArchiveBranchConfig } from './archiveConfig';
+import { getBranchStyle } from './i18n';
 import * as d3 from 'd3';
-import { BRANCH_LABELS, BRANCH_PALETTE } from './i18n';
 import { FamilyArchiveDataset, Lang, LineageBranch, Person, SourceRecord } from '../types/genealogy';
 
 export interface FanNode {
@@ -30,7 +31,6 @@ export function getRelationshipLabel(
     if (generation === 6) return male ? 'Oudgrootvader' : female ? 'Oudgrootmoeder' : 'Oudgrootouder';
     if (generation === 7) return male ? 'Oudovergrootvader' : female ? 'Oudovergrootmoeder' : 'Oudovergrootouder';
     if (generation === 8) return male ? 'Oudbetovergrootvader' : female ? 'Oudbetovergrootmoeder' : 'Oudbetovergrootouder';
-    if (generation === 9) return male ? 'Stamvader' : female ? 'Stammoeder' : 'Stamouder';
     return male
       ? `Voorvader (${generation}e generatie)`
       : female
@@ -251,21 +251,27 @@ export function getQuadrantColor(
   generation: number,
   isHighlighted: boolean,
   isSelected: boolean,
-  branch: LineageBranch = QUADRANTS[quadrant]
+  branch: LineageBranch = QUADRANTS[quadrant],
+  branches?: readonly ArchiveBranchConfig[],
 ): string {
-  const { accent, border, tint } = BRANCH_PALETTE[branch] ?? BRANCH_PALETTE.core;
+  const style = getBranchStyle(branch, branches);
   if (isSelected || isHighlighted) {
-    return d3.interpolateRgb(border, accent)(isSelected ? 0.32 : 0.16);
+    return d3.interpolateRgb(style.border, style.accent)(isSelected ? 0.35 : 0.18);
   }
-  return d3.interpolateRgb(border, tint)(Math.min(1, Math.max(0, generation - 2) / 12));
+  return d3.interpolateRgb(style.border, style.tint)(Math.min(1, Math.max(0, generation - 2) / 10));
 }
 
-export function getBranchColor(branch: LineageBranch): string {
-  return (BRANCH_PALETTE[branch] ?? BRANCH_PALETTE.core).accent;
+export function getBranchColor(branch: LineageBranch, branches?: readonly ArchiveBranchConfig[]): string {
+  return getBranchStyle(branch, branches).accent;
 }
 
-export function getBranchLabel(branch: LineageBranch, lang: Lang = 'nl'): string {
-  return (BRANCH_LABELS[branch] ?? BRANCH_LABELS.core)[lang];
+export function getBranchLabel(
+  branch: LineageBranch,
+  lang: Lang = 'nl',
+  branches?: readonly ArchiveBranchConfig[],
+): string {
+  const style = getBranchStyle(branch, branches);
+  return lang === 'nl' ? style.labelNl : style.labelEn;
 }
 
 /** Find all ancestral paths from rootId up to targetId (handles pedigree collapse!) */
@@ -650,7 +656,7 @@ export function getVerification(
     return isPrim
       ? {
           kind: 'primary',
-          label: (lang === 'nl' ? 'Primair archief bewezen' : 'Verified primary archive') + tierText,
+          label: (lang === 'nl' ? 'Bevestigd door een originele bron' : 'Verified primary archive') + tierText,
           score,
         }
       : {
@@ -678,7 +684,8 @@ export function describeRelationToRoot(
   rootId: string,
   targetId: string,
   peopleById: Map<string, Person>,
-  lang: Lang = 'nl'
+  lang: Lang = 'nl',
+  branches?: readonly ArchiveBranchConfig[],
 ): string {
   if (rootId === targetId) return lang === 'nl' ? 'Startpersoon' : 'Root person';
   const root = peopleById.get(rootId);
@@ -712,7 +719,7 @@ export function describeRelationToRoot(
   if (descPaths.length > 0) {
     return getDescendantLabel(Math.min(...descPaths.map((p) => p.length)) - 1, target.gender, lang);
   }
-  return getBranchLabel(target.branch, lang);
+  return getBranchLabel(target.branch, lang, branches);
 }
 
 /* ------------------------------------------------------------------ */
@@ -798,7 +805,7 @@ export function localizePlace(place: string, lang: Lang = 'nl'): string {
     : place.replace(/^(?:Den Haag|['’]s-Gravenhage)(?![\w-])/, 'The Hague');
 }
 
-/** Abbreviating middle names keeps the surname when space runs out. */
+/** Keeps the surname when space runs out. */
 function initialledName(p: Person): string {
   const full = compactName(p.displayName);
   const last = compactName(p.lastName);
@@ -2095,7 +2102,7 @@ export function exportToGedcom(dataset: FamilyArchiveDataset): string {
     '0 HEAD',
     '1 SOUR FAMILYARCHIVE',
     '2 VERS 1.0',
-    '2 NAME Family Genealogy Archive Kit',
+    '2 NAME Family Archive',
     '1 DEST ANY',
     `1 DATE ${new Date().toISOString().slice(0, 10)}`,
     '1 SUBM @SUBM1@',

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Archive,
   BookOpen,
+  CheckCircle2,
   ChevronRight,
   ExternalLink,
   FileText,
@@ -21,6 +22,10 @@ import {
 
 export type ToolBlock = Extract<MessageBlock, { type: 'tool' }>;
 
+export function isSuggestionCall(block: ToolBlock): boolean {
+  return (block.name || '').toLowerCase().includes('submit_archive_suggestion');
+}
+
 interface InlineToolCallProps {
   block: ToolBlock;
   lang: 'nl' | 'en';
@@ -37,6 +42,15 @@ interface GroupedToolCallsProps {
 
 function getFriendlyToolLabel(name: string, lang: 'nl' | 'en', running: boolean): string {
   const n = (name || '').toLowerCase();
+  if (n.includes('submit_archive_suggestion') || n.includes('suggestion') || n.includes('contribution')) {
+    return running
+      ? lang === 'nl'
+        ? 'Suggestie vastleggen voor beoordeling…'
+        : 'Recording suggestion for review…'
+      : lang === 'nl'
+        ? 'Suggestie opgeslagen voor beoordeling'
+        : 'Suggestion saved for review';
+  }
   if (n.includes('person') || n.includes('dossier')) {
     return running
       ? lang === 'nl'
@@ -276,6 +290,7 @@ export const InlineToolCall: React.FC<InlineToolCallProps> = ({
     (lang === 'nl' ? block.detailNl : block.detailEn) ||
     '';
 
+  const isSuggestionTool = isSuggestionCall(block);
   const hasDetails = Boolean(block.query || detailText || previewItems.length > 0);
   const isZeroResult = !isRunning && block.count === 0 && previewItems.length === 0;
 
@@ -292,6 +307,36 @@ export const InlineToolCall: React.FC<InlineToolCallProps> = ({
           <span className="w-1.5 h-1.5 rounded-full bg-[#B8633C]/50 animate-bounce" />
         </span>
         <span className="truncate font-medium">{labelText}</span>
+      </div>
+    );
+  }
+
+  // Subtle emerald confirmation card for Archivist's archive contribution write tool
+  if (isSuggestionTool && block.status === 'done') {
+    const suggestionTitle =
+      previewItems[0]?.title || block.query || detailText || '';
+    return (
+      <div className="my-2.5 rounded-2xl border border-[#C6E2D6] bg-[#F0F7F4] px-3.5 py-2.5 font-sans">
+        <div className="flex items-start gap-2.5">
+          <CheckCircle2 className="w-4 h-4 text-[#1F6E54] shrink-0 mt-0.5" />
+          <div className="min-w-0 flex-1">
+            <div className="text-[12.5px] font-semibold text-[#164A39]">
+              {lang === 'nl'
+                ? 'Suggestie opgeslagen voor beoordeling'
+                : 'Suggestion saved for review'}
+            </div>
+            {suggestionTitle && (
+              <div className="text-[12.5px] text-[#244338] mt-0.5 leading-snug">
+                {suggestionTitle}
+              </div>
+            )}
+            <div className="mt-1 inline-flex items-center px-2 py-0.5 rounded-full bg-white/80 border border-[#CFE6DC] text-[11px] font-medium text-[#2A6854]">
+              {lang === 'nl'
+                ? 'In afwachting van goedkeuring door de beheerder'
+                : 'Pending administrator approval'}
+            </div>
+          </div>
+        </div>
       </div>
     );
   }

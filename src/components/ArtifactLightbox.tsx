@@ -654,6 +654,8 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
                 ref={imageRef}
                 src={artifact.imageUrl}
                 alt={pickLang(lang, artifact.titleNl, artifact.titleEn, artifact.title)}
+                loading="lazy"
+                decoding="async"
                 draggable={false}
                 className="h-auto max-h-[100cqh] w-auto max-w-[100cqw] rounded-sm object-contain shadow-2xl"
               />

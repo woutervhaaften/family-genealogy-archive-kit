@@ -1,8 +1,8 @@
 /**
- * Hybrid Retrieval Engine for the AI Family Archivist:
+ * Hybrid Retrieval Engine for the Archivist:
  *   1. Dense Semantic Vector Search (256-dim int8-quantized `gemini-embedding-001`)
  *   2. In-Memory BM25 Lexical Search (over `filterArchiveForTrees` entities)
- *   3. Cloudflare D1 FTS5 BM25 Search (over 428 transcribed PDFs, books & audio)
+ *   3. Cloudflare D1 FTS5 BM25 Search (over transcribed PDFs, books & audio)
  *   4. Reciprocal Rank Fusion (RRF, k = 60)
  *
  * SECURITY INVARIANT:
@@ -37,7 +37,7 @@ const RRF_K = 60;
 const STOP_WORDS = new Set([
   'wat', 'wie', 'waar', 'hoe', 'wanneer', 'waarom', 'vertel', 'mij', 'ons', 'onze', 'over',
   'het', 'een', 'van', 'voor', 'met', 'naar', 'uit', 'zijn', 'was', 'waren', 'heeft', 'hebben',
-  'alles', 'meer', 'kun', 'kan', 'archivaris', 'archivist', 'familie', 'stamboom', 'the', 'and',
+  'alles', 'meer', 'kun', 'kan', 'archivist', 'archivaris', 'familie', 'stamboom', 'the', 'and',
   'about', 'tell', 'what', 'who', 'where', 'when', 'how', 'our', 'family', 'this', 'that',
   'there', 'staat', 'zitten', 'precies', 'gebeurde', 'ging', 'deze', 'mijn', 'haar', 'hem',
   'geschiedenis', 'verhaal', 'story', 'history', 'info', 'informatie', 'ook', 'maar', 'nog',
@@ -507,7 +507,7 @@ export interface FtsChunkHit {
 }
 
 /**
- * Strictly scoped D1 FTS5 BM25 search across the 428 transcribed PDFs, books & audio.
+ * Strictly scoped D1 FTS5 BM25 search across transcribed PDFs, books & audio.
  * Filters `c.tree_scope IN (...)` BEFORE `LIMIT` so unauthorized branches can never enter.
  */
 export async function fts5SearchChunks(

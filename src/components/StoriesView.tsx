@@ -26,6 +26,7 @@ import { Artifact, Lang, LineageBranch, Person, PlaceNode, TimelineStory } from 
 import { formatLifespan } from '../utils/treeLayout';
 import { TREE_SCOPES, pickLang, useLanguage } from '../utils/i18n';
 import { formatRecordDate, PersonAvatar, personName } from './PersonDrawer';
+import { useStoryBody } from '../utils/archiveHydrate';
 import { useArchiveConfig } from '../utils/archiveConfig';
 import { storyBranch, estimateReadingMinutes, RichStoryText, stripStoryMarkdown } from './RichStoryText';
 import { FilterActiveChip, FilterDropdown, FilterDropdownOption } from './FilterDropdown';
@@ -34,6 +35,8 @@ import { ArchiveLookupContext } from './chat/types';
 
 export interface StoriesViewProps {
   stories: TimelineStory[];
+  onEnsureStoryLoaded?: (id: string) => Promise<void>;
+  prefetchStory?: (id: string) => void;
   places: PlaceNode[];
   peopleById: Map<string, Person>;
   artifactsById: Map<string, Artifact>;
@@ -287,7 +290,8 @@ function classifyStoryCategory(story: TimelineStory): Exclude<StoryCategory, 'al
   const summaryText = [story.summary, story.summaryNl, story.summaryEn, story.place]
     .filter(Boolean)
     .join(' ');
-  const bodyText = [story.body, story.bodyNl, story.bodyEn].filter(Boolean).join(' ');
+  // Loading a deferred body must not change its theme or drop it from an active filter.
+  const bodyText = story.hasBody ? '' : [story.body, story.bodyNl, story.bodyEn].filter(Boolean).join(' ');
 
   const scores: Record<Exclude<StoryCategory, 'all' | 'life-portraits'>, number> = {
     'war-resistance': 0,
@@ -414,7 +418,7 @@ const EditorialCardPlate: React.FC<{
 /* Editorial Story Reader Modal                                        */
 /* ------------------------------------------------------------------ */
 
-interface StoryReaderModalProps {
+interface StoryReaderModalProps extends Pick<StoriesViewProps, 'onEnsureStoryLoaded' | 'prefetchStory'> {
   entry: EnrichedStory;
   positionIndex: number;
   totalCount: number;
@@ -431,6 +435,8 @@ interface StoryReaderModalProps {
 
 const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
   entry,
+  onEnsureStoryLoaded,
+  prefetchStory,
   positionIndex,
   totalCount,
   prevEntry,
@@ -455,6 +461,13 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
   const body = pickLang(lang, story.bodyNl, story.bodyEn, story.body);
   const summary = pickLang(lang, story.summaryNl, story.summaryEn, story.summary);
   const fullText = body || summary;
+  const { pending: bodyPending, failed, retry } = useStoryBody(story, true, onEnsureStoryLoaded);
+  const prevId = prevEntry?.story.id;
+  const nextId = nextEntry?.story.id;
+  useEffect(() => {
+    if (prevId) prefetchStory?.(prevId);
+    if (nextId) prefetchStory?.(nextId);
+  }, [prevId, nextId, prefetchStory]);
   const catMeta = CATEGORY_BY_KEY.get(category);
   const era = formatCompactEra(story, lang);
   const branchColor = getBranchMeta(canonicalBranch, lang).color;
@@ -478,12 +491,23 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
   }, [story.id]);
 
   useEffect(() => {
+    const opener = document.activeElement;
+    scrollRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (opener instanceof HTMLElement) opener.focus({ preventScroll: true });
+    };
+  }, []);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (!['Escape', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
       const top = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
       if (top && scrollRef.current && !scrollRef.current.contains(top)) return;
 
+      e.stopImmediatePropagation();
       if (e.key === 'Escape') {
         e.preventDefault();
+        if (e.repeat) return;
         onClose();
       } else if (e.key === 'ArrowLeft' && prevEntry) {
         e.preventDefault();
@@ -493,17 +517,18 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
         onNavigate(nextEntry.story.id);
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose, onNavigate, prevEntry, nextEntry]);
 
   return (
     <div
       ref={scrollRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label={title}
-      className="fixed inset-0 z-[35] overflow-y-auto overscroll-contain bg-[#FAF8F3] text-[#1C1A17]"
+      className="fixed inset-0 z-[35] overflow-y-auto overscroll-contain bg-[#FAF8F3] text-[#1C1A17] outline-none"
     >
       {/* Serene Sticky Reading Bar */}
       <div className="sticky top-0 z-20 border-b border-[#E6E2D8] bg-[#FAF8F3]/95 backdrop-blur-md">
@@ -516,7 +541,7 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
             <span>{t('Alle verhalen', 'All stories')}</span>
           </button>
 
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             {totalCount > 1 && positionIndex >= 0 && (
               <span className="hidden pr-1.5 text-[11px] font-medium text-[#6B665D] tabular-nums sm:inline">
                 {positionIndex + 1} / {totalCount}
@@ -670,7 +695,7 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenArtifact(backedArtifact.id)}
-                  className="inline-flex items-center gap-1 font-medium text-[#1F514C] hover:underline"
+                  className="inline-flex items-center gap-1 font-medium text-[#1F514C] hover:underline max-sm:min-h-10"
                 >
                   <FileText className="h-3.5 w-3.5" />
                   {t('Bekijk origineel archiefstuk', 'View archival document')}
@@ -681,17 +706,40 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
         )}
 
         {/* Formatted Editorial Prose with Hover-Portrait Person Linking */}
-        <div className="mt-8 border-t border-[#E6E2D8] pt-7">
-          <RichStoryText
-            text={fullText}
-            variant="reader"
-            leadFirstParagraph
-            peopleById={peopleById}
-            priorityPeople={linkedPeople}
-            archiveLookup={archiveLookup}
-            lang={lang}
-            onSelectPerson={handleOpenPersonFromReader}
-          />
+        <div
+          className="mt-8 border-t border-[#E6E2D8] pt-7 max-sm:[&_button]:inline-block max-sm:[&_button]:min-h-10 max-sm:[&_button]:min-w-10"
+          aria-busy={bodyPending}
+        >
+          {failed ? (
+            <div role="alert" className="min-h-[65vh] text-sm text-[#4C4840]">
+              <p>{t('Het verhaal kon niet worden geladen.', 'The story could not be loaded.')}</p>
+              <button type="button" onClick={retry} className="min-h-10 text-[#1F514C] underline">
+                {t('Opnieuw proberen', 'Try again')}
+              </button>
+            </div>
+          ) : bodyPending ? (
+            <div role="status" className="min-h-[65vh] space-y-8 py-2 motion-safe:animate-pulse">
+              <span className="sr-only">{t('Verhaal laden…', 'Loading story…')}</span>
+              {['w-2/3', 'w-4/5', 'w-3/4', 'w-5/6', 'w-1/2'].map((width, idx) => (
+                <div key={`${width}-${idx}`} className="space-y-4">
+                  <div className="h-3 rounded-full bg-[#ECE6DB]" />
+                  <div className="h-3 w-11/12 rounded-full bg-[#ECE6DB]" />
+                  <div className={`h-3 rounded-full bg-[#ECE6DB] ${width}`} />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <RichStoryText
+              text={fullText}
+              variant="reader"
+              leadFirstParagraph
+              peopleById={peopleById}
+              priorityPeople={linkedPeople}
+              archiveLookup={archiveLookup}
+              lang={lang}
+              onSelectPerson={handleOpenPersonFromReader}
+            />
+          )}
         </div>
 
         {/* Linked People Portrait Pills with HoverPreviewCard */}
@@ -818,6 +866,8 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
 
 export const StoriesView: React.FC<StoriesViewProps> = ({
   stories,
+  onEnsureStoryLoaded,
+  prefetchStory,
   places,
   peopleById,
   artifactsById,
@@ -906,9 +956,12 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
     return { artifactsByPersonId: byPerson, artifactsBySourceToken: bySource };
   }, [artifactsById]);
 
-  // Enrich all visible stories deterministically with ordered candidate visuals
-  const enrichedStories = useMemo<EnrichedStory[]>(() => {
-    return safeStories.map((story) => {
+  // Reuse scores and visual matches for stories untouched by a detail response.
+  const enrichStory = useMemo(() => {
+    const cache = new WeakMap<ExtendedStory, EnrichedStory>();
+    return (story: ExtendedStory): EnrichedStory => {
+      const cached = cache.get(story);
+      if (cached) return cached;
       const canonicalBranch = storyBranch(story, peopleById);
       const linkedPeople = (story.linkedPersonIds ?? [])
         .map((id) => peopleById.get(id))
@@ -917,9 +970,9 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
 
       const localizedBody = pickLang(lang, story.bodyNl, story.bodyEn, story.body);
       const localizedSummary = pickLang(lang, story.summaryNl, story.summaryEn, story.summary);
-      const plainBody = stripStoryMarkdown(localizedBody || localizedSummary);
-      const wordCount = plainBody ? plainBody.split(/\s+/).filter(Boolean).length : 0;
-      const readingMinutes = estimateReadingMinutes(localizedBody || localizedSummary);
+      const plainBody = story.hasBody ? '' : stripStoryMarkdown(localizedBody || localizedSummary);
+      const wordCount = story.wordCount ?? (plainBody ? plainBody.split(/\s+/).length : 0);
+      const readingMinutes = story.readMinutes ?? estimateReadingMinutes(localizedBody || localizedSummary);
 
       // Build ordered visual candidates:
       // 1. Explicit story.artifactId / story.imageUrl / story.thumbnailUrl
@@ -1075,7 +1128,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
           : 0;
 
       const readerVisual = candidates[0] ?? null;
-      const hasMultiParagraph = /\n\n|\*\*|^#{1,4}\s/m.test(story.bodyNl || story.body || '');
+      const hasMultiParagraph = story.hasMultiParagraph ?? /\n\n|\*\*|^#{1,4}\s/m.test(story.bodyNl || story.body || '');
       const featuredScore =
         (hasArtifact ? 140 : 0) +
         (hasPrimarySource ? 50 : 0) +
@@ -1114,7 +1167,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
           .join(' '),
       );
 
-      return {
+      const entry: EnrichedStory = {
         story,
         canonicalBranch,
         category,
@@ -1129,9 +1182,10 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
         readerVisual,
         searchHaystack,
       };
-    });
+      cache.set(story, entry);
+      return entry;
+    };
   }, [
-    safeStories,
     peopleById,
     artifactsById,
     artifactsByPersonId,
@@ -1139,6 +1193,8 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
     placesWithImages,
     lang,
   ]);
+
+  const enrichedStories = useMemo(() => safeStories.map(enrichStory), [safeStories, enrichStory]);
 
   // Visible canonical branches (respects allowedTrees: only show branches with visible stories)
   const availableBranchOptions = useMemo(() => {
@@ -1460,10 +1516,17 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
 
   const activeEntry = activeStoryId ? allById.get(activeStoryId) ?? null : null;
   const readerOpen = activeEntry !== null;
+  // Hydrating the current story or its neighbours can replace the parent's callback.
+  // Notify it only when the reader actually opens or closes.
+  const notifyReader = useRef(onReaderOpenChange);
   useEffect(() => {
-    onReaderOpenChange?.(readerOpen);
-    return () => onReaderOpenChange?.(false);
-  }, [readerOpen, onReaderOpenChange]);
+    notifyReader.current = onReaderOpenChange;
+  }, [onReaderOpenChange]);
+  useEffect(() => {
+    if (!readerOpen) return;
+    notifyReader.current?.(true);
+    return () => notifyReader.current?.(false);
+  }, [readerOpen]);
 
   const activeNavIndex = useMemo(() => {
     if (!activeEntry) return -1;
@@ -1493,6 +1556,21 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
     setSortBy('featured');
   };
 
+  const storyCardProps = (id: string): React.HTMLAttributes<HTMLElement> => ({
+    role: 'button',
+    tabIndex: 0,
+    onMouseEnter: () => prefetchStory?.(id),
+    onFocus: () => prefetchStory?.(id),
+    onClick: () => setActiveStoryId(id),
+    onKeyDown: (event) => {
+      if (event.target !== event.currentTarget) return;
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        setActiveStoryId(id);
+      }
+    },
+  });
+
   /** Reusable interactive person strip for story cards with HoverPreviewCard + click-through. */
   const renderCardPeople = (
     linkedPeople: Person[],
@@ -1516,7 +1594,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
 
     return (
       <div className="flex min-w-0 items-center gap-1.5">
-        <div className="flex shrink-0 -space-x-1.5">
+        <div className="flex shrink-0 sm:-space-x-1.5">
           {shown.map((p) => (
             <HoverPreviewCard
               key={p.id}
@@ -1532,11 +1610,11 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                   onSelectPerson(p.id);
                 }}
                 aria-label={personName(p, lang)}
-                className="relative block rounded-full transition hover:z-10 hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1F514C]"
+                className="relative flex items-center justify-center rounded-full transition hover:z-10 hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1F514C]"
               >
                 <PersonAvatar
                   person={p}
-                  className="h-6 w-6 border-2 border-white"
+                  className="h-8 w-8 border-2 border-white sm:h-6 sm:w-6"
                   textClassName="text-[9px] font-semibold"
                 />
               </button>
@@ -1575,7 +1653,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
 
   return (
     <div className="relative h-full w-full overflow-y-auto bg-[#F9F8F4] pt-20 pb-32 text-[#1C1A17] sm:pt-24">
-      <div className="mx-auto max-w-6xl px-4 sm:px-8">
+      <div className="mx-auto max-w-6xl px-4 sm:px-8 max-sm:[&_button]:min-h-10 max-sm:[&_button]:min-w-10">
         {/* Museum Reading-Room Masthead */}
         <header className="pb-6 sm:pb-8">
           <p className="text-[11px] font-semibold tracking-[0.16em] text-[#6B665D] uppercase">
@@ -1626,14 +1704,14 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                     'Search title, person, place or source…',
                   )}
                   aria-label={t('Zoek verhalen', 'Search stories')}
-                  className="h-10 w-full rounded-xl border border-[#E4DFD5] bg-[#FDFCF9] pr-9 pl-9 text-xs text-[#1C1A17] placeholder:text-[#7B756A] [&::-webkit-search-cancel-button]:hidden focus:border-[#1F514C] focus:bg-white focus:outline-none sm:h-9"
+                  className="h-10 w-full rounded-xl border border-[#E4DFD5] bg-[#FDFCF9] pr-10 pl-9 text-xs text-[#1C1A17] placeholder:text-[#7B756A] [&::-webkit-search-cancel-button]:hidden focus:border-[#1F514C] focus:bg-white focus:outline-none sm:h-9"
                 />
                 {query && (
                   <button
                     type="button"
                     onClick={() => setQuery('')}
                     aria-label={t('Wis zoekopdracht', 'Clear search')}
-                    className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded-full p-1.5 text-[#6B665D] hover:bg-[#EFECE4] hover:text-[#1C1A17]"
+                    className="absolute top-1/2 right-0 inline-flex -translate-y-1/2 items-center justify-center rounded-full p-1.5 sm:right-1.5 text-[#6B665D] hover:bg-[#EFECE4] hover:text-[#1C1A17]"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -1806,15 +1884,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
               const hIsPortrait = hVisual?.kind === 'portrait';
               return (
                 <article
-                  onClick={() => setActiveStoryId(hero.story.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      setActiveStoryId(hero.story.id);
-                    }
-                  }}
-                  role="button"
-                  tabIndex={0}
+                  {...storyCardProps(hero.story.id)}
                   className={`group grid cursor-pointer grid-cols-1 overflow-hidden rounded-2xl border border-[#E6E2D8] bg-white shadow-[0_6px_26px_rgba(28,25,20,0.06)] transition hover:-translate-y-0.5 hover:border-[#D4CCBD] hover:shadow-[0_12px_34px_rgba(28,25,20,0.09)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1F514C] ${
                     hIsPortrait
                       ? 'md:grid-cols-[minmax(0,0.8fr)_minmax(0,1.25fr)]'
@@ -1899,10 +1969,10 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                     </div>
 
                     <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[#F0ECE3] pt-4">
-                      <div className="min-w-0 flex-1">
+                      <div className="min-w-0 basis-full sm:flex-1">
                         {renderCardPeople(hero.linkedPeople, hero.canonicalBranch, 2)}
                       </div>
-                      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#1F514C] px-4 py-2 text-xs font-medium text-white transition group-hover:bg-[#173E3A]">
+                      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#1F514C] max-sm:min-h-10 px-4 py-2 text-xs font-medium text-white transition group-hover:bg-[#173E3A]">
                         {t('Lees verhaal', 'Read story')}
                         <ArrowRight className="h-3.5 w-3.5 transition group-hover:translate-x-0.5" />
                       </span>
@@ -1927,15 +1997,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                   return (
                     <article
                       key={item.story.id}
-                      onClick={() => setActiveStoryId(item.story.id)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          setActiveStoryId(item.story.id);
-                        }
-                      }}
-                      role="button"
-                      tabIndex={0}
+                      {...storyCardProps(item.story.id)}
                       className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-[#E6E2D8] bg-white shadow-[0_3px_14px_rgba(28,25,20,0.04)] transition hover:-translate-y-0.5 hover:border-[#D4CCBD] hover:shadow-[0_8px_22px_rgba(28,25,20,0.08)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1F514C]"
                     >
                       <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#EFECE4]">
@@ -2052,15 +2114,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                 return (
                   <article
                     key={story.id}
-                    onClick={() => setActiveStoryId(story.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setActiveStoryId(story.id);
-                      }
-                    }}
-                    role="button"
-                    tabIndex={0}
+                    {...storyCardProps(story.id)}
                     className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-[#E6E2D8] bg-white shadow-[0_2px_12px_rgba(28,25,20,0.035)] transition hover:-translate-y-0.5 hover:border-[#D4CCBD] hover:shadow-[0_10px_26px_rgba(28,25,20,0.075)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1F514C]"
                   >
                     {/* Unique Visual Thumbnail OR Museum-Editorial Typographic Cover Plate */}
@@ -2166,6 +2220,8 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
       {activeEntry && (
         <StoryReaderModal
           entry={activeEntry}
+          onEnsureStoryLoaded={onEnsureStoryLoaded}
+          prefetchStory={prefetchStory}
           positionIndex={activeNavIndex}
           totalCount={filteredStories.length}
           prevEntry={prevEntry}

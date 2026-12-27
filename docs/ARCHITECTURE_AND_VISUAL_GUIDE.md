@@ -35,7 +35,7 @@ The paper background groups the collection. A white plate isolates an object. St
 | Terracotta | `#A0523D` | Historical dissolution, pending review and warnings |
 | Linen / secondary ink | `#F3EFE6` / `#5C5850` | Scan mats and readable metadata |
 
-Use **Newsreader** at weight 400 for display names, reading text, dates and quotations. Load genuine **Newsreader 600** for emphasis. The [Newsreader Fallback face](../src/index.css) matches Georgia to Newsreader with 97.4% size adjustment, 94.2% ascent, 25.7% descent and zero line gap to limit movement as fonts load. Use **Inter** for navigation, search, labels, tables and small controls. Reserve **Cormorant Garamond** for historical italic accents, engraved monograms and film numerals. A warm ink shadow at 6–10% opacity lifts a plate without darkening its contents.
+Use **Newsreader** at weight 400 for display names, reading text, dates and quotations. Load genuine **Newsreader 600** for emphasis. The [Newsreader Fallback faces](../src/index.css) reduce layout shifts during font loading. For normal Georgia, set size adjustment to 94.2%, ascent to 97% and descent to 26%. For Georgia Italic, use 85.5%, 107% and 29% respectively. Both use a zero line gap. Use **Inter** for navigation, search, labels, tables and small controls. Reserve **Cormorant Garamond** for historical italic accents, engraved monograms and film numerals. A warm ink shadow at 6–10% opacity lifts a plate without darkening its contents.
 
 Maintain AA contrast of at least **4.5:1 for ordinary text** and **3:1 for large text and meaningful control boundaries**. Keep gold decorative, give focus a strong outline and pair every color with text or geometry. Check muted labels after opacity and background tint are applied. Keep active labels fully legible even when their connectors recede.
 
@@ -59,7 +59,9 @@ The [example configuration](../config/archive-config.example.json) defines the p
 | Inspect a document | Image first, details in a draggable sheet | Plate and 390 px details panel together |
 | Ask the Archivist | Full-height panel using `100dvh`, inputs at least 16 px | Floating panel around 440 px wide, expandable to 540 px |
 
-A card shows a name, lifespan or compact dynamic age (`4 mnd` / `4 mo`, `31 jr` / `31 yr`) and one location. The drawer adds relationships, biography, a single-row action strip (`Life film`, `Show in tree`, `Set as root`), a prominent button into the full dossier, events, photos, confidence and sources. The full dossier at `/persoon/demo-root` uses a clean circular portrait frame (`rounded-full`) matching the monogram medallion, synthesizes complete family lifelines (marriages, children, parents), and supports sustained reading. Navigation across tabs, selected people, full pages and the lightbox pushes clean browser history states (`pushState` / `popstate`) so the browser Back/Forward buttons step naturally through the archive without leaving the app. Deep links require the same authorization as navigation. On touch screens avoid hover-only actions. Support keyboard focus, Escape and focus restoration for overlays.
+A card shows a name, lifespan or compact dynamic age (`4 mnd` / `4 mo`, `31 jr` / `31 yr`) and one location. The drawer adds relationships, biography, a single-row action strip (`Life film`, `Show in tree`, `Set as root`), a prominent button into the full dossier, events, photos, confidence and sources. The full dossier at `/persoon/demo-root` uses a clean circular portrait frame (`rounded-full`) matching the monogram medallion, synthesizes complete family lifelines (marriages, children, parents), and supports sustained reading. Navigation across tabs, selected people, full pages and the lightbox pushes clean browser history states (`pushState` / `popstate`) so the browser Back/Forward buttons step naturally through the archive without leaving the app. Deep links require the same authorization as navigation. On mobile, give navigation, filters, film and transcription controls tap targets of at least 40 × 40 CSS pixels. Support keyboard focus and restore it when overlays close. Escape dismisses the top layer only. For example, leave the full transcription before closing the scan, then return to the underlying reader.
+
+The [person drawer](../src/components/PersonDrawer.tsx) counts unique source IDs to keep the **Bronnen (N)** tab stable while records load. Each `SourceCardSkeleton` reserves at least 152 px. After four seconds the drawer shows the available records even if the request is still pending.
 
 Resolve language from `?lang=`, saved preference, then Dutch. Update the document language. Resolve each localized field in order from requested language to generic text to alternate language to empty text. The fallback keeps a partial record readable. Release QA must still find missing translations, including SVG labels, dates, source captions, occupations and film controls.
 
@@ -436,17 +438,21 @@ Strip nulls recursively after normalization while preserving `false`, zero, empt
 
 The [initial schema](../migrations/0001_init.sql) defaults to empty grants. Audit each media assignment against the intended access list. Test restricted and revoked members independently of administrators.
 
-### Cycle 2 performance and cache boundaries
+### Cycle 3 performance and cache boundaries
 
 [App.tsx](../src/App.tsx) starts with the smallest graph needed for browsing. The [Worker](../worker/index.ts) checks current grants on every request, including deferred reads and conditional requests.
 
 | Request | Scope and timing |
 |---|---|
-| `GET /api/archive?mode=core` | Start with the filtered graph, configuration and source references. Skip the full register and film payloads. |
+| `GET /api/archive?mode=core` | Return the scoped `core-v2` graph with configuration, source IDs, summaries and reading metrics. The `deferred` flags cover `sources`, `films`, `storyBodies` and `artifactTexts`. |
+| `GET /api/archive/story/:id` | Load the story body and translations when `hasBody` indicates more text. The reader reserves at least 65vh while waiting. |
+| `GET /api/archive/artifact/:id` | Load transcription and OCR fields only for scans with `hasParsedText`. |
 | `GET /api/archive/sources` | Load the full authorized register on demand. Add `?personId=<id>` to fetch a dossier’s sources. Return `403` for a person outside the authorized graph. |
 | `GET /api/archive/films` | Load only permitted scripts and audio metadata when the [film player](../src/components/FilmPlayerModal.tsx) opens. The [branch catalog](../src/utils/branchFilmCatalog.ts) stays separate. |
 
-[archiveDb.ts](../worker/archiveDb.ts) compacts repeated events, exactly recoverable bilingual text and shared verification summaries. [archiveHydrate.ts](../src/utils/archiveHydrate.ts) reverses this lossless encoding, including person-only events. Compare hydrated records and deferred collections with the full `GET /api/archive` for the same version and viewer. Test restricted accounts as well as administrators.
+[archiveDb.ts](../worker/archiveDb.ts) compacts repeated events, exactly recoverable bilingual text and shared verification summaries. [archiveHydrate.ts](../src/utils/archiveHydrate.ts) reverses this lossless encoding, including person-only events. Full archives, including the static development demo, and `core-v1` already contain their text. Hover, focus and adjacent-item prefetch share requests with the reader and lightbox. A failed request can be retried. Refreshing the archive replaces the request maps and isolates late responses.
+
+Both detail routes fail closed. Authenticate and check current access to the requested record **before** evaluating `If-None-Match`. A signed-in viewer receives `403` for missing or unauthorized records, even with a matching validator. Only an authorized match can return `304`. Compare hydrated records and deferred collections with the full `GET /api/archive` for the same version and viewer. Test restricted accounts as well as administrators.
 
 Within the **128 MB** Worker budget, bound the ETag cache to 32 entries and the response cache to two bodies totaling 4 MiB. Keep core and full validators distinct by mode, archive version, sorted grants, role and default root. A matching `If-None-Match` allows `304` after authorization. Config changes and applied corrections bump the version.
 

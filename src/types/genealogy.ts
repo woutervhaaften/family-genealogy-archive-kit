@@ -167,6 +167,10 @@ export interface Artifact {
   relevanceEn?: string;
   parsedTextNl: string;
   parsedTextEn: string;
+  parsedText?: string;
+  ocrText?: string;
+  hasParsedText?: boolean;
+  parsedTextLoaded?: boolean;
   callouts: ArtifactCallout[];
   compareIds: string[];
   linkedPersonIds: string[];
@@ -206,6 +210,11 @@ export interface TimelineStory {
   body: string;
   bodyNl?: string;
   bodyEn?: string;
+  wordCount?: number;
+  readMinutes?: number;
+  hasMultiParagraph?: boolean;
+  hasBody?: boolean;
+  bodyLoaded?: boolean;
   place?: string;
   lat?: number;
   lng?: number;

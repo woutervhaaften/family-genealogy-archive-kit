@@ -25,6 +25,8 @@ import {
   getAssetScopesFromDb,
   getScopedArchiveFromDb,
   getScopedArchiveResourceFromDb,
+  getScopedArtifactDetailFromDb,
+  getScopedStoryDetailFromDb,
   matchesArchiveEtag,
   type ArchivePayloadMode,
   isAssetPathAllowed,
@@ -1986,6 +1988,13 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
   } catch {
     return jsonResponse({ error: 'Bad Request' }, 400);
   }
+  const detailRoute = request.method === 'GET' && /^\/api\/archive\/(story|artifact)(?:\/(.*))?$/s.exec(decodedPath);
+  if (detailRoute) {
+    const id = detailRoute[2] ?? '';
+    if (!/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,159}$/.test(id) || id.includes('..')) {
+      return jsonResponse({ error: 'Invalid id' }, 400);
+    }
+  }
   if (decodedPath.includes('//') || decodedPath.startsWith('/data/') || /%2f|%5c/i.test(pathname) || decodedPath.split('/').includes('..')) {
     return jsonResponse({ error: 'Forbidden' }, 403);
   }
@@ -2357,6 +2366,17 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     return archiveResponse(matchesArchiveEtag(condition, etag) ? null : json, etag, version);
   }
 
+  if (detailRoute) {
+    const kind = detailRoute[1]!;
+    const loadDetail = kind === 'story' ? getScopedStoryDetailFromDb : getScopedArtifactDetailFromDb;
+    const result = await loadDetail(env.DB, auth.member.allowedTrees, detailRoute[2]!, staticArchive, auth.member.role);
+    // Missing and forbidden IDs are indistinguishable, even with If-None-Match: *.
+    if (!result) return jsonResponse({ error: 'Forbidden' }, 403);
+    const { detail, etag, version } = result;
+    const matched = matchesArchiveEtag(request.headers.get('if-none-match'), etag);
+    return archiveResponse(matched ? null : JSON.stringify({ [kind]: detail, version }), etag, version);
+  }
+
   if (request.method === 'GET' && (pathname === '/api/archive/sources' || pathname === '/api/archive/films')) {
     const resource = pathname === '/api/archive/sources' ? 'sources' : 'films';
     const personId = resource === 'sources' ? (url.searchParams.get('personId') || '').trim() : '';
@@ -2368,6 +2388,11 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     if (!result) return jsonResponse({ error: 'Forbidden' }, 403);
     const { json, etag, version } = result;
     return archiveResponse(matchesArchiveEtag(condition, etag) ? null : json, etag, version);
+  }
+
+  // URL parsing can remove a detail segment followed by "..". Never serve the SPA for a malformed archive URL.
+  if (request.method === 'GET' && pathname.startsWith('/api/archive/')) {
+    return jsonResponse({ error: 'Invalid archive path' }, 400);
   }
 
   // 8. Centralized D1 source_documents query (scoped to user's allowedTrees, with archive_sources fallback)

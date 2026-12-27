@@ -135,8 +135,8 @@ export interface ScopedArchiveResult {
     curatedFilms?: Record<string, unknown>;
     filmAudioManifest?: Record<string, unknown>;
     config: ArchiveSiteConfig;
-    wireFormat?: 'core-v1';
-    deferred?: { sources: boolean; films: boolean };
+    wireFormat?: typeof CORE_WIRE.wireFormat;
+    deferred?: typeof CORE_WIRE.deferred;
     verificationSummaries?: Record<string, { summaryNl: string; summaryEn: string }>;
     personEventsDict?: Record<string, Record<string, unknown>>;
   };
@@ -296,20 +296,22 @@ function buildScopedCacheKey(
   allowedTrees: string[],
   role: string,
   preferredRootId?: string | null,
-  mode: ArchivePayloadMode | 'sources' | 'films' = 'full',
-): { sortedScopes: TreeScope[]; cacheKey: string } {
+  mode: ArchivePayloadMode | 'sources' | 'films' | 'story' | 'artifact' = 'full',
+) {
   const sortedScopes = [...normalizeTreeScopes(allowedTrees, config)].sort();
   const safeRole = role === 'admin' ? 'admin' : 'member';
   const rootKey = preferredRootId ? preferredRootId.trim() : '';
+  const format = mode === 'core' ? CORE_WIRE.wireFormat : mode;
   return {
     sortedScopes,
-    cacheKey: JSON.stringify([version, sortedScopes, safeRole, rootKey, mode]),
+    cacheKey: JSON.stringify([version, sortedScopes, safeRole, rootKey, format]),
+    prefix: mode === 'core' || mode === 'story' || mode === 'artifact' ? format + '-' : '',
   };
 }
 
 async function computeScopedEtag(
   version: string,
-  cacheKey: string,
+  { cacheKey, prefix }: ReturnType<typeof buildScopedCacheKey>,
 ): Promise<string> {
   if (scopedCacheVersion === version) {
     const cached = scopedEtagCache.get(cacheKey);
@@ -322,7 +324,7 @@ async function computeScopedEtag(
     hex += digest[i]!.toString(16).padStart(2, '0');
   }
   const cleanVer = version.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 32) || '0';
-  const etag = `"${cleanVer}-${hex}"`;
+  const etag = `"${prefix}${cleanVer}-${hex}"`;
   setScopedEtagEntry(version, cacheKey, etag);
   return etag;
 }
@@ -331,7 +333,7 @@ async function computeScopedEtag(
  * Fast-path `If-None-Match` validator backed by `archive_version` + 32-entry ETag map.
  * Because `archive_version` is bumped monotonically on every seed, applied contribution,
  * and admin config update, the strong ETag is uniquely determined by
- * `(version, sortedScopes, role, preferredRootId)`. This lets `GET /api/archive` answer
+ * `(version, sortedScopes, role, preferredRootId, format)`. This lets `GET /api/archive` answer
  * `304 Not Modified` in < 3 ms with zero full-table D1 reads on BOTH warm and cold isolates.
  */
 export async function checkScopedArchiveEtag(
@@ -345,8 +347,8 @@ export async function checkScopedArchiveEtag(
   const version = await getArchiveVersion(db);
   if (version === '0' || !ifNoneMatchHeader) return { matched: false, etag: null, version };
   const config = await getArchiveConfig(db, version);
-  const { cacheKey } = buildScopedCacheKey(config, version, allowedTrees, role, preferredRootId, mode);
-  const expectedEtag = await computeScopedEtag(version, cacheKey);
+  const key = buildScopedCacheKey(config, version, allowedTrees, role, preferredRootId, mode);
+  const expectedEtag = await computeScopedEtag(version, key);
 
   const matched = matchesArchiveEtag(ifNoneMatchHeader, expectedEtag);
   return { matched, etag: expectedEtag, version };
@@ -699,8 +701,75 @@ function isEventStrictSubset(
   return true;
 }
 
+const CORE_WIRE = {
+  wireFormat: 'core-v2',
+  deferred: { sources: true, films: true, storyBodies: true, artifactTexts: true },
+} as const;
+
+type StoryRow = FilteredArchive['stories'][number];
+type ArtifactRow = FilteredArchive['artifacts'][number] & { parsedText?: string; ocrText?: string };
+
+function plainStoryText(text: string): string {
+  return text
+    .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)/g, '$1')
+    .replace(/^\s*(?:---+|___+|\*\*\*+)\s*$/gm, ' ')
+    .replace(/^\s*(?:#{1,6}|>|[-*•]|\d+[.)])\s+/gm, '')
+    .replace(/[*#_\x60]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function storyExcerpt(plain: string): string {
+  if (plain.length <= 280) return plain;
+  const cut = plain.lastIndexOf(' ', 279);
+  return plain.slice(0, cut > 210 ? cut : 279) + '…';
+}
+
+function storyMetadata(story: StoryRow) {
+  const { body, bodyNl, bodyEn, summary, summaryNl, summaryEn } = story;
+  const text = bodyNl || bodyEn || body || '';
+  const plain = plainStoryText(text || summaryNl || summaryEn || summary || '');
+  const wordCount = plain ? plain.split(' ').length : 0;
+  const differs = (value?: string, teaser?: string) =>
+    Boolean(value?.trim() && value.trim() !== teaser?.trim());
+
+  return {
+    summary: summary?.trim() ? summary : summaryEn || summaryNl || storyExcerpt(plainStoryText(body || text)),
+    summaryNl: summaryNl?.trim() || !bodyNl ? summaryNl : storyExcerpt(plain),
+    summaryEn: summaryEn?.trim() || !bodyEn ? summaryEn : storyExcerpt(plainStoryText(bodyEn)),
+    wordCount,
+    readMinutes: Math.max(1, Math.round(wordCount / 200)),
+    hasMultiParagraph: /\n\n|\*\*|^#{1,4}\s/m.test(text),
+    hasBody: differs(body, summary || summaryEn || summaryNl) ||
+      differs(bodyNl, summaryNl || summary) || differs(bodyEn, summaryEn || summary),
+  };
+}
+
+// Keep the normalized containment threshold in sync with ArtifactLightbox.
+function isDistinctTranscription(text?: string, summary?: string): boolean {
+  if (!text?.trim()) return false;
+  if (!summary?.trim()) return true;
+  const normalize = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  const a = normalize(text);
+  const b = normalize(summary);
+  if (!a || a === b) return false;
+  if (b.length > 24 && (a.includes(b) || b.includes(a))) {
+    return Math.max(a.length, b.length) / Math.min(a.length, b.length) >= 1.15;
+  }
+  return true;
+}
+
+function hasParsedText(a: ArtifactRow): boolean {
+  const nl = a.summaryNl || a.summary || a.summaryEn;
+  const en = a.summaryEn || a.summary || a.summaryNl;
+  return isDistinctTranscription(a.parsedTextNl, nl) ||
+    isDistinctTranscription(a.parsedTextEn, en) ||
+    [a.parsedText, a.ocrText].some(text =>
+      isDistinctTranscription(text, nl) && isDistinctTranscription(text, en));
+}
+
 /**
- * Lossless wire compaction for `GET /api/archive?mode=core`:
+ * Wire compaction for `GET /api/archive?mode=core`:
  * 1. Replaces duplicated `people[].events` entries that are strict subsets of top-level `events[]`
  *    with their string IDs, and factors repeated person-only event objects (seen >= 2 times) into
  *    `personEventsDict` while preserving all unique person-only events inline.
@@ -709,6 +778,7 @@ function isEventStrictSubset(
  *    `verificationSummaries`.
  * 4. Clears deferred `sources`, `curatedFilms`, and `filmAudioManifest` (served by scoped
  *    on-demand endpoints `/api/archive/sources` and `/api/archive/films`).
+ * 5. Retains teasers and reading metadata while deferring story bodies and artifact text.
  */
 function compactArchiveForCoreWire(
   filtered: ScopedArchiveResult['dataset'],
@@ -800,12 +870,21 @@ function compactArchiveForCoreWire(
   });
 
   const compactEvents = rawEvents.map(stripRedundantBilingualBase);
-  const compactArtifacts = ((filtered.artifacts ?? []) as unknown as Record<string, unknown>[]).map(
-    stripRedundantBilingualBase,
-  );
-  const compactStories = ((filtered.stories ?? []) as unknown as Record<string, unknown>[]).map(
-    stripRedundantBilingualBase,
-  );
+  const compactArtifacts = (filtered.artifacts ?? []).map((artifact: ArtifactRow) => {
+    const rest: ResourceRow = { ...artifact, hasParsedText: hasParsedText(artifact) };
+    delete rest.ocrText;
+    for (const key of Object.keys(rest)) {
+      if (key.startsWith('parsedText')) delete rest[key];
+    }
+    return stripRedundantBilingualBase(rest);
+  });
+  const compactStories = (filtered.stories ?? []).map((story) => {
+    const rest: ResourceRow = { ...story, ...storyMetadata(story) };
+    for (const key of Object.keys(rest)) {
+      if (key.startsWith('body')) delete rest[key];
+    }
+    return stripRedundantBilingualBase(rest);
+  });
   const compactPlaces = ((filtered.places ?? []) as unknown as Record<string, unknown>[]).map(
     stripRedundantBilingualBase,
   );
@@ -820,8 +899,7 @@ function compactArchiveForCoreWire(
     sources: [],
     curatedFilms: {},
     filmAudioManifest: {},
-    wireFormat: 'core-v1',
-    deferred: { sources: true, films: true },
+    ...CORE_WIRE,
     verificationSummaries,
     personEventsDict,
   };
@@ -834,9 +912,9 @@ function collectSourceIds(rows: Record<string, unknown>[], ids: Set<string>): vo
   }
 }
 
-async function staticEtag(json: string): Promise<string> {
+async function staticEtag(json: string, prefix = ''): Promise<string> {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(json)));
-  return `"static-${Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('')}"`;
+  return `"${prefix}static-${Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('')}"`;
 }
 
 /**
@@ -859,7 +937,8 @@ export async function getScopedArchiveFromDb(
   const core = mode === 'core';
   const version = await getArchiveVersion(db);
   const fullConfig = await getArchiveConfig(db, version);
-  const { sortedScopes, cacheKey } = buildScopedCacheKey(fullConfig, version, allowedTrees, role, preferredRootId, mode);
+  const key = buildScopedCacheKey(fullConfig, version, allowedTrees, role, preferredRootId, mode);
+  const { sortedScopes, cacheKey } = key;
 
   const cached = scopedArchiveCache.get(cacheKey);
   if (cached && cached.version === version) {
@@ -913,7 +992,7 @@ export async function getScopedArchiveFromDb(
     };
     const dataset = core ? compactArchiveForCoreWire(emptyDataset) : emptyDataset;
     const json = JSON.stringify(dataset);
-    const etag = await computeScopedEtag(version, cacheKey);
+    const etag = await computeScopedEtag(version, key);
     return { dataset, json, etag, version };
   }
 
@@ -921,7 +1000,7 @@ export async function getScopedArchiveFromDb(
     const scoped = scopeDataset(await staticArchive(), fullConfig, sortedScopes, preferredRootId);
     const dataset = core ? compactArchiveForCoreWire(scoped) : scoped;
     const json = JSON.stringify(dataset);
-    return { dataset, json, etag: await staticEtag(json), version };
+    return { dataset, json, etag: await staticEtag(json, key.prefix), version };
   }
 
   // Always include 'core' in SQL candidate fetch so shared bridge records are fetched,
@@ -1008,7 +1087,7 @@ export async function getScopedArchiveFromDb(
     (filtered.meta.stats as Record<string, unknown>).totalSources = total;
   }
   const json = JSON.stringify(filtered);
-  const etag = await computeScopedEtag(version, cacheKey);
+  const etag = await computeScopedEtag(version, key);
   // A large string already exceeds the byte limit before UTF-8 encoding.
   if (json.length <= MAX_SCOPED_CACHE_BYTES) {
     setScopedCacheEntry(cacheKey, { version, bytes: enc.encode(json), etag });
@@ -1073,6 +1152,86 @@ function scopeDataset(
 }
 
 type ResourceRow = Record<string, unknown>;
+
+type DetailKind = 'story' | 'artifact';
+type StaticArchiveLoader = () => Promise<unknown>;
+
+async function readDetailItem(
+  db: D1Database, kind: DetailKind, id: string, sqlScopes: string[],
+): Promise<(StoryRow & ArtifactRow) | null> {
+  const table = kind === 'story' ? 'archive_stories' : 'archive_artifacts';
+  const row = await db.prepare(
+    `SELECT data_json FROM ${table} WHERE id = ? AND tree_scope IN (${sqlScopes.map(() => '?').join(', ')}) LIMIT 1`,
+  ).bind(id, ...sqlScopes).first<{ data_json: string }>();
+  const item = safeJsonParse<(StoryRow & ArtifactRow) | null>(row?.data_json, null);
+  if (!item || item.id !== id) return null;
+  const links = item.linkedPersonIds ?? [];
+  if (!Array.isArray(links) || !links.every(pid => typeof pid === 'string' && pid)) return null;
+  return item;
+}
+
+/** Give the canonical tree filter only the requested item and the links it needs to authorize. */
+async function readDetailCandidates(db: D1Database, kind: DetailKind, id: string, scopes: string[]) {
+  const sqlScopes = [...scopes, 'core'];
+  const item = await readDetailItem(db, kind, id, sqlScopes);
+  if (!item) return null;
+  const story = kind === 'story' ? item : null;
+  const artifact = kind === 'artifact' ? item
+    : typeof item.artifactId === 'string' && item.artifactId
+      ? await readDetailItem(db, 'artifact', item.artifactId, sqlScopes) : null;
+
+  // Both the SQL scope and the JSON branch must pass, including for shared people.
+  const linked = [...(story?.linkedPersonIds ?? []), ...(artifact?.linkedPersonIds ?? [])];
+  const people = linked.length ? (await db.prepare(
+    `SELECT id, json_extract(data_json, '$.branch') AS branch FROM archive_people
+     WHERE id IN (SELECT value FROM json_each(?))
+       AND tree_scope IN (${sqlScopes.map(() => '?').join(', ')})
+       AND json_valid(data_json) AND json_extract(data_json, '$.id') = id`,
+  ).bind(JSON.stringify(linked), ...sqlScopes).all<{ id: string; branch: string }>()).results : [];
+  return { people, stories: story ? [story] : [], artifacts: artifact ? [artifact] : [] };
+}
+
+async function getScopedDetailFromDb(
+  db: D1Database, allowedTrees: string[], kind: DetailKind, id: string,
+  staticArchive?: StaticArchiveLoader, role = 'member',
+) {
+  const version = await getArchiveVersion(db);
+  const config = await getArchiveConfig(db, version);
+  const key = buildScopedCacheKey(config, version, allowedTrees, role, id, kind);
+  if (!key.sortedScopes.length) return null;
+  const useStatic = version === '0' && !!staticArchive;
+  const candidates = useStatic ? await staticArchive() : await readDetailCandidates(db, kind, id, key.sortedScopes);
+  if (!candidates) return null;
+  const scoped = filterArchiveForTrees(candidates, key.sortedScopes, null, config) as FilteredArchive;
+  const item: StoryRow & ArtifactRow | undefined = kind === 'story'
+    ? scoped.stories.find(story => story.id === id)
+    : scoped.artifacts.find(artifact => artifact.id === id);
+  if (!item) return null;
+
+  const detail = kind === 'story' ? {
+    id, body: item.body, bodyNl: item.bodyNl, bodyEn: item.bodyEn,
+    sourceCitation: item.sourceCitation, linkedPersonIds: item.linkedPersonIds,
+    artifactId: item.artifactId, ...storyMetadata(item),
+  } : {
+    id, parsedText: item.parsedText, parsedTextNl: item.parsedTextNl,
+    parsedTextEn: item.parsedTextEn, ocrText: item.ocrText, hasParsedText: hasParsedText(item),
+  };
+  // A validator is never proof of access. Only compute it after checking the current rows.
+  const etag = useStatic ? await staticEtag(JSON.stringify(detail), key.prefix) : await computeScopedEtag(version, key);
+  return { detail, etag, version };
+}
+
+export function getScopedStoryDetailFromDb(
+  db: D1Database, allowedTrees: string[], storyId: string, staticArchive?: StaticArchiveLoader, role?: string,
+) {
+  return getScopedDetailFromDb(db, allowedTrees, 'story', storyId, staticArchive, role);
+}
+
+export function getScopedArtifactDetailFromDb(
+  db: D1Database, allowedTrees: string[], artifactId: string, staticArchive?: StaticArchiveLoader, role?: string,
+) {
+  return getScopedDetailFromDb(db, allowedTrees, 'artifact', artifactId, staticArchive, role);
+}
 
 function personSourceIds(person: ResourceRow): Set<string> {
   const ids = new Set<string>();
@@ -1167,7 +1326,8 @@ export async function getScopedArchiveResourceFromDb(
 ): Promise<{ json: string | null; version: string; etag: string } | null> {
   const version = await getArchiveVersion(db);
   const config = await getArchiveConfig(db, version);
-  const { sortedScopes, cacheKey } = buildScopedCacheKey(config, version, allowedTrees, role, personId, resource);
+  const key = buildScopedCacheKey(config, version, allowedTrees, role, personId, resource);
+  const { sortedScopes, cacheKey } = key;
   const scopes = new Set(sortedScopes);
   const full = scopes.size > 0 && config.treeScopes.every((scope) => scopes.has(scope.id));
 
@@ -1202,7 +1362,7 @@ export async function getScopedArchiveResourceFromDb(
     if (branch !== 'core' && !(branch ? scopes.has(branch) : full)) return null;
   }
 
-  const etag = await computeScopedEtag(version, cacheKey);
+  const etag = await computeScopedEtag(version, key);
   if (matchesArchiveEtag(ifNoneMatch, etag)) return { json: null, version, etag };
   const cached = scopedArchiveCache.get(cacheKey);
   if (cached?.version === version) return { json: dec.decode(cached.bytes), version, etag };

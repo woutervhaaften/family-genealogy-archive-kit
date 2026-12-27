@@ -23,6 +23,7 @@ import {
 import { safeExternalUrl, safeHref, safeLocalPath } from '../utils/safeUrl';
 import { FilterActiveChip, FilterDropdown, FilterDropdownOption } from './FilterDropdown';
 import { HoverPreviewCard, PreviewTarget } from './chat/HoverPreviewCard';
+import { canPrefetch } from '../utils/archiveHydrate';
 import { useArchiveConfig } from '../utils/archiveConfig';
 import { BRANCH_KEYS, parseBranch } from './RichStoryText';
 
@@ -33,6 +34,7 @@ interface ArtifactsViewProps {
   totalSources?: number;
   sourceStatus?: 'idle' | 'loading' | 'error';
   onEnsureAllSources?: () => void;
+  onEnsureArtifactText?: (id: string) => Promise<void>;
   peopleById: Map<string, Person>;
   onOpenArtifact: (id: string, list?: Artifact[]) => void;
   onSelectPerson?: (id: string) => void;
@@ -311,7 +313,7 @@ const SortableHeaderButton: React.FC<{
   <button
     type="button"
     onClick={onClick}
-    className={`group inline-flex max-w-full items-center gap-1 rounded-md py-0.5 text-left text-[10px] font-semibold tracking-wider uppercase transition focus-visible:ring-2 focus-visible:ring-[#1F514C]/25 focus-visible:outline-none ${
+    className={`group inline-flex max-w-full items-center gap-1 rounded-md py-0.5 text-left text-[10px] font-semibold tracking-wider uppercase transition focus-visible:ring-2 focus-visible:ring-[#1F514C]/25 focus-visible:outline-none max-sm:min-h-10 max-sm:min-w-10 ${
       active ? 'text-[#1F514C]' : 'text-[#7B756A] hover:text-[#1C1A17]'
     }`}
   >
@@ -360,10 +362,10 @@ function artifactFromSource(s: SourceRecord, imageUrl: string): Artifact {
 /* ------------------------------------------------------------------ */
 
 const primaryButton =
-  'rounded-full bg-[#1C1A17] px-5 py-2.5 text-xs font-medium text-[#FAF9F5] transition hover:bg-[#3A362F] focus-visible:ring-2 focus-visible:ring-[#1C1A17]/30 focus-visible:ring-offset-2 focus-visible:outline-none';
+  'max-sm:min-h-10 rounded-full bg-[#1C1A17] px-5 py-2.5 text-xs font-medium text-[#FAF9F5] transition hover:bg-[#3A362F] focus-visible:ring-2 focus-visible:ring-[#1C1A17]/30 focus-visible:ring-offset-2 focus-visible:outline-none';
 
 const actionChip =
-  'inline-flex items-center gap-1 rounded-full border border-[#E4DFD5] bg-white px-2.5 py-1 text-[11px] font-medium whitespace-nowrap text-[#4C4840] transition hover:border-[#1F514C]/40 hover:text-[#1F514C] focus-visible:ring-2 focus-visible:ring-[#1F514C]/25 focus-visible:outline-none';
+  'inline-flex max-sm:min-h-10 items-center gap-1 rounded-full border border-[#E4DFD5] bg-white px-2.5 py-1 text-[11px] font-medium whitespace-nowrap text-[#4C4840] transition hover:border-[#1F514C]/40 hover:text-[#1F514C] focus-visible:ring-2 focus-visible:ring-[#1F514C]/25 focus-visible:outline-none';
 
 const yearBadge =
   'absolute top-2 right-2 rounded-full bg-white/90 px-2 py-0.5 font-mono text-[10px] font-medium text-[#4C4840] ring-1 ring-black/5 backdrop-blur-sm';
@@ -462,7 +464,7 @@ const PdfCard: React.FC<{
                   key={p.id}
                   type="button"
                   onClick={() => onSelectPerson(p.id)}
-                  className="max-w-full truncate rounded-full bg-[#F4F1E9] px-2 py-0.5 text-[11px] text-[#5C5850] transition hover:bg-[#E9E4D8] hover:text-[#1C1A17] focus-visible:ring-2 focus-visible:ring-[#1F514C]/25 focus-visible:outline-none"
+                  className="max-w-full max-sm:min-h-10 max-sm:min-w-10 truncate rounded-full bg-[#F4F1E9] px-2 py-0.5 text-[11px] text-[#5C5850] transition hover:bg-[#E9E4D8] hover:text-[#1C1A17] focus-visible:ring-2 focus-visible:ring-[#1F514C]/25 focus-visible:outline-none"
                 >
                   {p.displayName}
                 </button>
@@ -519,6 +521,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
   totalSources = sources.length,
   sourceStatus = 'idle',
   onEnsureAllSources,
+  onEnsureArtifactText,
   peopleById,
   onOpenArtifact,
   onSelectPerson,
@@ -526,6 +529,11 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
 }) => {
   const { lang, t } = useLanguage();
   const { getBranchMeta } = useArchiveConfig();
+  function prefetchText(art: Artifact | null) {
+    if (art?.hasParsedText && !art.parsedTextLoaded && canPrefetch()) {
+      void onEnsureArtifactText?.(art.id).catch(() => {});
+    }
+  }
   const [mode, setMode] = useState<Mode>('gallery');
   const [indexView, setIndexView] = useState<IndexView>('artifacts');
   const [scope, setScope] = useState<Scope>('all');
@@ -585,38 +593,43 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
 
   /* ---- Search rows, built once per dataset and language ---- */
 
-  const artifactRows = useMemo<FacetRow<Artifact>[]>(
-    () =>
-      artifacts.map((a) => {
-        const place = a.placeName || '';
-        const canonicalBranch = normalizeBranch(a.branch, a.linkedPersonIds, peopleById);
-        return {
-          item: a,
-          category: a.category,
-          branch: canonicalBranch,
-          scope: isCurated(a) ? 'curated' : 'scan',
-          hay: toHaystack([
-            a.title,
-            a.titleNl,
-            a.titleEn,
-            a.year,
-            a.date,
-            localize(a.date, DATE_NL, lang),
-            a.summary,
-            a.summaryNl,
-            a.familyRelevanceNl,
-            a.familyRelevanceEn,
-            a.relevanceNl,
-            a.relevanceEn,
-            a.archiveSource,
-            place,
-            localize(place, PLACE_NL, lang),
-            ...a.linkedPersonIds.map((id) => peopleById.get(id)?.displayName),
-          ]),
-        };
-      }),
-    [artifacts, peopleById, lang],
-  );
+  // Rebuild search text only for records replaced by transcription hydration.
+  const artifactRow = useMemo(() => {
+    const cache = new WeakMap<Artifact, FacetRow<Artifact>>();
+    return (a: Artifact) => {
+      const cached = cache.get(a);
+      if (cached) return cached;
+      const place = a.placeName || '';
+      const canonicalBranch = normalizeBranch(a.branch, a.linkedPersonIds, peopleById);
+      const row: FacetRow<Artifact> = {
+        item: a,
+        category: a.category,
+        branch: canonicalBranch,
+        scope: isCurated(a) ? 'curated' : 'scan',
+        hay: toHaystack([
+          a.title,
+          a.titleNl,
+          a.titleEn,
+          a.year,
+          a.date,
+          localize(a.date, DATE_NL, lang),
+          a.summary,
+          a.summaryNl,
+          a.familyRelevanceNl,
+          a.familyRelevanceEn,
+          a.relevanceNl,
+          a.relevanceEn,
+          a.archiveSource,
+          place,
+          localize(place, PLACE_NL, lang),
+          ...a.linkedPersonIds.map((id) => peopleById.get(id)?.displayName),
+        ]),
+      };
+      cache.set(a, row);
+      return row;
+    };
+  }, [peopleById, lang]);
+  const artifactRows = useMemo(() => artifacts.map(artifactRow), [artifacts, artifactRow]);
 
   const pdfRows = useMemo<FacetRow<PdfDossier>[]>(
     () =>
@@ -953,7 +966,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                 type="button"
                 onClick={() => switchView(() => setMode(m.key))}
                 aria-pressed={active}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-xs font-medium whitespace-nowrap transition focus-visible:ring-2 focus-visible:ring-[#1F514C]/30 focus-visible:outline-none sm:px-4 sm:py-1.5 ${
+                className={`inline-flex max-sm:min-h-10 items-center gap-1.5 rounded-full px-2 min-[360px]:px-3 py-2 text-xs font-medium whitespace-nowrap transition focus-visible:ring-2 focus-visible:ring-[#1F514C]/30 focus-visible:outline-none sm:px-4 sm:py-1.5 ${
                   active ? 'bg-[#EFECE4] text-[#1C1A17]' : 'text-[#6B665D] hover:text-[#1C1A17]'
                 }`}
               >
@@ -991,7 +1004,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                   type="button"
                   onClick={() => switchView(() => setIndexView(v.key))}
                   aria-pressed={active}
-                  className={`-mb-px border-b-2 pt-1 pb-2 text-left text-[13px] transition focus-visible:text-[#1F514C] focus-visible:outline-none ${
+                  className={`-mb-px max-sm:min-h-10 border-b-2 pt-1 pb-2 text-left text-[13px] transition focus-visible:text-[#1F514C] focus-visible:outline-none ${
                     active
                       ? 'border-[#1F514C] font-medium text-[#1C1A17]'
                       : 'border-transparent text-[#6B665D] hover:text-[#1C1A17]'
@@ -1013,7 +1026,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
             <div
               role="group"
               aria-label={t('Soort archiefstuk', 'Artifact type')}
-              className="col-span-2 inline-flex h-11 shrink-0 sm:h-9 items-center rounded-xl bg-[#F3EFE7] p-1"
+              className="col-span-2 inline-flex h-12 shrink-0 sm:h-9 items-center rounded-xl bg-[#F3EFE7] p-1"
             >
               {scopes.map((s) => {
                 const active = scope === s.key;
@@ -1023,7 +1036,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                     type="button"
                     onClick={() => setScope(s.key)}
                     aria-pressed={active}
-                    className={`inline-flex h-9 flex-1 sm:h-7 items-center justify-center gap-1.5 rounded-lg px-2 text-xs whitespace-nowrap transition focus-visible:ring-2 focus-visible:ring-[#1F514C]/30 focus-visible:outline-none lg:flex-none xl:px-3 ${
+                    className={`inline-flex h-10 flex-1 sm:h-7 items-center justify-center gap-1 rounded-lg px-1 max-[380px]:flex-col max-[380px]:gap-0 sm:gap-1.5 sm:px-2 text-xs whitespace-nowrap transition focus-visible:ring-2 focus-visible:ring-[#1F514C]/30 focus-visible:outline-none lg:flex-none xl:px-3 ${
                       active
                         ? 'bg-white font-medium text-[#1C1A17] shadow-2xs'
                         : 'text-[#6B665D] hover:text-[#1C1A17]'
@@ -1077,7 +1090,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                 onChange={setBranch}
                 formatCount={num}
                 className="lg:max-w-[230px] lg:flex-1"
-                panelClassName="w-68"
+                panelClassName="w-68 max-lg:right-0 max-lg:left-auto"
               />
             </>
           )}
@@ -1096,7 +1109,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
             }}
             align="right"
             className="lg:w-[162px] lg:shrink-0 xl:w-[172px]"
-            panelClassName="w-52"
+            panelClassName={showsSources ? 'w-52' : 'w-52 max-lg:left-0 max-lg:right-auto'}
           />
 
           <div className={`flex min-w-0 items-center gap-1 lg:ml-auto lg:shrink-0 ${showsSources ? 'col-span-2' : ''}`}>
@@ -1106,7 +1119,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                 onClick={clearFilters}
                 title={t('Wis alle filters', 'Clear all filters')}
                 aria-label={t('Reset: wis alle filters', 'Reset: clear all filters')}
-                className="order-last inline-flex h-10 shrink-0 sm:h-9 items-center gap-1.5 rounded-xl px-2.5 text-xs text-[#6B665D] transition hover:bg-[#F3EFE7] hover:text-[#1C1A17] focus-visible:ring-2 focus-visible:ring-[#1F514C]/30 focus-visible:outline-none lg:order-first"
+                className="order-last inline-flex h-10 max-sm:min-w-10 justify-center shrink-0 sm:h-9 items-center gap-1.5 rounded-xl px-2.5 text-xs text-[#6B665D] transition hover:bg-[#F3EFE7] hover:text-[#1C1A17] focus-visible:ring-2 focus-visible:ring-[#1F514C]/30 focus-visible:outline-none lg:order-first"
               >
                 <RotateCcw className="h-3 w-3" aria-hidden="true" />
                 <span className="hidden sm:inline lg:hidden xl:inline">Reset</span>
@@ -1115,7 +1128,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
             <div className="relative min-w-0 flex-1 lg:w-[150px] lg:flex-none xl:w-[230px]">
               <Search
                 aria-hidden="true"
-                className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#8C867B]"
+                className={`pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#8C867B] ${query ? 'max-sm:hidden' : ''}`}
               />
               {/* 16px on mobile keeps iOS from zooming the page on focus */}
               <input
@@ -1127,14 +1140,14 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                   'Zoek op titel, jaar, persoon, plaats of archief',
                   'Search by title, year, person, place, or archive',
                 )}
-                className="h-10 w-full rounded-xl sm:h-9 border border-[#E4DFD5] bg-[#FAF9F5] pr-2 pl-8.5 not-placeholder-shown:pr-9 text-[16px] text-[#1C1A17] transition placeholder:text-[13px] placeholder:text-[#7B756A] focus:border-[#1F514C] focus:bg-white focus:ring-2 focus:ring-[#1F514C]/15 focus:outline-none sm:text-xs sm:placeholder:text-xs"
+                className="h-10 w-full rounded-xl sm:h-9 border border-[#E4DFD5] bg-[#FAF9F5] pr-2 pl-8.5 not-placeholder-shown:pr-10 max-sm:not-placeholder-shown:pl-2 sm:not-placeholder-shown:pr-9 text-[16px] text-[#1C1A17] transition placeholder:text-[13px] placeholder:text-[#7B756A] focus:border-[#1F514C] focus:bg-white focus:ring-2 focus:ring-[#1F514C]/15 focus:outline-none sm:text-xs sm:placeholder:text-xs"
               />
               {query && (
                 <button
                   type="button"
                   onClick={() => setQuery('')}
                   aria-label={t('Wis zoekopdracht', 'Clear search')}
-                  className="absolute top-1/2 right-1 flex h-8 w-8 -translate-y-1/2 sm:right-1.5 sm:h-6 sm:w-6 items-center justify-center rounded-full text-[#7B756A] transition hover:bg-[#F2F0E9] hover:text-[#1C1A17]"
+                  className="absolute top-1/2 right-0 flex h-10 w-10 -translate-y-1/2 sm:right-1.5 sm:h-6 sm:w-6 items-center justify-center rounded-full text-[#7B756A] transition hover:bg-[#F2F0E9] hover:text-[#1C1A17]"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -1179,7 +1192,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
       {showsSources && sourceStatus === 'error' ? (
         <div role="alert" className="px-6 py-16 text-center">
           <p>{t('Het bronnenregister kon niet worden geladen.', 'Could not load the source register.')}</p>
-          <button type="button" className="mt-3 underline" onClick={onEnsureAllSources}>
+          <button type="button" className="mt-3 min-h-10 underline" onClick={onEnsureAllSources}>
             {t('Opnieuw proberen', 'Retry')}
           </button>
         </div>
@@ -1223,6 +1236,8 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                 key={art.id}
                 type="button"
                 onClick={() => onOpenArtifact(art.id, filteredArtifacts)}
+                onMouseEnter={() => prefetchText(art)}
+                onFocus={() => prefetchText(art)}
                 title={title}
                 className="group flex min-w-0 flex-col overflow-hidden rounded-2xl border border-[#EAE5DA] bg-white/95 text-left shadow-[0_2px_10px_rgba(28,25,20,0.04)] transition-[translate,border-color,box-shadow] duration-300 [contain-intrinsic-size:auto_320px] [content-visibility:auto] hover:-translate-y-0.5 hover:border-[#D3CCC0] hover:shadow-[0_14px_34px_rgba(28,25,20,0.09)] focus-visible:ring-2 focus-visible:ring-[#1C1A17]/25 focus-visible:outline-none"
               >
@@ -1298,7 +1313,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                 <div
                   role="columnheader"
                   aria-sort={srcColSort?.key === 'year' ? (srcColSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
-                  className="px-3 py-2.5 sm:px-4"
+                  className="px-2 py-0.5 sm:px-4 sm:py-2.5"
                 >
                   <SortableHeaderButton
                     label={t('Jaar', 'Year')}
@@ -1310,7 +1325,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                 <div
                   role="columnheader"
                   aria-sort={srcColSort?.key === 'title' ? (srcColSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
-                  className="px-3 py-2.5 sm:px-4"
+                  className="px-2 py-0.5 sm:px-4 sm:py-2.5"
                 >
                   <SortableHeaderButton
                     label={t('Titel', 'Title')}
@@ -1388,7 +1403,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                           type="button"
                           onClick={() => openSourceScan(s)}
                           aria-label={`${t('Scan bekijken', 'View scan')}: ${s.title}`}
-                          className="inline-flex items-center gap-1 rounded-full bg-[#1F514C] px-2.5 py-1 text-[11px] font-medium whitespace-nowrap text-[#FAF8F3] transition hover:bg-[#183F3B] focus-visible:ring-2 focus-visible:ring-[#1F514C]/35 focus-visible:outline-none"
+                          className="inline-flex max-sm:min-h-10 items-center gap-1 rounded-full bg-[#1F514C] px-2.5 py-1 text-[11px] font-medium whitespace-nowrap text-[#FAF8F3] transition hover:bg-[#183F3B] focus-visible:ring-2 focus-visible:ring-[#1F514C]/35 focus-visible:outline-none"
                         >
                           <ScanLine className="h-3 w-3" aria-hidden="true" />
                           {t('Scan bekijken', 'View scan')}
@@ -1416,7 +1431,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                           type="button"
                           onClick={() => openSourceScan(s)}
                           title={s.title}
-                          className="line-clamp-2 rounded-sm text-left leading-snug font-medium break-words text-[#1C1A17] transition-colors hover:text-[#1F514C] focus-visible:ring-2 focus-visible:ring-[#1C1A17]/20 focus-visible:outline-none"
+                          className="line-clamp-2 max-sm:min-h-10 max-sm:min-w-10 rounded-sm text-left leading-snug font-medium break-words text-[#1C1A17] transition-colors hover:text-[#1F514C] focus-visible:ring-2 focus-visible:ring-[#1C1A17]/20 focus-visible:outline-none"
                         >
                           {s.title}
                         </button>
@@ -1467,6 +1482,8 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                   <div
                     key={s.id}
                     role="row"
+                    onMouseEnter={() => prefetchText(scanArt)}
+                    onFocus={() => prefetchText(scanArt)}
                     className={`transition hover:bg-[#FAF8F2] ${
                       scanArt
                         ? 'grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_210px] lg:grid-cols-[minmax(0,1fr)_215px] xl:grid-cols-[minmax(0,1fr)_245px] items-start'
@@ -1511,7 +1528,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                 <div
                   role="columnheader"
                   aria-sort={artColSort?.key === 'year' ? (artColSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
-                  className="px-3 py-2.5 sm:px-4"
+                  className="px-2 py-0.5 sm:px-4 sm:py-2.5"
                 >
                   <SortableHeaderButton
                     label={t('Jaar', 'Year')}
@@ -1535,7 +1552,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                 <div
                   role="columnheader"
                   aria-sort={artColSort?.key === 'title' ? (artColSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
-                  className="px-3 py-2.5 sm:px-4"
+                  className="px-2 py-0.5 sm:px-4 sm:py-2.5"
                 >
                   <SortableHeaderButton
                     label={t('Document', 'Document')}
@@ -1614,6 +1631,8 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                     <div
                       role="row"
                       onClick={() => onOpenArtifact(art.id, filteredArtifacts)}
+                      onMouseEnter={() => prefetchText(art)}
+                      onFocus={() => prefetchText(art)}
                       className={`group cursor-pointer transition hover:bg-[#FAF8F2] ${ARTIFACT_INDEX_GRID}`}
                     >
                       <div
@@ -1645,7 +1664,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                                 e.stopPropagation();
                                 onOpenArtifact(art.id, filteredArtifacts);
                               }}
-                              className="line-clamp-2 rounded-sm text-left leading-snug font-medium text-[#1C1A17] transition-colors group-hover:text-[#1F514C] focus-visible:ring-2 focus-visible:ring-[#1C1A17]/20 focus-visible:outline-none"
+                              className="line-clamp-2 max-sm:min-h-10 max-sm:min-w-10 rounded-sm text-left leading-snug font-medium text-[#1C1A17] transition-colors group-hover:text-[#1F514C] focus-visible:ring-2 focus-visible:ring-[#1C1A17]/20 focus-visible:outline-none"
                             >
                               {title}
                             </button>
@@ -1708,7 +1727,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
             <button
               type="button"
               onClick={() => showCount(resultCount)}
-              className="rounded-sm text-xs text-[#6B665D] underline decoration-[#CFC8BA] underline-offset-4 transition hover:text-[#1C1A17] focus-visible:ring-2 focus-visible:ring-[#1C1A17]/20 focus-visible:outline-none"
+              className="max-sm:min-h-10 rounded-sm text-xs text-[#6B665D] underline decoration-[#CFC8BA] underline-offset-4 transition hover:text-[#1C1A17] focus-visible:ring-2 focus-visible:ring-[#1C1A17]/20 focus-visible:outline-none"
             >
               {t('Toon alles', 'Show all')}
             </button>

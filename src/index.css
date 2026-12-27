@@ -26,15 +26,26 @@
   }
 }
 
-/* Metric-adjusted fallback matching Newsreader (opsz 16, ascent 91.8%, descent 25%, xHeight 46.9%) to Georgia (xHeight 48.1%) */
+/* Metric-adjusted fallbacks calibrated to Newsreader optical-size advance width & line box (normal + italic) */
 @font-face {
   font-family: 'Newsreader Fallback';
   src: local('Georgia');
   font-style: normal;
   font-weight: 300 600;
-  size-adjust: 97.4%;
-  ascent-override: 94.2%;
-  descent-override: 25.7%;
+  size-adjust: 94.2%;
+  ascent-override: 97%;
+  descent-override: 26%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: 'Newsreader Fallback';
+  src: local('Georgia Italic'), local('Georgia');
+  font-style: italic;
+  font-weight: 300 600;
+  size-adjust: 85.5%;
+  ascent-override: 107%;
+  descent-override: 29%;
   line-gap-override: 0%;
 }
 

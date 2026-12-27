@@ -210,7 +210,7 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
                 <button
                   type="button"
                   onClick={handleClear}
-                  className="shrink-0 text-[11px] font-medium text-[#1F514C] hover:underline focus-visible:outline-none"
+                  className="min-h-10 sm:min-h-0 min-w-10 sm:min-w-0 shrink-0 text-[11px] font-medium text-[#1F514C] hover:underline focus-visible:outline-none"
                 >
                   {clearLabel}
                 </button>
@@ -228,7 +228,7 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
                   aria-selected={checked}
                   disabled={opt.disabled}
                   onClick={() => handleSelect(opt.value)}
-                  className={`flex w-full items-start gap-2.5 px-3.5 py-2 text-left text-xs transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                  className={`flex min-h-10 sm:min-h-0 w-full items-start gap-2.5 px-3.5 py-2 text-left text-xs transition disabled:cursor-not-allowed disabled:opacity-45 ${
                     checked
                       ? 'bg-[#F4F7F6] font-medium text-[#1C1A17]'
                       : 'text-[#4C4840] hover:bg-[#FAF9F5]'
@@ -288,7 +288,7 @@ export const FilterActiveChip: React.FC<{
     type="button"
     onClick={onRemove}
     aria-label={`${removeLabel}: ${label}`}
-    className="inline-flex max-w-[260px] items-center gap-1.5 rounded-full border border-[#E4DFD5] bg-white/90 py-0.5 pr-1.5 pl-2.5 text-[11px] font-medium text-[#4C4840] transition hover:border-[#CFC8BA] hover:text-[#1C1A17] focus-visible:ring-2 focus-visible:ring-[#1F514C]/25 focus-visible:outline-none"
+    className="inline-flex min-h-10 sm:min-h-0 max-w-[260px] items-center gap-1.5 rounded-full border border-[#E4DFD5] bg-white/90 py-0.5 pr-1.5 pl-2.5 text-[11px] font-medium text-[#4C4840] transition hover:border-[#CFC8BA] hover:text-[#1C1A17] focus-visible:ring-2 focus-visible:ring-[#1F514C]/25 focus-visible:outline-none"
   >
     {dotColor && <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: dotColor }} />}
     <span className="truncate">{label}</span>

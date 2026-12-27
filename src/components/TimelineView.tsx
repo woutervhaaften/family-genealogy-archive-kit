@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useDeferredValue } from 'react';
 import { Calendar, FileText, GitBranch, MapPin, RotateCcw } from 'lucide-react';
 import { Artifact, Lang, LifeEvent, LineageBranch, Person, PlaceNode, TimelineStory } from '../types/genealogy';
+import { useStoryBody } from '../utils/archiveHydrate';
 import { useArchiveConfig } from '../utils/archiveConfig';
 import { formatRecordDate, PersonAvatar, personName } from './PersonDrawer';
 import { FilterActiveChip, FilterDropdown } from './FilterDropdown';
@@ -9,6 +10,8 @@ import { TREE_SCOPES, pickLang, translateEventType, useLanguage } from '../utils
 
 interface TimelineViewProps {
   stories: TimelineStory[];
+  onEnsureStoryLoaded?: (id: string) => Promise<void>;
+  prefetchStory?: (id: string) => void;
   allEvents: LifeEvent[];
   places: PlaceNode[];
   peopleById: Map<string, Person>;
@@ -82,6 +85,8 @@ const EVENT_PAGE_SIZE = 60;
 
 export const TimelineView: React.FC<TimelineViewProps> = ({
   stories,
+  onEnsureStoryLoaded,
+  prefetchStory,
   allEvents,
   places,
   peopleById,
@@ -306,6 +311,11 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
     () => visibleStories.slice(0, storyLimit),
     [visibleStories, storyLimit],
   );
+  const { pending: bodyPending, failed: bodyFailed, retry } = useStoryBody(
+    displayedStories.find((story) => story.id === expandedId),
+    mode === 'stories',
+    onEnsureStoryLoaded,
+  );
   const displayedEvents = useMemo(
     () => sortedEvents.slice(0, eventLimit),
     [sortedEvents, eventLimit],
@@ -382,7 +392,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
               setSelectedBranches([]);
               setSelectedPeriods([]);
             }}
-            className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium text-[#1F514C] hover:underline"
+            className="inline-flex max-sm:min-h-10 items-center gap-1 px-1.5 py-1 text-[11px] font-medium text-[#1F514C] hover:underline"
           >
             <RotateCcw className="h-3 w-3" />
             {t('Wis', 'Reset')}
@@ -429,14 +439,14 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
       <div
         className={`fixed top-[58px] left-1/2 z-20 w-max transition-transform duration-200 ${
           rightDrawerOpen
-            ? '-translate-x-1/2 lg:-translate-x-[calc(50%+223px)] min-[1400px]:top-4'
+            ? '-translate-x-1/2 lg:-translate-x-[calc(50%+223px)] min-[1560px]:top-4'
             : '-translate-x-1/2 2xl:top-4'
         }`}
       >
         <div className="pill-shadow inline-flex items-center rounded-full bg-white/95 p-1 backdrop-blur-md">
           <button
             onClick={() => setMode('stories')}
-            className={`rounded-full px-4 py-1.5 text-xs font-medium transition ${
+            className={`max-sm:min-h-10 rounded-full px-4 py-1.5 text-xs font-medium transition ${
               mode === 'stories' ? 'bg-[#EFECE4] text-[#1C1A17]' : 'text-[#6B665D] hover:text-[#1C1A17]'
             }`}
           >
@@ -444,7 +454,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
           </button>
           <button
             onClick={() => setMode('events')}
-            className={`rounded-full px-4 py-1.5 text-xs font-medium transition ${
+            className={`max-sm:min-h-10 rounded-full px-4 py-1.5 text-xs font-medium transition ${
               mode === 'events' ? 'bg-[#EFECE4] text-[#1C1A17]' : 'text-[#6B665D] hover:text-[#1C1A17]'
             }`}
           >
@@ -477,13 +487,15 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
               const storyBody = pickLang(lang, story.bodyNl, story.bodyEn, story.body);
               const storySummary = pickLang(lang, story.summaryNl, story.summaryEn, story.summary);
               const yearText = localizeTimelineDate(story.yearLabel || String(story.year || ''), lang);
-              const hasFullStory = Boolean(storyBody && storyBody !== storySummary);
+              const hasFullStory = story.hasBody || Boolean(storyBody && storyBody !== storySummary);
               const canonicalBranch = storyBranch(story, peopleById);
               const branchColor = getBranchMeta(canonicalBranch, lang).color;
 
               return (
                 <article
                   key={story.id}
+                  onMouseEnter={() => story.hasBody && !story.bodyLoaded && prefetchStory?.(story.id)}
+                  onFocus={() => story.hasBody && !story.bodyLoaded && prefetchStory?.(story.id)}
                   className="grid grid-cols-1 items-start gap-4 md:grid-cols-[100px_28px_210px_minmax(0,1fr)] md:gap-5"
                 >
                   {/* Large Light Editorial Serif Year */}
@@ -555,21 +567,35 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                   <div className="min-w-0">
                     <button
                       onClick={() => setExpandedId(isExpanded ? null : story.id)}
-                      className="text-left focus:outline-none"
+                      aria-expanded={isExpanded}
+                      className="text-left focus:outline-none max-sm:min-h-10"
                     >
                       <h3 className="font-serif-editorial text-[23px] leading-snug font-normal text-[#1C1A17] hover:text-[#3B7A82] md:text-[26px]">
                         {pickLang(lang, story.titleNl, story.titleEn, story.title)}
                       </h3>
                     </button>
-                    <RichStoryText
-                      text={isExpanded ? storyBody || storySummary : storySummary || storyBody}
-                      variant="compact"
-                      className="mt-2"
-                    />
+                    {isExpanded && bodyFailed ? (
+                      <button type="button" onClick={retry} className="min-h-10 text-sm text-[#1F514C] underline">
+                        {t('Verhaal opnieuw laden', 'Retry loading story')}
+                      </button>
+                    ) : isExpanded && bodyPending ? (
+                      <div role="status" className="mt-2 space-y-2.5 py-1.5 motion-safe:animate-pulse">
+                        <span className="sr-only">{t('Verhaal laden…', 'Loading story…')}</span>
+                        <div className="h-2.5 rounded-full bg-[#ECE6DB]" />
+                        <div className="h-2.5 w-2/3 rounded-full bg-[#ECE6DB]" />
+                      </div>
+                    ) : (
+                      <RichStoryText
+                        text={isExpanded ? storyBody || storySummary : storySummary || storyBody}
+                        variant="compact"
+                        className="mt-2"
+                      />
+                    )}
                     {hasFullStory && (
                       <button
                         onClick={() => setExpandedId(isExpanded ? null : story.id)}
-                        className="mt-2 text-xs font-medium text-[#3B7A82] hover:underline"
+                        aria-expanded={isExpanded}
+                        className="mt-2 text-xs font-medium text-[#3B7A82] hover:underline max-sm:min-h-10"
                       >
                         {isExpanded ? t('Minder tonen', 'Show less') : t('Lees het hele verhaal', 'Read full note')}
                       </button>
@@ -579,12 +605,12 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                     <div className="mt-3.5 flex flex-wrap items-center gap-x-3 gap-y-2">
                       {people.length > 0 && (
                         <div className="flex max-w-full min-w-0 items-center gap-2">
-                          <div className="flex shrink-0 -space-x-1.5">
+                          <div className="flex shrink-0 sm:-space-x-1.5">
                             {people.slice(0, 3).map((p) => (
                               <button
                                 key={p.id}
                                 onClick={() => onSelectPerson(p.id)}
-                                className="rounded-full bg-[#F9F8F4] transition hover:scale-110"
+                                className="flex items-center justify-center max-sm:min-h-10 max-sm:min-w-10 rounded-full bg-[#F9F8F4] transition hover:scale-110"
                                 title={personName(p, lang)}
                                 aria-label={personName(p, lang)}
                               >

@@ -17,7 +17,8 @@ import { Artifact, ArtifactCallout, Lang, Person } from '../types/genealogy';
 import { pickLang, translateArtifactCategory, useLanguage } from '../utils/i18n';
 import { safeExternalUrl, safeLocalPath } from '../utils/safeUrl';
 import { localizeArtifactDate } from './ArtifactsView';
-import { PersonAvatar } from './PersonDrawer';
+import { canPrefetch, useDeferredDetail } from '../utils/archiveHydrate';
+import { formatRecordDate, PersonAvatar, personName } from './PersonDrawer';
 
 interface ArtifactLightboxProps {
   artifact: Artifact;
@@ -26,6 +27,7 @@ interface ArtifactLightboxProps {
   peopleById: Map<string, Person>;
   onClose: () => void;
   onSelectArtifact: (id: string) => void;
+  onEnsureArtifactText?: (id: string) => Promise<void>;
   onSelectPerson: (personId: string) => void;
 }
 
@@ -85,6 +87,10 @@ function localizeCalloutLabel(callout: ArtifactCallout, lang: Lang): string {
   return CALLOUT_LABEL_NL[key] ?? callout.label;
 }
 
+function formatArtifactDate(date: string | undefined, lang: Lang): string {
+  return date ? formatRecordDate(localizeArtifactDate(date, lang), lang) : '';
+}
+
 function calloutDetail(callout: ArtifactCallout, lang: Lang): string {
   const alt = callout as ArtifactCallout & {
     description?: string;
@@ -131,6 +137,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
   peopleById,
   onClose,
   onSelectArtifact,
+  onEnsureArtifactText,
   onSelectPerson,
 }) => {
   const [zoom, setZoom] = useState(1);
@@ -147,6 +154,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
   useEffect(() => setLang(appLang), [appLang]);
   const [fullTextMode, setFullTextMode] = useState(false);
   const [showSidebar, setShowSidebar] = useState(isDesktopViewport);
+  const dialogRef = React.useRef<HTMLDivElement>(null);
   const prevArtifactIdRef = React.useRef<string>(artifact.id);
   const imageRef = React.useRef<HTMLImageElement | null>(null);
   const filmstripRef = React.useRef<HTMLDivElement | null>(null);
@@ -160,6 +168,19 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
     [allArtifacts, artifact.id]
   );
 
+  const pendingId = artifact.hasParsedText && !artifact.parsedTextLoaded ? artifact.id : null;
+  const { pending, failed, retry } = useDeferredDetail(pendingId, onEnsureArtifactText);
+  const prev = allArtifacts[currentIdx - 1];
+  const next = currentIdx >= 0 ? allArtifacts[currentIdx + 1] : undefined;
+  const prevId = prev?.hasParsedText && !prev.parsedTextLoaded ? prev.id : null;
+  const nextId = next?.hasParsedText && !next.parsedTextLoaded ? next.id : null;
+  useEffect(() => {
+    if (!canPrefetch()) return;
+    for (const id of [prevId, nextId]) {
+      if (id) void onEnsureArtifactText?.(id).catch(() => {});
+    }
+  }, [prevId, nextId, onEnsureArtifactText]);
+
   // Reset pan/zoom/callout ONLY when switching to a different artifact
   useEffect(() => {
     if (prevArtifactIdRef.current !== artifact.id) {
@@ -171,17 +192,35 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
     }
   }, [artifact.id]);
 
+  useEffect(() => {
+    const opener = document.activeElement;
+    dialogRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (opener instanceof HTMLElement) opener.focus({ preventScroll: true });
+    };
+  }, []);
+
   // Keyboard navigation
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (!['Escape', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+      const top = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
+      if (top && !dialogRef.current?.contains(top)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.key === 'Escape') {
+        if (e.repeat) return;
+        if (fullTextMode && showSidebar) setFullTextMode(false);
+        else if (showSidebar && !isDesktopViewport()) setShowSidebar(false);
+        else onClose();
+      }
       if (e.key === 'ArrowLeft' && currentIdx > 0) onSelectArtifact(allArtifacts[currentIdx - 1].id);
       if (e.key === 'ArrowRight' && currentIdx < allArtifacts.length - 1)
         onSelectArtifact(allArtifacts[currentIdx + 1].id);
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose, currentIdx, allArtifacts, onSelectArtifact]);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onClose, currentIdx, allArtifacts, onSelectArtifact, fullTextMode, showSidebar]);
 
   // Keep the active thumbnail centered whenever the filmstrip overflows
   useEffect(() => {
@@ -316,9 +355,36 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
     artifact.familyRelevanceEn || artifact.relevanceEn,
     '',
   );
-  const parsedText = lang === 'en' ? artifact.parsedTextEn : artifact.parsedTextNl;
-  const showTranscription = isDistinctTranscription(parsedText, summaryText);
-  const effectiveFullTextMode = fullTextMode && showTranscription;
+  // Compare each language independently. One translation can repeat its summary.
+  const texts = useMemo(() => {
+    const nl = pickLang('nl', artifact.summaryNl, artifact.summaryEn, artifact.summary);
+    const en = pickLang('en', artifact.summaryNl, artifact.summaryEn, artifact.summary);
+    return {
+      nl: isDistinctTranscription(artifact.parsedTextNl, nl) ? artifact.parsedTextNl : '',
+      en: isDistinctTranscription(artifact.parsedTextEn, en) ? artifact.parsedTextEn : '',
+      original: [artifact.parsedText, artifact.ocrText].find(
+        (text) => isDistinctTranscription(text, nl) && isDistinctTranscription(text, en),
+      ),
+    };
+  }, [artifact]);
+  const parsedText = texts[lang] || texts.nl || texts.en || texts.original;
+  const effectiveFullTextMode = fullTextMode && !!parsedText;
+  const languageSwitch = texts.nl && texts.en ? (
+    <div className="flex rounded-full bg-[#242320] p-0.5 text-[11px]">
+      {(['nl', 'en'] as const).map((code) => (
+        <button
+          key={code}
+          onClick={() => setLang(code)}
+          aria-pressed={lang === code}
+          className={`min-h-10 max-sm:min-w-10 rounded-full px-2.5 transition sm:min-h-0 sm:py-0.5 ${lang === code ? 'bg-[#3A3833] text-white' : 'text-[#9A958A] hover:text-white'}`}
+        >
+          {code === 'nl' ? 'Nederlands' : 'English'}
+        </button>
+      ))}
+    </div>
+  ) : (
+    <span className="text-[11px] text-[#9A958A]">{texts.nl ? 'Nederlands' : texts.en ? 'English' : ''}</span>
+  );
   const originalSourceUrl = safeExternalUrl(artifact.sourceUrl);
   const localCopyUrl = safeLocalPath(artifact.archivedCopyUrl);
 
@@ -327,7 +393,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
     <div className="min-h-0 flex-auto space-y-5 overflow-y-auto overscroll-contain px-5 sm:px-6">
       <div>
         <div className="text-[11px] font-medium text-[#9A958A]">
-          {translateArtifactCategory(artifact.category, lang)} · {localizeArtifactDate(artifact.date, lang)}
+          {translateArtifactCategory(artifact.category, lang)} · {formatArtifactDate(artifact.date, lang)}
         </div>
         <h2 className="mt-1 font-serif-editorial text-2xl font-normal text-[#F7F4EC]">
           {pickLang(lang, artifact.titleNl, artifact.titleEn, artifact.title)}
@@ -373,7 +439,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
                 key={c.id ?? index}
                 aria-pressed={active}
                 onClick={() => focusCallout(c)}
-                className={`flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left text-xs transition ${
+                className={`flex max-sm:min-h-10 w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left text-xs transition ${
                   active
                     ? 'bg-[#363228] text-[#F6E3A6] ring-1 ring-[#E5C97B]/50'
                     : 'bg-[#22211E] text-[#DEDAD0] hover:bg-[#2B2926]'
@@ -397,7 +463,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
                 if (!isDesktopViewport()) setShowSidebar(false);
                 onSelectArtifact(comp.id);
               }}
-              className="flex w-full items-center gap-2.5 rounded-xl bg-[#22211E] px-3.5 py-2.5 text-left text-xs text-[#DEDAD0] transition hover:bg-[#2B2926]"
+              className="flex max-sm:min-h-10 w-full items-center gap-2.5 rounded-xl bg-[#22211E] px-3.5 py-2.5 text-left text-xs text-[#DEDAD0] transition hover:bg-[#2B2926]"
             >
               <Columns2 className="h-3.5 w-3.5 shrink-0 text-[#8F8A80]" />
               <span className="truncate">
@@ -409,39 +475,49 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
         </div>
       )}
 
-      {/* Parsed Text Preview + Language Switcher (hidden when identical to summary) */}
-      {showTranscription && (
+      {(parsedText || pending || failed) && (
         <div className="border-t border-white/10 pt-4">
-          <div className="flex items-center justify-between">
+          <div className="flex min-h-11 items-center justify-between gap-2 sm:min-h-6">
             <span className="text-xs font-medium text-[#9A958A]">{t('Transcriptie', 'Parsed text')}</span>
-            <div className="flex rounded-full bg-[#242320] p-0.5 text-[11px]">
-              <button
-                onClick={() => setLang('nl')}
-                className={`rounded-full px-2.5 py-1.5 transition sm:py-0.5 ${
-                  lang === 'nl' ? 'bg-[#3A3833] text-white' : 'text-[#9A958A] hover:text-white'
-                }`}
-              >
-                Nederlands
-              </button>
-              <button
-                onClick={() => setLang('en')}
-                className={`rounded-full px-2.5 py-1.5 transition sm:py-0.5 ${
-                  lang === 'en' ? 'bg-[#3A3833] text-white' : 'text-[#9A958A] hover:text-white'
-                }`}
-              >
-                English
-              </button>
-            </div>
+            {parsedText && languageSwitch}
           </div>
-          <p className="mt-2.5 line-clamp-5 text-xs leading-relaxed text-[#D8D4CA] whitespace-pre-line">
-            {parsedText}
-          </p>
-          <button
-            onClick={() => setFullTextMode(true)}
-            className="mt-2 text-xs font-medium text-[#F2EFE8] underline underline-offset-4 hover:text-[#E5C97B]"
-          >
-            {t('Lees volledige transcriptie', 'Read full transcription')}
-          </button>
+          {parsedText ? (
+            <>
+              <p className="mt-2.5 line-clamp-5 min-h-[6.25rem] text-xs leading-relaxed whitespace-pre-line text-[#D8D4CA]">
+                {parsedText}
+              </p>
+              <button
+                onClick={() => setFullTextMode(true)}
+                className="mt-2 min-h-10 text-xs font-medium text-[#F2EFE8] underline underline-offset-4 hover:text-[#E5C97B] sm:min-h-6"
+              >
+                {t('Lees volledige transcriptie', 'Read full transcription')}
+              </button>
+            </>
+          ) : failed ? (
+            <>
+              <p role="status" className="mt-2.5 min-h-[6.25rem] text-xs text-[#D8D4CA]">
+                {t('De transcriptie kon niet worden geladen.', 'The transcription could not be loaded.')}
+              </p>
+              <button
+                onClick={retry}
+                className="mt-2 min-h-10 text-xs text-[#F2EFE8] underline underline-offset-4 hover:text-[#E5C97B] sm:min-h-6"
+              >
+                {t('Opnieuw proberen', 'Try again')}
+              </button>
+            </>
+          ) : (
+            <div role="status" className="mt-2.5 motion-safe:animate-pulse">
+              <span className="sr-only">{t('Transcriptie laden…', 'Loading transcription…')}</span>
+              <div aria-hidden="true" className="flex h-[6.25rem] flex-col justify-around">
+                {['w-full', 'w-5/6', 'w-11/12', 'w-full', 'w-2/3'].map((width, i) => (
+                  <div key={i} className={`h-2 rounded-full bg-[#36332E] ${width}`} />
+                ))}
+              </div>
+              <div className="mt-2 flex h-10 items-center sm:h-6">
+                <div className="h-2 w-36 rounded-full bg-[#443F34]" />
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -456,7 +532,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
                 href={originalSourceUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-full bg-[#F2EFE8] px-3.5 py-2 text-xs font-medium text-[#171614] transition hover:bg-white focus-visible:ring-2 focus-visible:ring-[#E5C97B] focus-visible:outline-none"
+                className="inline-flex max-sm:min-h-10 items-center gap-1.5 rounded-full bg-[#F2EFE8] px-3.5 py-2 text-xs font-medium text-[#171614] transition hover:bg-white focus-visible:ring-2 focus-visible:ring-[#E5C97B] focus-visible:outline-none"
               >
                 {t('Originele bron bekijken', 'View original source')}
                 <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -467,7 +543,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
                 href={localCopyUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-sm text-xs text-[#C8C3B8] underline decoration-white/25 underline-offset-4 transition hover:text-white hover:decoration-white/60 focus-visible:ring-2 focus-visible:ring-[#E5C97B] focus-visible:outline-none"
+                className="inline-flex max-sm:min-h-10 items-center gap-1.5 rounded-sm text-xs text-[#C8C3B8] underline decoration-white/25 underline-offset-4 transition hover:text-white hover:decoration-white/60 focus-visible:ring-2 focus-visible:ring-[#E5C97B] focus-visible:outline-none"
               >
                 <Archive className="h-3.5 w-3.5" aria-hidden="true" />
                 {t('Lokale archiefkopie', 'Local archive copy')}
@@ -496,7 +572,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
                   onClose();
                   onSelectPerson(p.id);
                 }}
-                className="inline-flex max-w-full items-center gap-2 rounded-full bg-[#242320] py-1 pr-3 pl-1 text-xs text-[#EAE6DC] transition hover:bg-[#33312C]"
+                className="inline-flex max-sm:min-h-10 max-w-full items-center gap-2 rounded-full bg-[#242320] py-1 pr-3 pl-1 text-xs text-[#EAE6DC] transition hover:bg-[#33312C]"
               >
                 {/* Light backing keeps the dark initials legible on this panel */}
                 <span className="shrink-0 rounded-full bg-[#F2EFE8]">
@@ -506,7 +582,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
                     textClassName="text-[9px] font-semibold"
                   />
                 </span>
-                <span className="truncate whitespace-nowrap">{p.displayName}</span>
+                <span className="truncate whitespace-nowrap">{personName(p, lang)}</span>
               </button>
             ))}
           </div>
@@ -518,30 +594,13 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
     <div className="flex min-h-0 flex-auto flex-col overflow-hidden px-5 sm:px-6">
       <button
         onClick={() => setFullTextMode(false)}
-        className="mb-3 inline-flex items-center gap-1.5 text-xs text-[#A39E93] hover:text-white"
+        className="mb-3 inline-flex max-sm:min-h-10 items-center gap-1.5 text-xs text-[#A39E93] hover:text-white"
       >
         <ChevronLeft className="h-3.5 w-3.5" /> {t('Terug naar archiefstuk', 'Back to artifact')}
       </button>
-      <div className="mb-4 flex items-center justify-between">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-serif-editorial text-2xl text-[#F7F4EC]">{t('Transcriptie', 'Parsed text')}</h3>
-        <div className="flex rounded-full bg-[#242320] p-0.5 text-[11px]">
-          <button
-            onClick={() => setLang('en')}
-            className={`rounded-full px-2.5 py-1.5 transition sm:py-0.5 ${
-              lang === 'en' ? 'bg-[#3A3833] text-white' : 'text-[#9A958A]'
-            }`}
-          >
-            English
-          </button>
-          <button
-            onClick={() => setLang('nl')}
-            className={`rounded-full px-2.5 py-1.5 transition sm:py-0.5 ${
-              lang === 'nl' ? 'bg-[#3A3833] text-white' : 'text-[#9A958A]'
-            }`}
-          >
-            Nederlands
-          </button>
-        </div>
+        {languageSwitch}
       </div>
       <div className="min-h-0 flex-auto overflow-y-auto overscroll-contain pr-2 text-[13px] leading-relaxed whitespace-pre-line text-[#E3DFD6]">
         {parsedText}
@@ -550,7 +609,14 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex bg-[#0D0D0C] text-[#F2EFE8] select-none">
+    <div
+      ref={dialogRef}
+      tabIndex={-1}
+      role="dialog"
+      aria-modal="true"
+      aria-label={pickLang(lang, artifact.titleNl, artifact.titleEn, artifact.title)}
+      className="fixed inset-0 z-50 flex bg-[#0D0D0C] text-[#F2EFE8] select-none"
+    >
       {/* Top Bar Counter & Controls */}
       <div className="pointer-events-none fixed top-4 right-4 left-4 z-20 flex items-center justify-between sm:top-5 sm:right-6 sm:left-6">
         <div className="pointer-events-auto rounded-full bg-[#0D0D0C]/75 px-2.5 py-1 font-mono text-xs tracking-wider whitespace-nowrap text-[#9A958A]">
@@ -654,7 +720,6 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
                 ref={imageRef}
                 src={artifact.imageUrl}
                 alt={pickLang(lang, artifact.titleNl, artifact.titleEn, artifact.title)}
-                loading="lazy"
                 decoding="async"
                 draggable={false}
                 className="h-auto max-h-[100cqh] w-auto max-w-[100cqw] rounded-sm object-contain shadow-2xl"
@@ -733,7 +798,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
                 {pickLang(lang, artifact.titleNl, artifact.titleEn, artifact.title)}
               </div>
               <div className="mx-auto mt-0.5 max-w-xl truncate text-[11px] text-[#8F8A80]">
-                {localizeArtifactDate(artifact.date, lang)} · {artifact.archiveSource}
+                {formatArtifactDate(artifact.date, lang)} · {artifact.archiveSource}
               </div>
             </div>
             <div className="flex items-center rounded-full bg-[#1A1917] p-0.5 text-xs text-[#CFCBC2] ring-1 ring-white/10 sm:justify-self-end">

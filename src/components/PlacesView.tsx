@@ -35,6 +35,7 @@ import { PersonAvatar } from './PersonDrawer';
 import { FilterDropdown, FilterDropdownOption } from './FilterDropdown';
 import { HoverPreviewCard } from './chat/HoverPreviewCard';
 import { ArchiveLookupContext } from './chat/types';
+import { useStoryBody } from '../utils/archiveHydrate';
 import { useArchiveConfig } from '../utils/archiveConfig';
 import { stripStoryMarkdown } from './RichStoryText';
 import { TREE_SCOPES, pickLang, useLanguage } from '../utils/i18n';
@@ -45,6 +46,8 @@ interface PlacesViewProps {
   eventsById: Map<string, LifeEvent>;
   artifactsById: Map<string, Artifact>;
   stories?: TimelineStory[];
+  onEnsureStoryLoaded?: (id: string) => Promise<void>;
+  prefetchStory?: (id: string) => void;
   rootId: string;
   onSelectPerson: (id: string) => void;
   onDismissPerson?: () => void;
@@ -632,10 +635,15 @@ const PlaceImagePreview: React.FC<{ image: PlaceImage; onClose: () => void }> = 
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key !== 'Escape') return;
+      const top = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
+      if (top && !closeRef.current?.closest('[role="dialog"]')?.contains(top)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!e.repeat) onClose();
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose]);
 
   return createPortal(
@@ -650,7 +658,7 @@ const PlaceImagePreview: React.FC<{ image: PlaceImage; onClose: () => void }> = 
         <button
           ref={closeRef}
           onClick={onClose}
-          className="rounded-full bg-white/10 p-2.5 text-[#F5F2EA] transition hover:bg-white/25"
+          className="min-h-10 min-w-10 rounded-full bg-white/10 p-2.5 text-[#F5F2EA] transition hover:bg-white/25"
           aria-label={t('Sluit foto', 'Close photo')}
         >
           <X className="h-4 w-4" />
@@ -698,6 +706,8 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
   eventsById,
   artifactsById,
   stories,
+  onEnsureStoryLoaded,
+  prefetchStory,
   rootId,
   onSelectPerson,
   onDismissPerson,
@@ -1424,6 +1434,11 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
     if (!selectedPlace) return [];
     return matchStoriesForPlace(selectedPlace, stories, branchFilter);
   }, [selectedPlace, stories, branchFilter]);
+  const { pending: bodyPending, failed: bodyFailed, retry } = useStoryBody(
+    placeStories.find((story) => story.id === expandedLinkedStoryId),
+    expandedLinkedStoryId !== null,
+    onEnsureStoryLoaded,
+  );
 
   const heroImage = useMemo((): PlaceImage | null => {
     if (!selectedPlace) return null;
@@ -1645,7 +1660,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
             <button
               key={key}
               onClick={() => goToPreset(key)}
-              className={`rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition ${
+              className={`max-sm:min-h-10 rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition ${
                 preset === key ? 'bg-[#1C1A17] text-[#FAF9F5]' : 'text-[#5C5850] hover:text-[#1C1A17]'
               }`}
             >
@@ -1703,7 +1718,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
         <div
           role="group"
           aria-label={t('Kaartprojectie', 'Map projection')}
-          className="pill-shadow inline-flex h-10 items-center rounded-full bg-white/95 p-0.5 text-[11px] font-medium backdrop-blur-md sm:h-8 sm:text-xs"
+          className="pill-shadow inline-flex h-11 items-center rounded-full bg-white/95 p-0.5 text-[11px] font-medium backdrop-blur-md sm:h-8 sm:text-xs"
         >
           <button
             type="button"
@@ -1724,7 +1739,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
             onClick={() => switchProjection('mercator')}
             aria-pressed={projectionMode === 'mercator'}
             title={t('2D platte kaart', '2D flat map')}
-            className={`inline-flex h-full items-center rounded-full px-2 transition sm:px-2.5 ${
+            className={`inline-flex h-full max-sm:min-w-10 justify-center items-center rounded-full px-2 transition sm:px-2.5 ${
               projectionMode === 'mercator'
                 ? 'bg-[#1C1A17] text-[#FAF9F5]'
                 : 'text-[#5C5850] hover:text-[#1C1A17]'
@@ -1980,7 +1995,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                         type="button"
                         onClick={() => setStoryExpanded((v) => !v)}
                         aria-expanded={storyExpanded}
-                        className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-[#1F514C] transition hover:text-[#143734] focus-visible:underline focus-visible:outline-none"
+                        className="mt-2 inline-flex max-sm:min-h-10 items-center gap-1 text-xs font-medium text-[#1F514C] transition hover:text-[#143734] focus-visible:underline focus-visible:outline-none"
                       >
                         {storyExpanded
                           ? t('Toon minder ↑', 'Show less ↑')
@@ -2014,6 +2029,8 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                     return (
                       <div
                         key={story.id}
+                        onMouseEnter={() => story.hasBody && !story.bodyLoaded && prefetchStory?.(story.id)}
+                        onFocus={() => story.hasBody && !story.bodyLoaded && prefetchStory?.(story.id)}
                         className="overflow-hidden rounded-xl border border-[#ECE8DF] bg-[#FAF9F5] transition hover:border-[#DCD6C9]"
                       >
                         <button
@@ -2048,23 +2065,35 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                         </button>
                         {isOpen && (
                           <div className="border-t border-[#ECE8DF] bg-white px-3.5 py-3">
-                            <LinkedPersonProse
-                              text={storyBody || storySummary}
-                              mentionIndex={personMentionIndex}
-                              priorityPersonIds={
-                                new Set([...(story.linkedPersonIds ?? []), ...selectedPlacePriorityPersonIds])
-                              }
-                              yearRange={story.year ? [story.year, story.year] : selectedPlaceYearRange}
-                              archiveLookup={archiveLookup}
-                              lang={lang}
-                              onSelectPerson={onSelectPerson}
-                              className="font-serif-editorial text-[13.5px] leading-[1.65] text-[#2E2B26]"
-                            />
+                            {bodyFailed ? (
+                              <button type="button" onClick={retry} className="min-h-10 text-sm text-[#1F514C] underline">
+                                {t('Verhaal opnieuw laden', 'Retry loading story')}
+                              </button>
+                            ) : bodyPending ? (
+                              <div role="status" className="space-y-2.5 py-1.5 motion-safe:animate-pulse">
+                                <span className="sr-only">{t('Verhaal laden…', 'Loading story…')}</span>
+                                <div className="h-2.5 rounded-full bg-[#ECE6DB]" />
+                                <div className="h-2.5 w-2/3 rounded-full bg-[#ECE6DB]" />
+                              </div>
+                            ) : (
+                              <LinkedPersonProse
+                                text={storyBody || storySummary}
+                                mentionIndex={personMentionIndex}
+                                priorityPersonIds={
+                                  new Set([...(story.linkedPersonIds ?? []), ...selectedPlacePriorityPersonIds])
+                                }
+                                yearRange={story.year ? [story.year, story.year] : selectedPlaceYearRange}
+                                archiveLookup={archiveLookup}
+                                lang={lang}
+                                onSelectPerson={onSelectPerson}
+                                className="font-serif-editorial text-[13.5px] leading-[1.65] text-[#2E2B26]"
+                              />
+                            )}
                             {story.artifactId && artifactsById.has(story.artifactId) && (
                               <button
                                 type="button"
                                 onClick={() => onOpenArtifact(story.artifactId!)}
-                                className="mt-2.5 inline-flex items-center gap-1 rounded-full bg-[#F3EFE6] px-2.5 py-1 text-[11px] font-medium text-[#1F514C] transition hover:bg-[#E7E1D4]"
+                                className="mt-2.5 inline-flex max-sm:min-h-10 items-center gap-1 rounded-full bg-[#F3EFE6] px-2.5 py-1 text-[11px] font-medium text-[#1F514C] transition hover:bg-[#E7E1D4]"
                               >
                                 <span>{t('Bekijk gekoppeld archiefstuk', 'View linked artifact')}</span>
                                 <ExternalLink className="h-3 w-3" />
@@ -2080,7 +2109,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowAllPlaceStories((v) => !v)}
-                    className="mt-2 text-xs font-medium text-[#1F514C] transition hover:text-[#143734]"
+                    className="mt-2 max-sm:min-h-10 text-xs font-medium text-[#1F514C] transition hover:text-[#143734]"
                   >
                     {showAllPlaceStories
                       ? t('Toon minder verhalen', 'Show fewer stories')
@@ -2126,7 +2155,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                 {branchFilter !== 'all' && otherBranchCount > 0 && (
                   <button
                     onClick={() => setShowOtherBranchesInDrawer((v) => !v)}
-                    className="rounded-full border border-[#E2DDD2] bg-[#FAF9F5] px-2.5 py-1 text-[10.5px] font-medium text-[#5C5850] transition hover:border-[#1C1A17] hover:text-[#1C1A17]"
+                    className="max-sm:min-h-10 rounded-full border border-[#E2DDD2] bg-[#FAF9F5] px-2.5 py-1 text-[10.5px] font-medium text-[#5C5850] transition hover:border-[#1C1A17] hover:text-[#1C1A17]"
                   >
                     {showOtherBranchesInDrawer
                       ? t('Alleen gefilterde tak', 'Filtered branch only')
@@ -2211,7 +2240,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setDrawerPeopleLimit((n) => n + 50)}
-                    className="rounded-full border border-[#DFD8C8] bg-[#FAF9F5] px-4 py-1.5 text-xs font-medium text-[#1B433B] transition hover:border-[#1B433B] hover:bg-white"
+                    className="max-sm:min-h-10 rounded-full border border-[#DFD8C8] bg-[#FAF9F5] px-4 py-1.5 text-xs font-medium text-[#1B433B] transition hover:border-[#1B433B] hover:bg-white"
                   >
                     {t(
                       `Toon meer personen (${visiblePlacePeople.length} van ${placePeopleList.length})`,

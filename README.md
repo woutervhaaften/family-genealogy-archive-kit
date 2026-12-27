@@ -112,8 +112,9 @@ One permission-scoped family graph rendered in calm archival typography (`Newsre
 - **Fail-closed edge security:** Cloudflare Workers (`run_worker_first: true`) serves a neutral `/login` (Google OAuth + PKCE or Resend 6-digit email OTP), enforces `allowed_trees DEFAULT '[]'` in D1, fails closed on KV revocation-overlay read failures, blocks external `/data/*` with `403`, filters every person/event/story/place/film through [`worker/treeFilter.ts`](worker/treeFilter.ts), and checks private media paths against D1 `archive_asset_scopes`.
 - **Activity** flows in batches to [Worker telemetry](worker/telemetry.ts), which writes D1 `activity_log` and serves the admin summary. [Client telemetry](src/utils/telemetry.ts) runs `import('posthog-js')` only after login with `POSTHOG_KEY` configured. Set `POSTHOG_HOST` for the project region. Logout resets the client identity. Review identity fields and autocapture before enabling this optional integration.
 - **Mobile installation** uses the [manifest](public/manifest.webmanifest), [neutral icons](public/icons/icon-192.png), [install helpers](src/utils/pwa.ts) and [banner](src/components/PwaInstallBanner.tsx). The [Worker](worker/index.ts) checks exact paths in `PUBLIC_PWA_ASSET_MIMES` and rejects HTML SPA fallbacks for public files and bundles. The [service worker](public/sw.js) caches only public bundles, icons and the manifest. Failed app navigation while offline returns a bilingual NL/EN `503` page with zero private data. Logout clears caches.
-- **Cycle 2 loading.** [App.tsx](src/App.tsx) requests `GET /api/archive?mode=core`. [archiveHydrate.ts](src/utils/archiveHydrate.ts) reverses lossless compaction of events, bilingual text and verification summaries. Load `GET /api/archive/sources` on demand for the scoped register or add `?personId=<id>` for one dossier (`403` outside the viewer’s grants). Playback loads `GET /api/archive/films` under the same permissions. The 128 MB Worker bounds its ETag cache at 32 entries and response bodies at two entries totaling 4 MiB.
-- **Layout and navigation.** Reserve image geometry before decode and use real Newsreader 600 with [Newsreader Fallback metrics](src/index.css) to target `CLS <= 0.005`. Network-aware idle and hover prefetching excludes MapLibre and Geo. [main.tsx](src/main.tsx) handles `vite:preloadError` with at most one online reload per tab session.
+- **Cycle 3 loading** starts with `GET /api/archive?mode=core`. The `core-v2` payload keeps summaries, reading time and text availability in the browsing graph. [App.tsx](src/App.tsx) shares in-flight requests for `GET /api/archive/story/:id` and `GET /api/archive/artifact/:id`. Both routes fail closed. The Worker authenticates the viewer and checks record access before evaluating `If-None-Match` for a `304`. [The hydrator](src/utils/archiveHydrate.ts) treats the full local demo as loaded, so it makes no detail requests.
+- **Sources and films** load separately through `GET /api/archive/sources` (optionally `?personId=<id>`) and `GET /api/archive/films`. The 128 MB Worker bounds its ETag cache at 32 entries and response bodies at two entries totaling 4 MiB.
+- **Layout and navigation** target `CLS <= 0.005` with reserved image dimensions, [SourceCardSkeleton](src/components/PersonDrawer.tsx), genuine Newsreader 600 and [calibrated normal and italic Newsreader Fallback metrics](src/index.css). Mobile controls have at least 40 × 40 px tap targets. Each Escape press dismisses one layer. Network-aware idle and hover prefetching excludes MapLibre and Geo. [main.tsx](src/main.tsx) handles `vite:preloadError` with at most one online reload per tab session.
 
 ---
 
@@ -324,7 +325,8 @@ Verify the live fail-closed security boundary immediately after deploy:
 
 ```sh
 base=https://stamboom.example.com
-for path in /login / /api/archive '/api/archive?mode=core' /api/archive/sources /api/archive/films /api/archivist/models /api/archivist/voice-live \
+for path in /login / /api/archive '/api/archive?mode=core' /api/archive/sources /api/archive/films \
+  /api/archive/story/probe /api/archive/artifact/probe /api/archivist/models /api/archivist/voice-live \
   /data/archive.json /data/asset-scopes.json /data/chat-vectors.bin \
   /portraits/probe /photos/probe /artifacts/probe /documents/probe /sources/probe /places/probe /audio/probe
 do
@@ -336,5 +338,6 @@ done
 - [ ] Anonymous requests to protected archive APIs and media prefixes return **`401`**.
 - [ ] External `/data/*` returns **`403`** even when signed in.
 - [ ] A restricted single-branch member sees only their authorized people, stories, shared-place excerpts, films, search hits, and assets (`403` on unauthorized or unclassified asset paths).
+- [ ] Repeat each detail request with its `If-None-Match` header. An authorized match returns `304`. Missing or out-of-scope records return `403` for a signed-in viewer, even with a matching validator.
 - [ ] A dossier request to `/api/archive/sources?personId=<id>` returns `403` for an out-of-scope person. An unknown `/icons/` file returns `404`. With the service worker active, offline navigation shows only the NL/EN `503` page.
 - [ ] Revoking a member invalidates access immediately and logging out wipes client-side `archivist_history_*` / `archivist_model_prefs_*` caches.

@@ -101,12 +101,12 @@ export function formatRecordDate(date: string, lang: Lang): string {
   );
   const out = DATE_WORDS.reduce((text, [re, nl, en]) => text.replace(re, lang === 'nl' ? nl : en), dated);
   // A word that opened with a capital keeps it; Dutch months stay lower case.
-  return /^(?:Born|Baptised|Undated|Ongedateerd)/.test(date) ? out.charAt(0).toUpperCase() + out.slice(1) : out;
+  return /^(?:Born|Geboren|Baptised|Gedoopt|Undated|Ongedateerd)/.test(date) ? out.charAt(0).toUpperCase() + out.slice(1) : out;
 }
 
-/** Some display names carry a remark in one language: "(born Bakker)" reads "(geb. Bakker)" in Dutch. */
+/** Translate name annotations after removing redundant birth names. */
 const NAME_REMARKS: [RegExp, string, string][] = [
-  [/\((?:born|geb\.) /i, '(geb. ', '(born '],
+  [/\((?:born|geb\.)\s+/i, '(geb. ', '(born '],
   [/ geb\. /i, ' geb. ', ' née '],
   [/\(b\. (?=\d)/i, '(geb. ', '(b. '],
   [/\((?:probably|waarschijnlijk) /i, '(waarschijnlijk ', '(probably '],
@@ -114,8 +114,20 @@ const NAME_REMARKS: [RegExp, string, string][] = [
   [/\((?:spelling uncertain|spelling onzeker)\)/i, '(spelling onzeker)', '(spelling uncertain)'],
   [/\((?:poet|dichter), /i, '(dichter, ', '(poet, '],
 ];
-export const localizeName = (name: string, lang: Lang) =>
-  NAME_REMARKS.reduce((out, [re, nl, en]) => out.replace(re, lang === 'nl' ? nl : en), name);
+const normalizeNameToken = (s: string) =>
+  s
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+export const localizeName = (name: string, lang: Lang) => {
+  const cleaned = name.replace(/\s*\((?:born|geb\.)\s+([^)]+)\)\s*$/i, (match, bornName: string, offset: number) => {
+    const baseName = name.slice(0, offset);
+    return normalizeNameToken(baseName) === normalizeNameToken(bornName) ? '' : match;
+  });
+  return NAME_REMARKS.reduce((out, [re, nl, en]) => out.replace(re, lang === 'nl' ? nl : en), cleaned);
+};
 export const personName = (person: Person, lang: Lang) => localizeName(person.displayName, lang);
 
 /** Years for a list row, always in the short form: "geb. 1950" also for people who have died. */
@@ -365,7 +377,7 @@ export const PortraitProvenanceNote: React.FC<{ provenance: PortraitProvenance; 
               href={provenance.sourceUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-0.5 font-medium text-[#265D5A] underline decoration-[#265D5A]/40 hover:decoration-[#265D5A]"
+              className="inline-flex max-sm:min-h-10 max-sm:min-w-10 items-center gap-0.5 font-medium text-[#265D5A] underline decoration-[#265D5A]/40 hover:decoration-[#265D5A]"
             >
               {t('bron', 'source')}
               <ExternalLink className="h-2.5 w-2.5" />
@@ -648,6 +660,30 @@ export const SourceCard: React.FC<{
   );
 };
 
+/** Fixed-rhythm placeholder matching SourceCard height while on-demand /api/archive/sources hydrates. */
+const SourceCardSkeleton: React.FC = () => (
+  <div
+    aria-hidden="true"
+    className="min-h-[152px] rounded-xl border border-[#ECE8DF] bg-[#FAF9F5] p-3 text-left"
+  >
+    <div className="mb-1.5 flex items-center justify-between gap-2">
+      <div className="h-[19px] w-32 animate-pulse rounded-full bg-[#ECE8DF]" />
+      <div className="h-3 w-8 animate-pulse rounded bg-[#ECE8DF]" />
+    </div>
+    <div className="space-y-1.5 pt-0.5">
+      <div className="h-3.5 w-[92%] animate-pulse rounded bg-[#E8E3D8]" />
+      <div className="h-3.5 w-[68%] animate-pulse rounded bg-[#E8E3D8]" />
+    </div>
+    <div className="mt-2 space-y-1.5">
+      <div className="h-3 w-[82%] animate-pulse rounded bg-[#EFECE4]" />
+      <div className="h-3 w-[56%] animate-pulse rounded bg-[#EFECE4]" />
+    </div>
+    <div className="mt-2.5 flex items-center gap-1.5">
+      <div className="h-[26px] w-28 animate-pulse rounded-full bg-[#E6ECEB] max-sm:h-10" />
+    </div>
+  </div>
+);
+
 export type GalleryPhoto = NonNullable<Person['gallery']>[number];
 
 const areFormerPartners = (a: Person, b: Person) =>
@@ -737,12 +773,18 @@ export const PhotoModal: React.FC<{
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (!['Escape', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+      const top = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
+      if (top && !stageRef.current?.closest('[role="dialog"]')?.contains(top)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.key === 'Escape' && e.repeat) return;
       if (e.key === 'Escape') onClose();
       if (e.key === 'ArrowLeft') go(index - 1);
       if (e.key === 'ArrowRight') go(index + 1);
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [index, photos.length, onIndex, onClose]);
 
   // Preload the neighbours, so a swipe shows the next photo at once.
@@ -1009,6 +1051,7 @@ interface PersonDrawerProps {
   peopleById: Map<string, Person>;
   artifactsById: Map<string, Artifact>;
   sourcesById: Map<string, SourceRecord>;
+  sourcesDeferred?: boolean;
   /** All archive events. Many people list their events by id only; without this those stay hidden. */
   events?: LifeEvent[];
   onClose: () => void;
@@ -1030,6 +1073,7 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
   peopleById,
   artifactsById,
   sourcesById,
+  sourcesDeferred = true,
   events,
   onClose,
   onSelectPerson,
@@ -1073,6 +1117,22 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
     () => getLinkedSources(person, sourcesById),
     [person, sourcesById]
   );
+
+  const expectedSourceCount = useMemo(
+    () => new Set(person.sourceIds ?? []).size,
+    [person.sourceIds]
+  );
+  // Some records may already be cached from a related person's dossier.
+  const missingSources = sourcesDeferred && linkedSources.length < expectedSourceCount;
+  const [timedOutPerson, setTimedOutPerson] = useState<string | null>(null);
+  useEffect(() => {
+    setTimedOutPerson(null);
+    if (!missingSources) return;
+    const timer = window.setTimeout(() => setTimedOutPerson(person.id), 4000);
+    return () => window.clearTimeout(timer);
+  }, [person.id, missingSources]);
+  const isLoadingSources = missingSources && timedOutPerson !== person.id;
+  const displaySourceCount = isLoadingSources ? expectedSourceCount : linkedSources.length;
 
   const { parents, partners, formerPartners, children, siblings } = useMemo(
     () => getImmediateFamily(person, peopleById),
@@ -1138,6 +1198,21 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
   const openPhotoIdx = photos.findIndex((ph) => ph.url === openPhotoUrl);
 
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (openPhotoIdx >= 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !bodyRef.current) return;
+      // Check inside the drawer itself, which sits right of centre on desktop.
+      const rect = bodyRef.current.getBoundingClientRect();
+      const top = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      if (top && !bodyRef.current.contains(top)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!e.repeat) onClose();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [openPhotoIdx, onClose]);
   const tabContentRef = useRef<HTMLDivElement | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const previewTimer = useRef<number | undefined>(undefined);
@@ -1341,7 +1416,7 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
                 }`}
               >
                 {label}
-                {key === 'sources' && linkedSources.length > 0 ? ` (${linkedSources.length})` : ''}
+                {key === 'sources' && displaySourceCount > 0 ? ` (${displaySourceCount})` : ''}
               </button>
             ))}
           </div>
@@ -1353,7 +1428,7 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
           >
             {tab === 'story' && (
               <div className="space-y-5">
-                {/* Family paths banner (matches Tyler's "3 family paths to Tyler") */}
+                {/* Family paths banner */}
                 {pathsToRoot.length > 0 && person.id !== rootId && (
                   <div className="rounded-xl bg-[#F4F2EC] p-3">
                     <button
@@ -1382,7 +1457,7 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
                                 <React.Fragment key={`${pid}-${idx}`}>
                                   <button
                                     onClick={() => onSelectPerson(pid)}
-                                    className="max-w-full truncate rounded px-1 py-0.5 whitespace-nowrap hover:bg-white hover:text-[#1C1A17]"
+                                    className="max-w-full max-sm:min-h-10 max-sm:min-w-10 truncate rounded px-1 py-0.5 whitespace-nowrap hover:bg-white hover:text-[#1C1A17]"
                                   >
                                     {pp ? personName(pp, lang) : pid}
                                   </button>
@@ -1576,27 +1651,36 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
                 )}
 
                 {/* Key sources: primary records first */}
-                {linkedSources.length > 0 && (
-                  <div>
+                {(linkedSources.length > 0 || isLoadingSources) && (
+                  <div aria-busy={isLoadingSources || undefined}>
                     <div className="mb-2 flex items-center justify-between">
                       <h3 className="font-serif-editorial text-lg text-[#1C1A17]">{t('Bronnen', 'Sources')}</h3>
-                      {linkedSources.length > 2 && (
+                      {displaySourceCount > 2 && (
                         <button
                           onClick={() => setTab('sources')}
                           className="text-xs font-medium text-[#3B7A82] hover:underline max-sm:min-h-10"
                         >
-                          {t('Bekijk alle', 'View all')} {linkedSources.length}
+                          {t('Bekijk alle', 'View all')} {displaySourceCount}
                         </button>
                       )}
                     </div>
                     <div className="space-y-2">
-                      {linkedSources.slice(0, 2).map((src) => (
-                        <SourceCard
-                          key={src.id}
-                          source={src}
-                          handlers={previewHandlers({ kind: 'source', source: src })}
-                        />
-                      ))}
+                      {isLoadingSources ? (
+                        <>
+                          <span className="sr-only">{t('Bronnen laden…', 'Loading sources…')}</span>
+                          {Array.from({ length: Math.min(2, expectedSourceCount) }, (_, idx) => (
+                            <SourceCardSkeleton key={`src-skeleton-${idx}`} />
+                          ))}
+                        </>
+                      ) : (
+                        linkedSources.slice(0, 2).map((src) => (
+                          <SourceCard
+                            key={src.id}
+                            source={src}
+                            handlers={previewHandlers({ kind: 'source', source: src })}
+                          />
+                        ))
+                      )}
                     </div>
                   </div>
                 )}
@@ -1675,7 +1759,16 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
 
             {tab === 'sources' && (
               <div className="space-y-4">
-                {sourceGroups.map((g) => (
+                {isLoadingSources && (
+                  <div className="space-y-2.5" aria-busy="true">
+                    <span className="sr-only">{t('Bronnen laden…', 'Loading sources…')}</span>
+                    <div className="h-3.5 w-44 animate-pulse rounded bg-[#ECE8DF]" />
+                    {Array.from({ length: Math.min(4, expectedSourceCount) }, (_, idx) => (
+                      <SourceCardSkeleton key={`tab-src-skeleton-${idx}`} />
+                    ))}
+                  </div>
+                )}
+                {!isLoadingSources && sourceGroups.map((g) => (
                   <div key={g.title} className="space-y-2.5">
                     <div className="text-[11px] font-semibold tracking-wider text-[#8C867B] uppercase">
                       {g.title} ({g.sources.length})
@@ -1721,7 +1814,7 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
                   </div>
                 )}
 
-                {linkedSources.length === 0 && linkedArtifacts.length === 0 && (
+                {linkedSources.length === 0 && !isLoadingSources && linkedArtifacts.length === 0 && (
                   <p className="rounded-xl border border-[#EFECE4] bg-[#FAF9F5] p-3 text-xs text-[#7B756A]">
                     {t(
                       'Nog geen individuele bron gekoppeld aan deze persoon.',

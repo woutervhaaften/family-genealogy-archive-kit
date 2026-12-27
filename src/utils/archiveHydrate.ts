@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import type {
   Artifact, FamilyArchiveDataset, LifeEvent, Person, PlaceNode, TimelineStory, VerificationDetails,
 } from '../types/genealogy';
@@ -6,6 +7,8 @@ import type { ArchiveSiteConfig } from './archiveConfig';
 export interface DeferredArchiveFlags {
   sources?: boolean;
   films?: boolean;
+  storyBodies?: boolean;
+  artifactTexts?: boolean;
 }
 
 export interface FilmPayloadBundle {
@@ -22,6 +25,8 @@ export interface HydratedArchiveDataset extends FamilyArchiveDataset, Partial<Fi
 const bilingualFields = ['bio', 'title', 'summary', 'body', 'description', 'name', 'occupation'] as const;
 type BaseField = typeof bilingualFields[number];
 type CompactRow<T> = Omit<T, BaseField> & Partial<Pick<T, Extract<keyof T, BaseField>>>;
+type WireArtifact = Omit<Artifact, 'parsedTextNl' | 'parsedTextEn'> &
+  Partial<Pick<Artifact, 'parsedTextNl' | 'parsedTextEn'>>;
 type TierSummary = Pick<VerificationDetails, 'summaryNl' | 'summaryEn'>;
 type CompactPerson = Omit<CompactRow<Person>, 'events' | 'verificationDetails'> & {
   events: (CompactRow<LifeEvent> | string)[];
@@ -30,12 +35,12 @@ type CompactPerson = Omit<CompactRow<Person>, 'events' | 'verificationDetails'> 
 
 export interface CompactWireArchive extends Omit<HydratedArchiveDataset,
   'people' | 'events' | 'artifacts' | 'stories' | 'places' | 'sources'> {
-  wireFormat?: string;
+  wireFormat?: 'core-v1' | 'core-v2';
   verificationSummaries?: Record<string, TierSummary>;
   personEventsDict?: Record<string, CompactRow<LifeEvent>>;
   people: CompactPerson[];
   events: CompactRow<LifeEvent>[];
-  artifacts: CompactRow<Artifact>[];
+  artifacts: CompactRow<WireArtifact>[];
   stories: CompactRow<TimelineStory>[];
   places: CompactRow<PlaceNode>[];
   sources?: FamilyArchiveDataset['sources'];
@@ -52,7 +57,7 @@ function restoreBilingual<T extends object>(row: CompactRow<T>): T {
 }
 
 /** Source-style records can use repository and description instead of the artifact fields. */
-export function normalizeArtifactRecord(raw: Artifact): Artifact {
+export function normalizeArtifactRecord(raw: WireArtifact): Artifact {
   const a = raw as Partial<Artifact> & {
     repository?: string;
     description?: string;
@@ -74,10 +79,24 @@ export function normalizeArtifactRecord(raw: Artifact): Artifact {
 }
 
 export function hydrateArchiveDataset(raw: CompactWireArchive): HydratedArchiveDataset {
-  if (raw.wireFormat !== 'core-v1') {
-    // The local demo and older Workers already provide full records.
+  // Only core-v2 can defer heavy text. An empty field in a full archive is final.
+  const v2 = raw.wireFormat === 'core-v2';
+  const stories = (raw.stories ?? []).map((row) => {
+    const story = restoreBilingual<TimelineStory>(row);
+    story.body ??= '';
+    story.bodyLoaded = !v2 || !raw.deferred?.storyBodies || !story.hasBody ||
+      Boolean(story.bodyLoaded || story.body || story.bodyNl || story.bodyEn);
+    return story;
+  });
+  const artifacts = (raw.artifacts ?? []).map((row) => {
+    const art = normalizeArtifactRecord(restoreBilingual<WireArtifact>(row));
+    art.parsedTextLoaded = !v2 || !raw.deferred?.artifactTexts || !art.hasParsedText ||
+      Boolean(art.parsedTextLoaded || art.parsedTextNl || art.parsedTextEn || art.parsedText || art.ocrText);
+    return art;
+  });
+  if (!v2 && raw.wireFormat !== 'core-v1') {
     const full = raw as HydratedArchiveDataset;
-    return { ...full, sources: full.sources ?? [], artifacts: (full.artifacts ?? []).map(normalizeArtifactRecord) };
+    return { ...full, sources: raw.sources ?? [], artifacts, stories };
   }
 
   const { personEventsDict, verificationSummaries, ...dataset } = raw;
@@ -110,9 +129,51 @@ export function hydrateArchiveDataset(raw: CompactWireArchive): HydratedArchiveD
     ...dataset,
     people,
     events,
-    artifacts: (raw.artifacts ?? []).map((row) => normalizeArtifactRecord(restoreBilingual<Artifact>(row))),
-    stories: (raw.stories ?? []).map(restoreBilingual<TimelineStory>),
+    artifacts,
+    stories,
     places: (raw.places ?? []).map(restoreBilingual<PlaceNode>),
     sources: raw.sources ?? [],
   };
+}
+
+export function canPrefetch(requireFast = false): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  if (!navigator.onLine) return false;
+  if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return false;
+  const conn = (navigator as Navigator & {
+    connection?: { saveData?: boolean; effectiveType?: string };
+  }).connection;
+  if (conn?.saveData) return false;
+  if (conn?.effectiveType === 'slow-2g' || conn?.effectiveType === '2g') return false;
+  if (requireFast && conn?.effectiveType !== '4g') return false;
+  return true;
+}
+
+/** Ignore failures from previous selections. The archive owns successful merges. */
+export function useDeferredDetail(id: string | null, load?: (id: string) => Promise<void>) {
+  const [failedId, setFailedId] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    setFailedId(null);
+    if (!id || !load) return;
+    let active = true;
+    void load(id).catch(() => {
+      if (active) setFailedId(id);
+    });
+    return () => { active = false; };
+  }, [id, load, attempt]);
+  return {
+    pending: Boolean(id && load && failedId !== id),
+    failed: Boolean(id && load && failedId === id),
+    retry: () => setAttempt((n) => n + 1),
+  };
+}
+
+export function useStoryBody(
+  story: TimelineStory | undefined,
+  expanded: boolean,
+  load?: (id: string) => Promise<void>,
+) {
+  const id = expanded && story?.hasBody && !story.bodyLoaded ? story.id : null;
+  return useDeferredDetail(id, load);
 }

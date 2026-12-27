@@ -20,7 +20,7 @@ import {
   MessageSquarePlus,
   Smartphone,
 } from 'lucide-react';
-import { Artifact, LineageBranch, SourceRecord } from './types/genealogy';
+import { Artifact, LineageBranch, SourceRecord, TimelineStory } from './types/genealogy';
 import { FanChartView } from './components/FanChartView';
 import { PersonDrawer } from './components/PersonDrawer';
 import type {
@@ -40,6 +40,7 @@ import {
 } from './utils/archiveConfig';
 import { clearSwCaches, registerServiceWorker, usePwaInstall } from './utils/pwa';
 import {
+  canPrefetch,
   hydrateArchiveDataset,
   type CompactWireArchive,
   type FilmPayloadBundle,
@@ -59,19 +60,6 @@ function makeCachedLoader<T>(factory: () => Promise<T>): () => Promise<T> {
     }
     return pending;
   };
-}
-
-function canPrefetch(requireFast = false): boolean {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
-  if (!navigator.onLine) return false;
-  if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return false;
-  const conn = (navigator as Navigator & {
-    connection?: { saveData?: boolean; effectiveType?: string };
-  }).connection;
-  if (conn?.saveData) return false;
-  if (conn?.effectiveType === 'slow-2g' || conn?.effectiveType === '2g') return false;
-  if (requireFast && conn?.effectiveType !== '4g') return false;
-  return true;
 }
 
 // Lazy-loaded secondary tabs, modals, film engine & chat workspace
@@ -226,7 +214,82 @@ export function App() {
   return <ArchiveApp />;
 }
 
+type DetailLoader = (id: string) => Promise<void>;
+
+// Each boot/refresh gets its own request maps. The people array is stable through
+// incremental merges and replaced on refresh, so old responses cannot cross sessions.
+function createDetailLoaders(
+  { people, stories, artifacts, deferred }: HydratedArchiveDataset,
+  setArchive: React.Dispatch<React.SetStateAction<HydratedArchiveDataset | null>>,
+) {
+  function makeLoader<T extends { id: string }>(
+    kind: 'story' | 'artifact',
+    eligible: Set<string>,
+    fields: (keyof T)[],
+    merge: (archive: HydratedArchiveDataset, detail: T) => HydratedArchiveDataset,
+  ): DetailLoader {
+    const inFlight = new Map<string, Promise<void>>();
+    return (id) => {
+      if (!eligible.has(id)) return Promise.resolve();
+      const existing = inFlight.get(id);
+      if (existing) return existing;
+
+      const task = fetch(`/api/archive/${kind}/${encodeURIComponent(id)}`, { credentials: 'same-origin' })
+        .then(async (response) => {
+          if (!response.ok) throw new Error(`Archive ${kind}: ${response.status}`);
+          const detail = (await response.json())[kind] as T | undefined;
+          if (!detail || detail.id !== id ||
+              fields.some(key => detail[key] != null && typeof detail[key] !== 'string') ||
+              !fields.some(key => detail[key])) {
+            throw new Error('Invalid archive detail');
+          }
+          setArchive(current => current?.people === people ? merge(current, detail) : current);
+          eligible.delete(id);
+        })
+        .finally(() => { inFlight.delete(id); });
+      inFlight.set(id, task);
+      return task;
+    };
+  }
+
+  const storyIds = new Set(deferred?.storyBodies
+    ? stories.filter(s => s.hasBody && !s.bodyLoaded).map(s => s.id) : []);
+  const artifactIds = new Set(deferred?.artifactTexts
+    ? artifacts.filter(a => a.hasParsedText && !a.parsedTextLoaded).map(a => a.id) : []);
+
+  const ensureStoryBodyLoaded = makeLoader<TimelineStory>(
+    'story', storyIds, ['body', 'bodyNl', 'bodyEn'],
+    (current, detail) => {
+      const { id, bodyNl, bodyEn } = detail;
+      const body = detail.body || bodyEn || bodyNl || '';
+      return {
+        ...current,
+        stories: current.stories.map(s => s.id === id
+          ? { ...s, body, bodyNl, bodyEn, bodyLoaded: true } : s),
+      };
+    },
+  );
+  const ensureArtifactTextLoaded = makeLoader<Artifact>(
+    'artifact', artifactIds, ['parsedText', 'parsedTextNl', 'parsedTextEn', 'ocrText'],
+    (current, detail) => {
+      const { id, parsedText, parsedTextNl, parsedTextEn, ocrText } = detail;
+      return {
+        ...current,
+        artifacts: current.artifacts.map(a => a.id === id
+          ? { ...a, parsedText, parsedTextNl: parsedTextNl ?? '', parsedTextEn: parsedTextEn ?? '',
+              ocrText, parsedTextLoaded: true }
+          : a),
+      };
+    },
+  );
+  const prefetchStory = (id: string) => {
+    if (canPrefetch()) void ensureStoryBodyLoaded(id).catch(() => {});
+  };
+  return { ensureStoryBodyLoaded, ensureArtifactTextLoaded, prefetchStory };
+}
+
 function ArchiveApp() {
+  const [detailLoaders, setDetailLoaders] = useState<ReturnType<typeof createDetailLoaders> | null>(null);
   const initParams = useMemo(() => new URLSearchParams(window.location.search), []);
   const [archive, setArchive] = useState<HydratedArchiveDataset | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -285,6 +348,7 @@ function ArchiveApp() {
 
         if (cancelled) return;
         const archData = hydrateArchiveDataset(rawData);
+        setDetailLoaders(createDetailLoaders(archData, setArchive));
         setArchive(archData);
         if (meData && typeof meData.email === 'string') {
           setViewer(meData);
@@ -372,6 +436,7 @@ function ArchiveApp() {
       if (!archRes.ok) return;
       const refreshed = hydrateArchiveDataset(await archRes.json());
       sourceRequests.current = new Set();
+      setDetailLoaders(createDetailLoaders(refreshed, setArchive));
       setArchive(refreshed);
       setSourceStatus('idle');
     } catch {
@@ -394,7 +459,7 @@ function ArchiveApp() {
     );
   }
 
-  if (!archive || !initialRootId) {
+  if (!archive || !detailLoaders || !initialRootId) {
     return (
       <div className="flex h-screen w-screen items-center justify-center bg-[#F9F8F4] text-xs text-[#7B756A]">
         <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -411,6 +476,7 @@ function ArchiveApp() {
         initParams={initParams}
         initialRootId={initialRootId}
         initialMaxGenerations={initialMaxGenerations}
+        detailLoaders={detailLoaders}
         sourceStatus={sourceStatus}
         onEnsurePersonSources={loadSources}
         onEnsureAllSources={ensureAllSources}
@@ -427,6 +493,7 @@ interface ArchiveShellProps {
   initParams: URLSearchParams;
   initialRootId: string;
   initialMaxGenerations: number;
+  detailLoaders: ReturnType<typeof createDetailLoaders>;
   sourceStatus: 'idle' | 'loading' | 'error';
   onEnsurePersonSources: (id: string) => void;
   onEnsureAllSources: () => void;
@@ -440,6 +507,7 @@ function ArchiveShell({
   initParams,
   initialRootId,
   initialMaxGenerations,
+  detailLoaders: { ensureStoryBodyLoaded, ensureArtifactTextLoaded, prefetchStory },
   sourceStatus,
   onEnsurePersonSources,
   onEnsureAllSources,
@@ -506,7 +574,10 @@ function ArchiveShell({
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(
     initParams.get('artifact')
   );
-  const [artifactContextList, setArtifactContextList] = useState<Artifact[] | null>(null);
+  const [artifactContext, setArtifactContext] = useState<{
+    people: HydratedArchiveDataset['people'];
+    list: Artifact[];
+  } | null>(null);
   const [focusTrigger, setFocusTrigger] = useState<{ personId: string; ts: number } | null>(null);
   const [activeFilm, setActiveFilm] = useState<
     { kind: 'person'; personId: string } | { kind: 'branch'; branch: LineageBranch } | null
@@ -642,6 +713,11 @@ function ArchiveShell({
   }, []);
 
   const selectedPerson = selectedPersonId ? peopleById.get(selectedPersonId) || null : null;
+  // Keep the filtered order but use hydrated rows and discard lists from older scopes.
+  const artifactContextList = useMemo(() => artifactContext?.people === archive.people
+    ? artifactContext.list.map(a => artifactsById.get(a.id) ?? a)
+    : null, [artifactContext, archive.people, artifactsById]);
+
   // Scans opened from the source register may exist only in the context list, not in the archive itself.
   const activeArtifact = activeArtifactId
     ? artifactsById.get(activeArtifactId) ||
@@ -752,7 +828,7 @@ function ArchiveShell({
       setSelectedPersonId(nextPersonId);
       setPersonFullPageOpen(nextFullPage);
       setActiveArtifactId(nextArtifactId);
-      if (!nextArtifactId) setArtifactContextList(null);
+      if (!nextArtifactId) setArtifactContext(null);
     };
 
     window.addEventListener('popstate', onPopState);
@@ -818,7 +894,7 @@ function ArchiveShell({
   const handleOpenArtifact = useCallback(
     (id: string, list?: Artifact[]) => {
       setActiveArtifactId(id);
-      setArtifactContextList(list && list.length > 0 ? list : null);
+      setArtifactContext(list?.length ? { people: archive.people, list } : null);
       const art = artifactsById.get(id) || list?.find((a) => a.id === id);
       trackEvent('artifact_view', {
         targetType: 'artifact',
@@ -826,7 +902,7 @@ function ArchiveShell({
         targetLabel: art ? pickLang(lang, art.titleNl, art.titleEn, art.title) : id,
       });
     },
-    [artifactsById, lang],
+    [archive.people, artifactsById, lang],
   );
 
   const handleShowInTree = useCallback(
@@ -899,16 +975,21 @@ function ArchiveShell({
 
   // Idle downloads are restricted to these two small chunks on confirmed 4g.
   useEffect(() => {
-    if (!canPrefetch(true) || typeof window.requestIdleCallback !== 'function') return;
+    if (!canPrefetch(true)) return;
     let cancelled = false;
-    const id = window.requestIdleCallback(async () => {
+    const prefetch = async () => {
       if (cancelled || !canPrefetch(true)) return;
       await loadCommandSearch().catch(() => {});
       if (!cancelled && canPrefetch(true)) void loadTimelineView().catch(() => {});
-    }, { timeout: 3000 });
+    };
+    const idle = typeof window.requestIdleCallback === 'function';
+    const id = idle
+      ? window.requestIdleCallback(prefetch, { timeout: 3000 })
+      : window.setTimeout(prefetch, 1800);
     return () => {
       cancelled = true;
-      window.cancelIdleCallback?.(id);
+      if (idle) window.cancelIdleCallback?.(id);
+      else window.clearTimeout(id);
     };
   }, []);
 
@@ -993,7 +1074,7 @@ function ArchiveShell({
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#F9F8F4] text-[#1C1A17]">
       {/* TOP-LEFT FLOATING PILL: Dynamic site short title v */}
-      <div className="fixed top-3 left-3 z-30 flex items-center gap-1.5 sm:top-4 sm:left-4 sm:gap-2">
+      <div className="fixed top-3 left-3 z-30 flex max-sm:[&_button]:min-h-10 items-center gap-1.5 sm:top-4 sm:left-4 sm:gap-2">
         <div className="relative" data-dropdown-root="root">
           <button
             onClick={() => {
@@ -1006,7 +1087,7 @@ function ArchiveShell({
             aria-expanded={rootMenuOpen}
             className="pill-shadow inline-flex items-center gap-2 rounded-full bg-white/95 px-3 py-1.5 whitespace-nowrap backdrop-blur-md transition hover:bg-white sm:px-4 sm:py-2"
           >
-            <span className="font-serif-editorial text-[15px] italic tracking-tight text-[#1C1A17] sm:text-[17px]">
+            <span className="max-sm:max-w-[calc(100vw-270px)] truncate font-serif-editorial text-[15px] italic tracking-tight text-[#1C1A17] sm:text-[17px]">
               {shortTreeLabel}
             </span>
             <ChevronDown className="h-3.5 w-3.5 text-[#7B756A]" />
@@ -1112,7 +1193,7 @@ function ArchiveShell({
           the pedigree's side-branch toggle (bar takes the row below until xl) and the archive switcher in the
           center (bar sits left of it until there is room between the switcher and the drawer). */}
       <div
-        className={`fixed top-3 right-3 z-30 flex items-center gap-1.5 transition-[right] duration-200 sm:top-4 sm:gap-2 ${
+        className={`fixed top-3 right-3 z-30 flex max-sm:[&_button]:min-h-10 max-sm:[&_button]:min-w-10 items-center gap-1.5 transition-[right] duration-200 sm:top-4 sm:gap-2 ${
           rightDrawerOpen
             ? `sm:right-4 sm:max-lg:invisible lg:right-[462px] ${
                 activeTab === 'artifacts'
@@ -1382,6 +1463,8 @@ function ArchiveShell({
           <Suspense fallback={<ViewLoadingFallback label={t('Verhalen laden…', 'Loading stories…')} />}>
             <StoriesView
               stories={archive.stories}
+              onEnsureStoryLoaded={ensureStoryBodyLoaded}
+              prefetchStory={prefetchStory}
               places={archive.places}
               peopleById={peopleById}
               artifactsById={artifactsById}
@@ -1413,6 +1496,7 @@ function ArchiveShell({
           <Suspense fallback={<ViewLoadingFallback label={t('Archiefstukken laden…', 'Loading artifacts…')} />}>
             <ArtifactsView
               artifacts={archive.artifacts}
+              onEnsureArtifactText={ensureArtifactTextLoaded}
               pdfDossiers={archive.pdfDossiers}
               sources={archive.sources}
               totalSources={archive.meta.stats.totalSources}
@@ -1430,6 +1514,8 @@ function ArchiveShell({
           <Suspense fallback={<ViewLoadingFallback label={t('Tijdlijn laden…', 'Loading timeline…')} />}>
             <TimelineView
               stories={archive.stories}
+              onEnsureStoryLoaded={ensureStoryBodyLoaded}
+              prefetchStory={prefetchStory}
               allEvents={archive.events}
               places={archive.places}
               peopleById={peopleById}
@@ -1449,6 +1535,8 @@ function ArchiveShell({
               eventsById={eventsById}
               artifactsById={artifactsById}
               stories={archive.stories}
+              onEnsureStoryLoaded={ensureStoryBodyLoaded}
+              prefetchStory={prefetchStory}
               rootId={rootId}
               onSelectPerson={handleSelectPerson}
               onDismissPerson={() => setSelectedPersonId(null)}
@@ -1501,7 +1589,7 @@ function ArchiveShell({
                 setViewMenuOpen(false);
                 if (key === 'artifacts' || key === 'timeline') setZoomPercent(100);
               }}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-2 text-[11px] font-medium whitespace-nowrap transition sm:gap-1.5 sm:px-3.5 sm:py-1.5 sm:text-xs ${
+              className={`inline-flex max-sm:min-h-10 max-sm:min-w-10 justify-center shrink-0 items-center gap-1 rounded-full px-2 py-2 text-[11px] font-medium whitespace-nowrap transition sm:gap-1.5 sm:px-3.5 sm:py-1.5 sm:text-xs ${
                 activeTab === key
                   ? 'bg-[#EFECE4] text-[#1C1A17]'
                   : 'text-[#6B665D] hover:text-[#1C1A17]'
@@ -1544,7 +1632,7 @@ function ArchiveShell({
                 }}
                 aria-expanded={viewMenuOpen}
                 aria-label={t('Weergave', 'View mode')}
-                className="pill-shadow inline-flex h-9 items-center gap-1.5 rounded-full bg-white/95 px-3 backdrop-blur-md"
+                className="pill-shadow inline-flex h-10 items-center gap-1.5 rounded-full bg-white/95 px-3 max-[360px]:px-1.5 backdrop-blur-md"
               >
                 <span>
                   {treeViewMode === 'fan'
@@ -1568,7 +1656,7 @@ function ArchiveShell({
                         setTreeViewMode(m);
                         setViewMenuOpen(false);
                       }}
-                      className={`flex w-full px-4 py-2.5 text-left text-xs ${
+                      className={`flex min-h-10 w-full items-center px-4 py-2.5 text-left text-xs ${
                         treeViewMode === m
                           ? 'bg-[#F4F2EC] font-semibold text-[#1C1A17]'
                           : 'text-[#5C5850] hover:bg-[#FAF9F5]'
@@ -1591,7 +1679,7 @@ function ArchiveShell({
                     ? t('Richting: horizontaal. Wissel naar verticaal', 'Orientation: horizontal. Switch to vertical')
                     : t('Richting: verticaal. Wissel naar horizontaal', 'Orientation: vertical. Switch to horizontal')
                 }
-                className="pill-shadow flex h-9 w-9 items-center justify-center rounded-full bg-white/95 text-[#5C5850] backdrop-blur-md"
+                className="pill-shadow flex h-10 w-10 items-center justify-center rounded-full bg-white/95 text-[#5C5850] backdrop-blur-md"
               >
                 {treeOrientation === 'horizontal' ? (
                   <MoveHorizontal className="h-3.5 w-3.5" />
@@ -1611,7 +1699,7 @@ function ArchiveShell({
                 }}
                 aria-expanded={genMenuOpen}
                 aria-label={`${shownGenerations} ${t('generaties', 'generations')}`}
-                className="pill-shadow inline-flex h-9 items-center gap-1.5 rounded-full bg-white/95 px-3 backdrop-blur-md"
+                className="pill-shadow inline-flex h-10 items-center gap-1.5 rounded-full bg-white/95 px-3 max-[360px]:px-1.5 backdrop-blur-md"
               >
                 <Layers className="h-3.5 w-3.5 text-[#7B756A]" />
                 <span>{shownGenerations}</span>
@@ -1626,7 +1714,7 @@ function ArchiveShell({
                         (isPedigree ? setPedigreeGenerations : setMaxGenerations)(n);
                         setGenMenuOpen(false);
                       }}
-                      className={`flex w-full px-4 py-2 text-left text-xs ${
+                      className={`flex min-h-10 w-full items-center px-4 py-2 text-left text-xs ${
                         shownGenerations === n
                           ? 'bg-[#F4F2EC] font-semibold text-[#1C1A17]'
                           : 'text-[#5C5850] hover:bg-[#FAF9F5]'
@@ -1639,17 +1727,17 @@ function ArchiveShell({
               )}
             </div>
 
-            <div className="pill-shadow inline-flex h-9 items-center rounded-full bg-white/95 px-1 text-[#5C5850] backdrop-blur-md">
+            <div className="pill-shadow inline-flex h-10 items-center rounded-full bg-white/95 px-1 text-[#5C5850] backdrop-blur-md">
               <button
                 onClick={() => stepZoom(-20)}
-                className="flex h-8 w-8 items-center justify-center rounded-full active:bg-[#F2F0E9]"
+                className="flex h-10 w-10 items-center justify-center rounded-full active:bg-[#F2F0E9]"
                 aria-label={t('Uitzoomen', 'Zoom out')}
               >
                 <Minus className="h-3.5 w-3.5" />
               </button>
               <button
                 onClick={() => stepZoom(20)}
-                className="flex h-8 w-8 items-center justify-center rounded-full active:bg-[#F2F0E9]"
+                className="flex h-10 w-10 items-center justify-center rounded-full active:bg-[#F2F0E9]"
                 aria-label={t('Inzoomen', 'Zoom in')}
               >
                 <Plus className="h-3.5 w-3.5" />
@@ -1831,6 +1919,8 @@ function ArchiveShell({
             artifactsById={artifactsById}
             sourcesById={sourcesById}
             stories={archive.stories}
+            onEnsureStoryLoaded={ensureStoryBodyLoaded}
+            prefetchStory={prefetchStory}
             events={archive.events}
             onClose={() => {
               setPersonFullPageOpen(false);
@@ -1854,6 +1944,7 @@ function ArchiveShell({
             peopleById={peopleById}
             artifactsById={artifactsById}
             sourcesById={sourcesById}
+            sourcesDeferred={!!archive.deferred?.sources}
             events={archive.events}
             onClose={() => setSelectedPersonId(null)}
             onExpandFullPage={() => setPersonFullPageOpen(true)}
@@ -1890,6 +1981,7 @@ function ArchiveShell({
         <Suspense fallback={<OverlayLoadingFallback />}>
           <ArtifactLightbox
             artifact={activeArtifact}
+            onEnsureArtifactText={ensureArtifactTextLoaded}
             allArtifacts={
               artifactContextList && artifactContextList.some((a) => a.id === activeArtifact.id)
                 ? artifactContextList
@@ -1899,7 +1991,7 @@ function ArchiveShell({
             peopleById={peopleById}
             onClose={() => {
               setActiveArtifactId(null);
-              setArtifactContextList(null);
+              setArtifactContext(null);
             }}
             onSelectArtifact={setActiveArtifactId}
             onSelectPerson={handleSelectPerson}

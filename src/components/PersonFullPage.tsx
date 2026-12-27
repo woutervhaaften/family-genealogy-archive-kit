@@ -54,6 +54,7 @@ import {
   VerificationBadge,
 } from './PersonDrawer';
 import { RichStoryText } from './RichStoryText';
+import { useStoryBody } from '../utils/archiveHydrate';
 
 export interface PersonFullPageProps {
   person: Person;
@@ -62,6 +63,8 @@ export interface PersonFullPageProps {
   artifactsById: Map<string, Artifact>;
   sourcesById: Map<string, SourceRecord>;
   stories?: TimelineStory[];
+  onEnsureStoryLoaded?: (id: string) => Promise<void>;
+  prefetchStory?: (id: string) => void;
   events?: LifeEvent[];
   onClose: () => void;
   onCollapseToDrawer?: () => void;
@@ -412,11 +415,11 @@ const CopyIcon: React.FC<{ copied: boolean; failed: boolean }> = ({ copied, fail
   return <Icon className="h-4 w-4 shrink-0" />;
 };
 
-const StoryCard: React.FC<{
+const StoryCard: React.FC<Pick<PersonFullPageProps, 'onEnsureStoryLoaded' | 'prefetchStory'> & {
   story: TimelineStory;
   artifact?: Artifact;
   onOpenArtifact?: (id: string) => void;
-}> = ({ story, artifact, onOpenArtifact }) => {
+}> = ({ story, artifact, onOpenArtifact, onEnsureStoryLoaded, prefetchStory }) => {
   const { lang, t } = useLanguage();
   const [open, setOpen] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
@@ -424,9 +427,14 @@ const StoryCard: React.FC<{
   const body = pickLang(lang, story.bodyNl, story.bodyEn, story.body);
   const subtitle = pickLang(lang, story.subtitleNl, story.subtitleEn, story.subtitle);
   const image = imageFailed ? undefined : story.thumbnailUrl ?? artifact?.imageUrl;
-  const hasMore = !!body && body !== summary;
+  const hasMore = story.hasBody || (!!body && body !== summary);
+  const { pending: bodyPending, failed: bodyFailed, retry } = useStoryBody(story, open, onEnsureStoryLoaded);
   return (
-    <article className="overflow-hidden rounded-lg border border-[#E3DDCF] bg-white sm:flex">
+    <article
+      onMouseEnter={() => story.hasBody && !story.bodyLoaded && prefetchStory?.(story.id)}
+      onFocus={() => story.hasBody && !story.bodyLoaded && prefetchStory?.(story.id)}
+      className="overflow-hidden rounded-lg border border-[#E3DDCF] bg-white sm:flex"
+    >
       {image && (
         <img
           src={image}
@@ -434,7 +442,7 @@ const StoryCard: React.FC<{
           loading="lazy"
           decoding="async"
           onError={() => setImageFailed(true)}
-          className="aspect-[4/3] w-full shrink-0 bg-[#F1ECE0] object-cover object-top sm:min-h-44 sm:max-h-72 sm:w-44"
+          className="h-44 w-full shrink-0 bg-[#F1ECE0] object-cover object-top sm:h-auto sm:min-h-44 sm:max-h-72 sm:w-44"
         />
       )}
       <div className="min-w-0 flex-1 p-5 sm:p-6">
@@ -446,11 +454,23 @@ const StoryCard: React.FC<{
           {pickLang(lang, story.titleNl, story.titleEn, story.title)}
         </h3>
         {subtitle && <p className="mt-1 font-serif-editorial text-base text-[#5C5850] italic">{subtitle}</p>}
-        <RichStoryText
-          text={open ? body : summary || body}
-          variant="card"
-          className="mt-2.5"
-        />
+        {bodyFailed ? (
+          <button type="button" onClick={retry} className="min-h-10 text-sm text-[#1F514C] underline">
+            {t('Verhaal opnieuw laden', 'Retry loading story')}
+          </button>
+        ) : bodyPending ? (
+          <div role="status" className="mt-2.5 space-y-2.5 py-1.5 motion-safe:animate-pulse">
+            <span className="sr-only">{t('Verhaal laden…', 'Loading story…')}</span>
+            <div className="h-2.5 rounded-full bg-[#ECE6DB]" />
+            <div className="h-2.5 w-2/3 rounded-full bg-[#ECE6DB]" />
+          </div>
+        ) : (
+          <RichStoryText
+            text={open ? body || summary : summary || body}
+            variant="card"
+            className="mt-2.5"
+          />
+        )}
         {open && story.sourceCitation && (
           <p className="mt-3 text-[13px] leading-snug text-[#6B665D]">
             {t('Bron', 'Source')}: {story.sourceCitation}
@@ -731,6 +751,8 @@ const PersonArticle: React.FC<PersonFullPageProps> = ({
   artifactsById,
   sourcesById,
   stories,
+  onEnsureStoryLoaded,
+  prefetchStory,
   events,
   onClose,
   onCollapseToDrawer,
@@ -990,6 +1012,8 @@ const PersonArticle: React.FC<PersonFullPageProps> = ({
                   <StoryCard
                     key={s.id}
                     story={s}
+                    onEnsureStoryLoaded={onEnsureStoryLoaded}
+                    prefetchStory={prefetchStory}
                     artifact={s.artifactId ? artifactsById.get(s.artifactId) : undefined}
                     onOpenArtifact={openArtifact}
                   />
@@ -1143,7 +1167,9 @@ export const PersonFullPage: React.FC<PersonFullPageProps> = (props) => {
       // A photo, document, film or search on top of the page handles Escape itself.
       const top = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
       if (top && !pageRef.current?.contains(top)) return;
-      onCloseRef.current();
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!e.repeat) onCloseRef.current();
     };
     // Capture runs before those layers close, while they are still on top.
     window.addEventListener('keydown', onKey, true);

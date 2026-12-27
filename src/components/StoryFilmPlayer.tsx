@@ -270,6 +270,11 @@ export const StoryFilmPlayer: React.FC<StoryFilmPlayerProps> = ({ script, onClos
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const key = e.key.toLowerCase();
+      if (!['escape', ' ', 'arrowright', 'arrowleft', 'v', 'm'].includes(key)) return;
+      const top = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
+      if (top && !dialogRef.current?.contains(top)) return;
+      e.stopImmediatePropagation();
+      if (key === 'escape' && e.repeat) return;
       if (key === 'escape') closeRef.current();
       else if (key === ' ') togglePlay();
       else if (key === 'arrowright') step(1);
@@ -279,8 +284,8 @@ export const StoryFilmPlayer: React.FC<StoryFilmPlayerProps> = ({ script, onClos
       else return;
       e.preventDefault();
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [step, togglePlay]);
 
   useEffect(() => {
@@ -464,7 +469,7 @@ export const StoryFilmPlayer: React.FC<StoryFilmPlayerProps> = ({ script, onClos
               type="button"
               onClick={onClose}
               aria-label={t('Sluiten', 'Close')}
-              className="flex h-9 w-9 items-center justify-center rounded-full bg-white/10 transition hover:bg-white/20"
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10 transition hover:bg-white/20 sm:h-9 sm:w-9"
             >
               <X className="h-4 w-4" />
             </button>
@@ -600,23 +605,28 @@ interface ControlsProps {
 
 const Controls = React.memo<ControlsProps>(
   ({ bounds, activeIdx, fill, clock, playing, finished, voiceOn, scoreOn, sfxOn, hasVoice, speed, t, onJump, onStep, onToggle, onVoice, onScore, onSfx, onSpeed }) => {
-    const icon = 'flex h-10 w-9 shrink-0 items-center justify-center rounded-full transition hover:bg-white/12 sm:w-10';
+    const activeSceneRef = useRef<HTMLButtonElement>(null);
+    useEffect(() => {
+      activeSceneRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }, [activeIdx]);
+    const icon = 'flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition hover:bg-white/12';
     const toggle = (on: boolean) =>
-      `flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 sm:px-3 ${
+      `flex h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 sm:h-9 sm:px-3 ${
         on ? 'bg-[#1F514C] text-[#F7F4EE] hover:bg-[#2A6862]' : 'bg-white/8 text-[#BDB2A0] hover:bg-white/15'
       }`;
     return (
-      <div className="shrink-0 px-3 pt-1 pb-[max(0.6rem,env(safe-area-inset-bottom))] sm:px-4 [@media(max-height:559px)]:flex [@media(max-height:559px)]:flex-row-reverse [@media(max-height:559px)]:items-center [@media(max-height:559px)]:gap-3 [@media(max-height:559px)]:pt-0 [@media(max-height:559px)]:pb-1">
-        <div className="flex gap-1 [@media(max-height:559px)]:flex-1">
+      <div className="shrink-0 px-3 pt-1 pb-[max(0.6rem,env(safe-area-inset-bottom))] sm:px-4 sm:[@media(max-height:559px)]:flex sm:[@media(max-height:559px)]:flex-row-reverse sm:[@media(max-height:559px)]:items-center sm:[@media(max-height:559px)]:gap-3 [@media(max-height:559px)]:pt-0 [@media(max-height:559px)]:pb-1">
+        <div className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none] [@media(max-height:559px)]:flex-1">
           {bounds.map((b, i) => (
             <button
               key={b.scene.id}
+              ref={i === activeIdx ? activeSceneRef : undefined}
               type="button"
               onClick={() => onJump(i)}
               title={b.scene.chapterLabel}
               aria-label={`${i + 1}. ${b.scene.chapterLabel}`}
               aria-current={i === activeIdx ? 'step' : undefined}
-              className="group min-w-0 py-2 text-left"
+              className="group min-h-10 min-w-10 py-2 text-left sm:min-h-0 sm:min-w-0"
               style={{ flex: `${b.scene.duration} 1 0` }}
             >
               <span className="block h-1 overflow-hidden rounded-full bg-white/18 transition group-hover:bg-white/35">
@@ -629,7 +639,7 @@ const Controls = React.memo<ControlsProps>(
             </button>
           ))}
         </div>
-        <div className="flex items-center justify-between gap-1 [@media(max-height:559px)]:shrink-0">
+        <div className="flex items-center justify-between gap-1 max-[440px]:flex-col [@media(max-height:559px)]:shrink-0">
           <div className="flex items-center">
             <button type="button" className={icon} onClick={() => onStep(-1)} aria-label={t('Vorige scène', 'Previous scene')}>
               <SkipBack className="h-4 w-4" />
@@ -640,7 +650,7 @@ const Controls = React.memo<ControlsProps>(
             <button type="button" className={icon} onClick={() => onStep(1)} aria-label={t('Volgende scène', 'Next scene')}>
               <SkipForward className="h-4 w-4" />
             </button>
-            <span className="ml-1.5 hidden text-xs whitespace-nowrap text-[#BDB2A0] tabular-nums min-[420px]:inline">{clock}</span>
+            <span className="ml-1.5 hidden text-xs whitespace-nowrap text-[#BDB2A0] tabular-nums max-[440px]:inline min-[530px]:inline">{clock}</span>
           </div>
           <div className="flex items-center gap-1 sm:gap-1.5">
             <button
@@ -669,7 +679,7 @@ const Controls = React.memo<ControlsProps>(
                   type="button"
                   onClick={() => onSpeed(s)}
                   aria-pressed={speed === s}
-                  className={`h-8 rounded-full px-1.5 text-[11.5px] font-medium tabular-nums transition sm:px-2.5 ${speed === s ? 'bg-[#F7F4EE] text-[#1B1917]' : 'text-[#BDB2A0] hover:text-white'}`}
+                  className={`h-10 min-w-10 rounded-full px-1.5 text-[11.5px] font-medium tabular-nums transition sm:h-8 sm:min-w-0 sm:px-2.5 ${speed === s ? 'bg-[#F7F4EE] text-[#1B1917]' : 'text-[#BDB2A0] hover:text-white'}`}
                 >
                   {s}×
                 </button>

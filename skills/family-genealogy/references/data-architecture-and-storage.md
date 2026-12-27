@@ -1,0 +1,214 @@
+# Data Architecture, Multi-Tier Storage, Confidence Validation & Privacy Guardrails
+
+This reference documents the end-to-end data architecture proven in production for a multi-branch, bilingual (`NL`/`EN`) private family genealogy archive: why each storage tier exists, how deterministic compilation and schema normalization eliminate frontend crashes, how qualitative confidence (*Zekerheid*) and biological-chronological checks work, and how living-person privacy is enforced across the web app and private OneDrive/SharePoint vault.
+
+---
+
+## 1. Multi-Tier Storage Architecture
+
+A museum-grade family archive separates **authoring**, **deterministic compilation**, **authenticated edge delivery**, and **long-term private preservation** into five distinct tiers:
+
+```text
+Tier 1: Canonical Research Dossiers (Git / Local Workspace)
+├── research/*.json                     Structured wave findings & provenance manifests
+├── raw-archive/                        Raw A2A JSON, uncropped scans, original downloads
+└── public/{documents,portraits,...}/   Web-ready optimized archival media
+                │
+                ▼  scripts/build_archive_data.py (Deterministic Master Compiler)
+                   Canonicalize IDs → merge waves → sanitize living PII → DAG check
+                   → bilingual enrichment → confidence scoring → provenance & scan
+                   promotion → schema normalization → compile-time assertions
+                │
+Tier 2: Compiled Master Dataset
+├── src/data/familyArchive.json         Normalized, null-stripped master JSON
+└── src/data/familyArchive.ts           Typed TypeScript import wrapper
+                │
+                ▼  scripts/emit_worker_data.py (Edge Packaging & Scope Compiler)
+                │
+Tier 3: Cloudflare Worker Static & Edge Data (Authenticated Only)
+├── public/data/archive.json            Server-side master dataset (+ curated films/audio;
+│                                       NEVER directly accessible at /data/* -> 403!)
+├── public/data/asset-scopes.json       Fail-closed per-path branch authorization map
+└── migrations/0002_seed_sources.sql    Idempotent D1 catalog seed
+                │
+Tier 4: Cloudflare D1 + KV (Runtime Auth, Audit & Source Catalog)
+├── D1: users, audit_logs, source_documents
+└── KV (AUTH_KV): signed sessions, OTP codes, rate limits, D1-outage fallback overlay
+                │
+                ▼  scripts/export_to_onedrive.py (Private Vault Sync)
+                │
+Tier 5: Private OneDrive / SharePoint Vault
+└── Branch-organized archival evidence + OCR .md sidecars + vault-only private media
+    (oral-history audio/transcripts, speeches, WhatsApp exports, GEDCOM/CSV/JSON exports)
+```
+
+### Why Each Tier Exists
+
+| Tier | Purpose | What Lives Here | What Must NEVER Live Here |
+|---|---|---|---|
+| **1. Git / Local Dossiers** | Auditable, diffable research history across iterative waves | Structured JSON dossiers, manifests, scripts, non-PII templates | Unredacted WhatsApp logs, raw living-person interviews, secrets |
+| **2. Compiled `familyArchive.json`** | Single deterministic source of truth for validation & build reproducibility | Fully merged, normalized, bilingual, validated genealogical graph | Raw unmerged wave fragments, aggregator URLs, living `notes` |
+| **3. Worker `archive.json` + `asset-scopes.json`** | Fast in-isolate serving with strict per-user branch filtering (`filterArchiveForTrees()`) | Full server-side archive, curated film scripts, audio manifest, per-asset branch ACLs | Public unauthenticated access (`/data/*` always returns `403`) |
+| **4. Cloudflare D1 + KV** | Low-latency multi-user auth, per-branch permissions, audit trail, source catalog | `users`, `audit_logs`, `source_documents`, ephemeral OTP/session/rate-limit keys | Bulk binary media or raw family transcripts |
+| **5. Private OneDrive / SharePoint Vault** | Durable, human-browsable, family-owned archival preservation | All verified scans, HTML source sheets, `.md` OCR sidecars, GEDCOM/CSV exports, **plus** vault-only private audio/speeches/WhatsApp | Broken >360-char SharePoint paths, unverified partial copies |
+
+### 1.1 Cloudflare D1 Schema & Edge Authorization (`migrations/0001_init.sql`)
+- **`users`**: `email` (`PRIMARY KEY COLLATE NOCASE`), `name`, `greeting`, `relation`, `role` (`CHECK (role IN ('admin', 'member'))`), `allowed_trees` (JSON array of branch slugs — **hardening rule: default new rows to `'[]'`, never all trees**), `default_root_id`, `avatar_url`, `added_at`, `updated_at`, `last_login_at`.
+- **`audit_logs`**: `id` (`AUTOINCREMENT`), `at`, `email`, `name`, `method`, `detail`, `ip_country`, indexed on `at DESC`.
+- **`source_documents`**: `source_id` (`PRIMARY KEY`), `title`, `tree_scope` (comma-separated branch slugs), `original_url`, `app_path`, `onedrive_rel_path`, `mime_type`, `byte_size`, `sha256`, `downloaded_at`, `status` (default `'linked'`). Seeded idempotently via `INSERT OR REPLACE` (also prune deleted `source_id`s when sources are retired).
+- **Worker Runtime Enforcement (`run_worker_first: true`):**
+  - `/data/*` always returns `403` (even for authenticated users); the Worker reads `archive.json` and `asset-scopes.json` internally via `env.ASSETS` and caches them per isolate.
+  - Unauthenticated API/asset requests return `401`; unauthenticated page navigation returns `302` to `/login`.
+  - `/api/archive` runs `filterArchiveForTrees()` and returns `Cache-Control: no-store` (**recommended hardening rule:** construct the filtered response with an explicit field allowlist rather than spreading `...archive`, and filter `footnotes`, `validationSummary.anomalies`, and nested events so nothing leaks across branches).
+  - Protected asset prefixes (`documents`, `portraits`, `photos`, `artifacts`, `places`, `sources`, `audio`) require a non-empty entry in `asset-scopes.json` intersecting `member.allowedTrees`; missing or empty scope entries **fail closed (`403`)**, malformed URL paths return `400`, and responses carry `Cache-Control: private, no-cache`.
+  - **Fail-closed scope emission rule:** In `emit_worker_data.py`, never assign `ALL_SCOPES` as a fallback for unknown branches or unlinked artifacts — require explicit classification and fail compilation on unclassified physical files.
+  - **Auth & D1-outage resilience:** `SESSION_TTL_S = 30 days`, `OTP_TTL_S = 900s`, `OAUTH_STATE_TTL_S = 600s`, `RESEND_COOLDOWN_MS = 30s`, `MAX_OTP_ATTEMPTS = 5`, IP rate-limit window `900s`. Persist member revocations independently in KV (`d1fallback:members_overlay`) and fail closed if current authorization cannot be verified.
+
+### 1.2 Private OneDrive / SharePoint Vault Sync (`export_to_onedrive.py`)
+- **Clean branch folder topology:**
+  ```text
+  <vault>/
+    README.md
+    00-Overview-and-Exports/        # Master JSON, CSV, GEDCOM 5.5.1, Research-Reports/
+    01-<family-a>/
+      01..03-<branch-slug>/         # Original family dossiers + sidecar .md OCR transcripts
+      04-Portraits-and-Scans/
+      05-Downloaded-Sources/Archive-Scans/
+      06-Private-Chat-Archive-Vault-Only/
+    02-<family-b>/
+      01-Documents-and-Speeches/    # Vault-only speeches, interviews, OCR .md sidecars
+      02-Portraits-and-Scans/
+      03-Downloaded-Sources/Archive-Scans/
+      04-Private-Chat-Archive-Vault-Only/
+  ```
+- **SharePoint Decoded Path-Length Gate:** Calculate the full decoded SharePoint path including tenant + library prefix (`len(rel_path) + prefix_allowance`): target **`≤ 360` characters** (recommended safe budget `MAX_DECODED_LEN = 350` with a 40-char prefix allowance), and **never exceed `380` characters**. Raise an explicit error (or deterministically shorten long titles using a full-ID hash suffix, never only trailing characters) before writing.
+- **Sidecar `.md` OCR Transcripts:** Place clean YAML-header `.md` transcripts right beside every scanned PDF, historical book, and audio recording in OneDrive so every artifact in the vault is full-text searchable.
+- **Hash-Verified Sync (Never Size-Only Delete):** Compare **SHA-256** (not file size alone) before skipping overwrites or deleting moved source files. Never delete legacy folders without verifying exact hash-matched copy counts first.
+
+---
+
+## 2. Strict Schema Normalization & Compile-Time Assertions
+
+Because `src/data/familyArchive.ts` casts compiled JSON via `rawArchive as unknown as FamilyArchiveDataset`, **TypeScript provides zero runtime protection** against missing arrays or `null` strings introduced by newly merged research waves. A single omitted `events`, `callouts`, `compareIds`, `yearLabel`, or `artifactIds` field will crash React at runtime (`Cannot read properties of undefined (reading 'length')` or `.map is not a function`).
+
+### 2.1 Mandatory Compile-Time Normalization Pass (`build_archive_data.py`)
+Run this normalization pass **after** all wave merges, enrichments, and scan promotions, and **before** final assertions and `strip_nulls()`:
+
+| Entity | Mandatory Array Fields (coerce non-`list` → `[]`) | Mandatory String Fields & Fallback Order |
+|---|---|---|
+| **Person** | `spouseIds`, `childrenIds`, `sourceIds`, `artifactIds`, `events` (and optional `formerSpouseIds`, `gallery` guarded in UI or normalized to `[]`) | `firstName`, `lastName`, `displayName`, `branch`, `bio` → `""` if `None` else `str(v)` |
+| **Event** | `personIds`, `sourceIds` | `type` → `"Other"` if blank/non-string; `title`, `description` → `*Nl` → `*En` → `""` |
+| **Artifact** | `callouts`, `compareIds` (pruned to valid existing IDs, `!= self.id`, max 3), `linkedPersonIds` | `archiveSource` → `"Familiearchief"` if blank; `summary` → `summaryNl` → `summaryEn` → `""`; `parsedTextNl` → `summaryNl` → `summary` → `""`; `parsedTextEn` → `summaryEn` → `summary` → `""`; `date` → `str(year or "")` |
+| **Story** | `linkedPersonIds` | `yearLabel` → `str(year or "")` if blank; `title`, `summary` → `*Nl` → `*En` → `""`; `body` → `bodyNl` → `bodyEn` → `summary` → `""`; `sourceCitation` → `""` |
+| **Place** | `personIds`, `eventIds`, `artifactIds` | `name`, `region`, `country` → `*Nl` → `*En` → `""` |
+| **PDF Dossier** | `linkedPersonIds` (pruned to valid `people_ids`) | `previewImageUrl` → `None` if file missing on disk |
+
+### 2.2 Recursive `strip_nulls()`
+After normalization, recursively strip `None` values from dicts and lists while preserving falsy primitives (`False`, `0`, `""`, `[]`):
+```python
+def strip_nulls(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return {k: strip_nulls(v) for k, v in obj.items() if v is not None}
+    if isinstance(obj, list):
+        return [strip_nulls(v) for v in obj if v is not None]
+    return obj
+```
+
+### 2.3 Compile-Time Integrity Assertion Gate (Use Explicit Exceptions)
+Raise `ValueError`/`RuntimeError` (never bare `assert`, which `python -O` strips) on **any** violation in the final emitted payload:
+1. **Referential integrity:** Every non-null `fatherId`/`motherId` exists in `people`; every person has `len(sourceIds) >= 1` after pruning unknown IDs; every `artifact.linkedPersonIds` and `pdfDossier.linkedPersonIds` references valid people.
+2. **Physical asset existence:** Every `artifact.imageUrl`, `person.portrait`, `place.heroImageUrl`, and `source.archivedCopyUrl` resolves to an existing file under `public/`.
+3. **Source schema allowlist:** Every source has `type in {"primary_archive", "newspaper", "family_archive", "published_genealogy", "monograph"}` and a non-empty `repository`.
+4. **Zero-Aggregator gate:** `0` aggregator hostnames (`openarch`, `geneanet`) in `sources[].url`, `artifacts[].sourceUrl`, `footnotes[].url`, and `0` aggregator labels in `sources[].repository`.
+5. **Artifact classification:** Every artifact has a non-empty `category` in `VALID_CATEGORIES`.
+6. **Authoritative regression checks:** Pin critical verified lineage corrections (parent links, maiden names, divorce moves from `spouseIds` to `formerSpouseIds`, living status) so future wave merges can never silently regress solved facts.
+
+---
+
+## 3. Qualitative Confidence Validation (*Zekerheid*)
+
+Raw percentages like `93.4%` imply false statistical precision to family readers. Compute a transparent, deterministic heuristic log-odds score internally (`scripts/probabilistic_validator.py`), then present **four clean qualitative bands** in the UI with an expandable breakdown of exact sources, domains, and chronological checks.
+
+### 3.1 Evidence Scoring & Independent-Domain Diminishing Returns
+- **Base prior:** `L_0 = 0.20` (~55% neutral-positive prior).
+- **Source-tier log-odds weights (`_source_weight`):**
+
+| Source Type | Verifiable / Linked Weight | Unlinked / Standard Weight |
+|---|---:|---:|
+| `primary_archive` (BS / DTB / state archive) | `3.10` | `2.40` |
+| `family_archive` (direct family doc / memoir) | `2.60` | `2.10` |
+| `newspaper` (Delpher / KB / regional press) | `2.50` | `1.90` |
+| `published_genealogy` (e.g., *Nederland's Patriciaat*) | `1.75` | `1.25` |
+| `monograph` | `1.70` | `1.20` |
+| Other | `0.80` | `0.80` |
+
+- **Per-domain diminishing returns (`_repo_domain`):** Group sources by independent repository domain (normalized host, `delpher`, or repository slug). Within one domain: `C_d = max(w_d) + min(0.7, 0.25 * (n_d - 1))`. Across domains (sorted descending): `L_sources = C_1 + 0.65 * C_2 + 0.35 * sum(C_3..N)`.
+- **Run scoring AFTER final institutional URL rewriting** so repository grouping reflects true holding institutions rather than a single aggregator host.
+- **Honest caps & floors:**
+  - Secondary-only non-living person (`primary == 0`, `newspaper == 0`, `family == 0`): cap `L_sources <= 1.55` and final score `<= 84` (cannot reach *Hoog* or *Zeer hoog* without primary/contemporary corroboration!).
+  - Living family member with direct family-archive record: floor `L_sources >= 2.75`.
+  - Explicit annotation caps: `probable` (`<= 1.75`, final `<= 85`), `unverified_bridge` (`<= 0.85`), `context_unlinked` (`<= 0.40`).
+  - Logistic transform `P = 1 / (1 + exp(-L))`, clamped strictly to **`35..99`** (never `100%` — genuine historical humility). Confirmed persons with `bio_ok` and `>= 2` primary records calibrate to `96–99`; `>= 1` primary record to `93–98`.
+
+### 3.2 Qualitative *Zekerheid* / *Confidence* Bands
+
+| Internal Score | `verificationTier` | Dutch Label (*Zekerheid*) | English Label (*Confidence*) | Meaning |
+|---:|---|---|---|---|
+| `95–99` | `primary_proven` | **Zeer hoog** | **Very high** | Direct primary archival records or confirmed family records with zero chronological conflicts |
+| `85–94` | `corroborated` | **Hoog** | **High** | Corroborated across multiple independent sources or contemporary press/family archives |
+| `68–84` | `secondary_probable` | **Gemiddeld** | **Medium** | Published genealogy or secondary citation; primary scan not yet directly verified |
+| `35–67` | `needs_review` | **Laag** | **Low** | Limited source coverage or unresolved date/kinship anomaly |
+
+### 3.3 DAG Acyclicity & Biological-Chronological P0 / P1 / P2 Checks
+- **DAG Acyclicity (`dfs_cycle`):** Run 3-color DFS (`WHITE = 0`, `GRAY = 1`, `BLACK = 2`) over `fatherId` and `motherId` **after** all wave merges. A `BLACK` revisited node is legitimate pedigree collapse; a `GRAY` revisited node is an illegal cycle. Break/reject cycles and require `cycles_found == 0` before release.
+- **Biological & Chronological Sanity Rules:**
+
+| Severity | Check | Rule / Threshold | Log-Odds Penalty |
+|---|---|---|---:|
+| **P0** | Death before birth | `deathYear < birthYear` | `-3.0` |
+| **P0** | Father age extreme | `age_father < 13` or `> 85` (exempt if `legalFatherLegitimation` is set) | `-2.0` |
+| **P0** | Born after father's death | `birthYear > father.deathYear + 1` | `-2.5` |
+| **P0** | Mother age extreme | `age_mother < 13` or `> 56` | `-2.2` |
+| **P0** | Born after mother's death | `birthYear > mother.deathYear` | `-2.8` |
+| **P0** | Living person too old | `isLiving == True` and `birthYear < 1918` (use configurable rolling cutoff) | `-1.8` |
+| **P0** | Invalid / duplicate place | Duplicate `place.id` or `lat ∉ [-90, 90]` / `lng ∉ [-180, 180]` | `0` (hard error) |
+| **P1** | Implausible lifespan | `deathYear - birthYear > 108` | `-2.2` |
+| **P1** | Father age outlier | `13 <= age_father <= 14` or `79 <= age_father <= 85` | `-1.0` |
+| **P1** | Mother age outlier | `age_mother == 13` or `53 <= age_mother <= 56` | `-1.0` |
+| **P2** | Large spouse age gap | `abs(birthYear - spouse.birthYear) > 38` (logged once via `pid < spid`; advisory) | `0` |
+
+Require `0` unreviewed P0/P1 anomalies before deployment.
+
+---
+
+## 4. Living-Person Privacy Guardrails
+
+A private family archive balances **living family utility** (knowing relatives' names, kinship, and current ages) against **strict exclusion of sensitive private material** from the web app.
+
+### 4.1 What Stays in the Authenticated Web App vs. Private Vault Only
+
+| Retained in Authenticated Web App (Branch-Scoped) | Strictly Excluded → Private OneDrive Vault Only |
+|---|---|
+| Living family members' names, kinship links (`fatherId`, `motherId`, `spouseIds`, `formerSpouseIds`, `childrenIds`) | Internal research `notes` on living people (must be empty on every `isLiving == True` person) |
+| Exact `birthDate` (`YYYY-MM-DD`), `birthYear`, and `birthPlace` — **kept specifically for dynamic client-side age calculation** (`parseIsoYmd()` + `formatDynamicAge()`, handling leap-day birthdays on March 1 in non-leap years and infant months/days, avoiding stale hard-coded ages in prose) | Private speeches, wedding/birthday toasts, funeral remarks, oral-history audio & full transcripts |
+| Approved public/family biographies, occupations, and verified historical milestones | WhatsApp / messaging thread exports (`_chat.txt`), group names, and message-derived events |
+| Approved family portraits and historical photos | Living home street addresses, Dutch postal codes (`\d{4}\s?[A-Z]{2}`), phone numbers, email addresses, BSN/IBAN/notarial clauses, and sensitive personal remarks |
+
+### 4.2 Living-Status Classification & Multi-Layer Sanitization
+1. **Living-status rule:** Classify a person as `isLiving = True` when explicitly flagged `living: true` OR when `deathDate` and `deathYear` are absent and `birthYear` is within a configurable modern privacy window (e.g., `>= current_year - 88`, with explicit deceased overrides). Never set `deathDate` on a living person.
+2. **Text sanitization (`sanitize_living_text` + privacy pass):**
+   - Redact email addresses (`[redacted]`), strip Dutch postal codes, mobile phone numbers, notarial/financial clauses (`BSN`, `IBAN`, `huwelijkse voorwaarden`), static ages in prose, and sensitive quotations.
+   - Maintain explicit `WEB_FORBIDDEN_SOURCE_IDS` and `WEB_FORBIDDEN_STORY_IDS` blocklists plus `is_sensitive_source()` metadata filtering, pruning removed source IDs from all people/events.
+   - **Never promote raw `notes` into `bio` for living people** during ingestion (otherwise clearing `notes` later leaves private text inside `bio`).
+3. **Final-payload compile-time privacy gate:**
+   Run the serialized forbidden-token check and zero-living-notes check on the **final emitted Worker `archive.json`** (after film scripts and audio manifests are attached, not only before!):
+   ```python
+   serialized = json.dumps(final_worker_archive, ensure_ascii=False).lower()
+   for token in WEB_FORBIDDEN_TOKENS:
+       if token.lower() in serialized:
+           raise RuntimeError(f"Web-privacy violation: forbidden token {token!r} in final payload")
+   living_with_notes = [p["id"] for p in final_worker_archive["people"] if p.get("isLiving") and p.get("notes")]
+   if living_with_notes:
+       raise RuntimeError(f"Web-privacy violation: living people still have notes: {living_with_notes[:10]}")
+   ```
+4. **Physical file hygiene:** Removing a private source or photo from JSON does **not** remove the file from `public/`. Always delete or move vault-only files out of `public/` before `emit_worker_data.py` runs its recursive asset inventory.

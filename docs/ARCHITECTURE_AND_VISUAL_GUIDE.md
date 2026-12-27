@@ -1,0 +1,397 @@
+# Architecture and visual guide
+
+Start at **Lucas van der Meer** (`demo-root`). Follow a line to an ancestor, open a record, zoom to a handwritten phrase and return to the same point in the tree. Each step should reveal more evidence while preserving the reader's place, language and access rights.
+
+This guide describes the design contract for the complete archive. Use the [quickstart and deployment checks](../README.md) to distinguish the synthetic Vite experience from a configured private installation. The measurements, presentation rules and security tests below are acceptance criteria for a fork. Sample data cannot exercise every case, and the sample defaults need review before private use.
+
+```text
+                        one authorized graph
+                                 |
+          +-----------+----------+-----------+-----------+
+          |           |          |           |           |
+        Tree       Timeline   Stories     Gallery       Map
+          |           |          |           |           |
+          +-----------+----------+-----------+-----------+
+                                 |
+                   person / event / source ID
+                                 |
+                 citation -> sheet -> scan detail
+```
+
+A film and an Archivist answer follow the same links. They must never recover a person, image, quotation or relationship removed from this graph.
+
+## 1. Museum-grade editorial design system
+
+The paper background groups the collection. A white plate isolates an object. Strong ink and a quiet border leave the document itself as the most detailed thing on screen. Use one token source for CSS, SVG tree geometry, map layers and film stages. The following palette gives the kit its base colors. The [design handbook](../skills/family-genealogy/references/design-and-ux-system.md) also describes lighter hairlines and view-specific accents.
+
+| Token | Value | Use |
+|---|---|---|
+| Paper | `#F9F8F4` | Page and tree canvas |
+| Archival ink | `#1C1A17` | Names, body copy, high-contrast controls |
+| Plate | `#FFFFFF` | Raised cards and image mounts |
+| Warm border | `#E6E2D8` | Quiet separation of adjacent surfaces |
+| Botanical forest | `#1B433B` | Selected actions, focus and navigation |
+| Antique gold | `#C4A470` | Rings, rules and callout frames |
+| Terracotta | `#A0523D` | Historical dissolution, pending review and warnings |
+| Linen / secondary ink | `#F3EFE6` / `#5C5850` | Scan mats and readable metadata |
+
+Use **Newsreader** at weight 400 for display names, reading text, dates and quotations. Use **Inter** for navigation, search, labels, tables and small controls. Reserve **Cormorant Garamond** for historical italic accents, engraved monograms and film numerals. A warm ink shadow at 6–10% opacity lifts a plate without darkening its contents.
+
+Maintain AA contrast of at least **4.5:1 for ordinary text** and **3:1 for large text and meaningful control boundaries**. Keep gold decorative, give focus a strong outline and pair every color with text or geometry. Check muted labels after opacity and background tint are applied. Keep active labels fully legible even when their connectors recede.
+
+### Progressive disclosure
+
+| Task | Mobile at 390 × 844 | Desktop at 1440 × 900 |
+|---|---|---|
+| Choose view and language | Compact NL/EN toggle, mode controls on a second row and scrollable navigation | Segmented language control, floating navigation lower left and independent tree controls lower right |
+| Establish a root | Frame the root first, targeting at least 0.60 scale | Target at least 0.72 scale and reserve 446 px when the drawer opens |
+| Explore a person | Tap into a full-screen drawer, then open a single-column dossier | Hover briefly for a 304 px preview, select for a 430 px drawer, open a full page with a 320 px sidebar |
+| Inspect a document | Image first, details in a draggable sheet | Plate and 390 px details panel together |
+| Ask the Archivist | Full-height panel using `100dvh`, inputs at least 16 px | Floating panel around 440 px wide, expandable to 540 px |
+
+A card shows a name, lifespan or compact dynamic age (`4 mnd` / `4 mo`, `31 jr` / `31 yr`) and one location. The drawer adds relationships, biography, a single-row action strip (`Life film`, `Show in tree`, `Set as root`), a prominent button into the full dossier, events, photos, confidence and sources. The full dossier at `/persoon/demo-root` uses a clean circular portrait frame (`rounded-full`) matching the monogram medallion, synthesizes complete family lifelines (marriages, children, parents), and supports sustained reading. Navigation across tabs, selected people, full pages and the lightbox pushes clean browser history states (`pushState` / `popstate`) so the browser Back/Forward buttons step naturally through the archive without leaving the app. Deep links require the same authorization as navigation. On touch screens avoid hover-only actions. Support keyboard focus, Escape and focus restoration for overlays.
+
+Resolve language from `?lang=`, saved preference, then Dutch. Update the document language. Resolve each localized field in order from requested language to generic text to alternate language to empty text. The fallback keeps a partial record readable. Release QA must still find missing translations, including SVG labels, dates, source captions, occupations and film controls.
+
+## 2. Four tree views and multi-partner geometry
+
+| View | Reading task | Layout |
+|---|---|---|
+| **Vertical Portrait-Card Kwartierstaat** · default | Recognize people and move back through generations | Root below ancestors. Cards about 186 × 178–186 px on a 22 px dot grid, 54 px branch band, 64 px circular portrait with a 3 px white rim, two-line name and rounded orthogonal links. |
+| **Horizontal Pedigree** | Follow one path across generations | Root on the left. Compact 210 × 62 px cards in generation columns with Bézier links. |
+| **16-generation Fan Chart** · *Waaier* | Compare depth and missing evidence across lines | Central medallion and a 228° fan with generation rings and four lineage quadrants. Sparse lines keep enough angle to remain visible. |
+| **Descendants** · *Nazaten* | Read households and see which couple had which children | Earlier root above or to the left. Children in birth order, growing down or right. Use an earlier root when the selected person has no recorded descendants. |
+
+Keep coordinates separate from drawing. A pure layout pass computes units, cells, links, couples, sibling brackets, generation levels and bounds. Measure each expanded footprint, including pills and rails, before separating neighboring subtrees. Use stable IDs for selection. On expansion, translate the camera by the change in the originating card's position so the card stays under the pointer.
+
+The fan allocates angle by damped known-line counts, using exponents of 0.5 and 0.75. When both sides exist, constrain early splits to 24–76%. Refit labels at roughly 12% zoom steps, changing between radial and tangential text, abbreviating and finally suppressing unreadable labels. A 16-generation capacity says nothing about the depth of the three-generation demo.
+
+### Read a relationship from its line and label
+
+Draw separate cards without a heavy household wrapper. Every partner link carries its own status. Derive a marriage from evidence and keep former spouses separate from `spouseIds` in `formerSpouseIds`. A shared child alone establishes a co-parent relationship.
+
+| Relationship | Connector and glyph | NL / EN badge |
+|---|---|---|
+| Current partner | Solid, with a neutral marker where marriage is undocumented | *partner* / *partner* |
+| Documented current marriage | Solid with golden interlocking rings ⚭ | *gehuwd* / *married* |
+| Documented divorce | Dashed terracotta connector and a distinct pill | **gescheiden** / **divorced** |
+
+Use the same localized label on the card, in tooltips and in accessible text. Never infer divorce from widowhood or an absent date. The three foreground opacity levels are active lineage **1.0**, co-parent or current partner **0.88–0.92**, and former-partner context **0.74**. Unrelated background geometry recedes to **0.46**. Recompute emphasis on selection so an active former partner can be read at full contrast.
+
+```text
+Vertical Descendants, two documented relationships
+
+ [former partner] - - gescheiden - - [selected person] ---- ⚭ gehuwd ---- [partner]
+                  |                                     |
+             met … / with …                        met … / with …
+           +------+-------+                       +-----+------+
+        [child]        [child]                 [child]      [child]
+```
+
+- **Vertical Descendants** places two partners on opposite flanks along one baseline. Anchor each child rail at its own couple connector. Group children by the recorded pair of parent IDs. Use *met …* or *with …* plus the visible partner's name. Keep a single-parent rail when the other parent is unknown or out of scope.
+- **Horizontal Descendants** orders partners chronologically by documented relationship dates, using child chronology only as a layout hint. Preserve a deterministic tie-break for undated partners. Stack each group with its own rail so links never imply the wrong parent.
+- **Pedigree** keeps the main line compact with expandable `+1 partner` and `+siblings` pills. Count only visible relatives. Use dashed half-sibling brackets only if the known parents differ.
+- **Pedigree collapse** can put a person on several valid paths. Highlight all paths to the current root using path-aware traversal. Reverse direction in Descendants. Changing perspective via `meta.rootPresets` must select an authorized root and depth.
+
+## 3. Verhalen / Stories and the reading room
+
+The Timeline answers *when?* Period and branch filters intersect. A story may match by its own branch or an authorized linked person. The reading room answers *what would I like to read?* It can bring related events from several decades into one essay without changing the historical dates.
+
+Start with a **Featured** spotlight from the visible collection. Offer six thematic shelves.
+
+| Theme | Editorial focus |
+|---|---|
+| War & Resistance | Events, testimony and the limits of surviving records |
+| Origins & Migration | Household moves between places such as Haarlem, Delft and Zwolle |
+| Art, Music & Science | Objects, works and documented contributions |
+| Craft & Enterprise | Trades, workshops and changes across generations |
+| Discoveries & Mysteries | Competing readings, unresolved identities and new leads |
+| Life Portraits | A person's life reconstructed from linked events |
+
+Apply branch pills, theme and instant text search to the same authorized catalog. Provide five sorting choices for editorial priority, chronology in both directions and title order in both directions. Use a stable ID tie-break, keep undated entries visibly undated and preserve filters and scroll position when the reader closes.
+
+The Story Reader opens a quiet, book-like modal with a narrow serif reading column, clear heading, source credit and links to people. Keep the image caption and evidence distinct from the author's narration.
+
+### RichStoryText
+
+Parse structure before inline emphasis. Normalize line endings, collect headings, list items, blockquotes and paragraphs, then parse `**bold**` before `*italic*`. A bold phrase at a paragraph boundary can serve as an inline section heading. Split oversized prose at sentence boundaries while preserving quotations, abbreviations and emphasis. Render text as React nodes and keep raw HTML inert.
+
+| Input fragment | Reader sees |
+|---|---|
+| `## Haarlem` | A section heading |
+| `**Delft** in *beeld*` | **Delft** in *beeld* |
+| `- Zwolle` | One semantic list item |
+| `> Haarlem` | A block quotation |
+
+Test adjacent marks, long paragraphs, missing translations and unmatched delimiters. Correct malformed markup during editing. No raw Markdown delimiters should remain visible in a published story. Verify quotations word for word against the cited record.
+
+## 4. Archiefstukken · Rijksmuseum plate gallery and lightbox
+
+A `curated` plate is an editorial selection. A `scan` is a verified source page promoted through a person or event link. Retain the tier across rebuilds. Keep orphan scans out of the catalog. See the [media gates](RESEARCH_MARATHON_PLAYBOOK.md) before promoting a new batch.
+
+Mount each uncropped plate with `object-contain` on linen. Use two columns below 640 px, a single scrollable filter row, a year and a two-line title. Paginate in sets of 48. A filter change resets the page. Compute each facet's count with the other filters applied. Hand the lightbox the filtered sequence so Next cannot jump outside the selection.
+
+### Keep the highlight on the evidence
+
+Store each gold callout as `{ x, y, w, h }` in **0–100% of the actual image** from its top-left corner. Require positive dimensions, `x + w <= 100` and `y + h <= 100`. The example below frames a line a quarter of the way down a page.
+
+```text
+{ x: 10, y: 25, w: 40, h: 8 }
+
+rendered image       800 × 1000 px
+highlight origin      80 ×  250 px
+highlight size       320 ×   80 px
+target zoom          clamp(75 / max(40, 8), 1.85, 3.2) = 1.875
+```
+
+Place the image and overlay in the **same transformed wrapper**. Exclude the mat and letterboxing from the calculation. Pan to the box center, clamp the image edges and collapse the mobile details sheet. Verify alignment after resize, zoom and rotation.
+
+Compare two authorized plates side by side using `compareIds` pruned of self-links, missing records and hidden branches. Each artifact carries an explicit bilingual **Family relevance** block (`relevanceNl` / `relevanceEn`) explaining why the document matters to the family before the transcription drawer (`parsedTextNl` / `parsedTextEn`, automatically omitted when identical to the summary). Full-width slim-column register views (*Visuele archiefstukken* and *Volledig bronnenregister*) pair every row with a floating React Portal `HoverPreviewCard` thumbnail preview, and offer **Open holding institution** for the authoritative permalink alongside **Local archived copy** for the protected evidence sheet.
+
+Use arrow keys, filmstrip and Escape alongside touch controls. At fit scale, a horizontal swipe over 48 px, faster than 1.5 seconds and wider than 1.2 times its vertical travel advances a plate. When zoomed, pan with one finger and anchor pinch zoom at the midpoint. Suppress synthetic clicks for 450 ms after a swipe, pinch or drag over 10 px. Trap focus in the dialog and restore it on close. Cancel stale PDF loads and release object URLs.
+
+## 5. Kaart · MapLibre GL JS v6 cartography
+
+OpenFreeMap supplies vector tiles for the warm archival and topographic styles, rendered on MapLibre GL JS v6's native **3D Globe projection** (`map.setProjection({ type: 'globe' })` with warm museum-parchment atmosphere fog and a compact **`3D | 2D`** Mercator toggle). A map needs tile connectivity even in a secret-free demo. Keep family features in scoped application data and avoid sending private search terms or labels to the tile service. Bind the Vite-emitted module worker before map construction.
+
+```ts
+import maplibregl from 'maplibre-gl'
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url'
+
+maplibregl.setWorkerUrl(workerUrl)
+```
+
+Verify `dist/assets/maplibre-gl-worker*.mjs` after building. On a style change, increment a generation counter and ignore obsolete load callbacks. Reattach sources and layers from the latest filtered data. Provide a searchable place list when WebGL or the style fails.
+
+### A shared city grants no additional access
+
+Suppose two branches each have material about Haarlem. A viewer with only `de-vries` access should get the corresponding Haarlem dossier even when the most prominent image belongs to `van-der-meer`.
+
+1. On the Worker, intersect each record's scopes with `allowedTrees`. Derive place membership from authorized residents, excluding shared `core` links as a reason to join branches.
+2. Select only permitted `histories[branchId]`, people, events, artifacts, photographs and hero images. A city name alone cannot authorize an image.
+3. Within this result apply the branch filter and the same time range as Timeline. Recompute counts, cluster totals, colors, routes and hover text. The place dossier may offer other branches only within the viewer's grants.
+4. Search inside a dossier narrows its list without rewriting the historical essay. Close the dossier when the place leaves the active result.
+
+**Regression test** — Compare a restricted response to a fixture with the excluded branch physically removed. Counts, photos, captions, map routes, search suggestions and source links should agree. Inspect the network response as well as the visible markers.
+
+## 6. Zekerheid · Confidence and structural integrity
+
+The [validator](../scripts/probabilistic_validator.py) combines evidence and chronological plausibility in log-odds space. This is a reproducible Bayesian heuristic. Its bands describe the available evidence and cannot establish a relationship by themselves.
+
+Resolve institutional URLs first. Otherwise unrelated records discovered through a single index can collapse into one repository group. Begin at `L₀ = 0.20` and weight the strongest evidence within each normalized repository domain.
+
+| Source class | Verifiable link | Standard or unlinked |
+|---|---:|---:|
+| Primary archive | 3.10 | 2.40 |
+| Family archive | 2.60 | 2.10 |
+| Newspaper | 2.50 | 1.90 |
+| Published genealogy | 1.75 | 1.25 |
+| Monograph | 1.70 | 1.20 |
+
+```text
+C(domain) = max(weight) + min(0.70, 0.25 × (record_count − 1))
+            sort domain contributions from strongest to weakest
+L_sources = C1 + 0.65 × C2 + 0.35 × sum(C3 … Cn)
+L         = 0.20 + adjusted L_sources + chronological adjustments
+P         = 1 / (1 + exp(−L))
+```
+
+Repeated records from one institution earn diminishing credit. Check independence manually when several repositories copy one account. Apply annotation caps, evidence floors and final calibration. Secondary-only evidence for a deceased person tops out at 84. A direct family record for a living person gives a source contribution floor of 2.75. Keep the internal range at 35–99.
+
+| Internal band | Zekerheid | Confidence | Reader explanation |
+|---|---|---|---|
+| 95–99 | **Zeer hoog** | Very high | Strong direct records and consistent dates |
+| 85–94 | **Hoog** | High | Corroboration across records or contemporary accounts |
+| 68–84 | **Gemiddeld** | Medium | Useful secondary support with primary verification pending |
+| 35–67 | **Laag** | Low | Sparse evidence or an unresolved conflict |
+
+Show the qualitative label, then expandable source counts, checks and caveats. Never show family readers decimal probabilities or percentage scores.
+
+### Graph and date gates
+
+Run three-color depth-first search on child-to-parent edges after merging. **White** means unseen, **gray** means on the active path and **black** means complete. Returning to gray is a cycle and blocks release. Returning to black can be legitimate pedigree collapse. Keep spouse edges out of this traversal.
+
+| Severity | Examples | Operator action |
+|---|---|---|
+| P0 | Death before birth, father under 13 or over 85, mother under 13 or over 56, birth more than a year after paternal death or after maternal death, invalid coordinates or duplicate place ID | Stop and inspect the act, legal recognition, date precision and entity join. |
+| P1 | Lifespan over 108 years, paternal ages 13–14 or 79–85, maternal age 13 or 53–56 | Review original evidence and record any justified exception. |
+| P2 | Spouse birth years more than 38 years apart | Log once per pair and check for namesakes. |
+
+Check implausible living flags against the privacy cutoff. Distinguish legal recognition from biological chronology. Require zero cycles and zero unreviewed P0/P1 findings. Review the report even when a command exits successfully.
+
+## 7. Archivaris / Archivist
+
+The assistant can answer *Which record supports this relationship?* Its answer must be traceable to material the signed-in viewer can open. Supply the selected person ID and language as context. Derive identity and tree grants from the session on the Worker. Revalidate every tool argument against the scoped dataset.
+
+### Three retrieval paths
+
+```text
+                      question + selected person
+                                  |
+                   current membership and scope
+                                  |
+         +------------------------+-----------------------+
+         |                        |                       |
+  semantic vectors         lexical BM25             D1 FTS5 BM25
+  visible entity IDs       FilteredArchive          scoped chunks
+         |                        |                       |
+         +---------- rank fusion -+                       |
+                         |                                |
+                         +----- evidence selection -------+
+                                      |
+                         tool results and citations
+```
+
+| Path | How it works | Why keep it |
+|---|---|---|
+| Semantic | The [index builder](../scripts/build_chat_search_index.py) requests 256-dimensional Matryoshka embeddings from `gemini-embedding-001`, normalizes and quantizes to int8. Load `/data/chat-vectors.bin` and `/data/chat-vectors-meta.json` internally as a matched pair. | Finds related wording across language and phrasing. Filter IDs before ranking. |
+| Lexical | In-memory BM25 over the already scoped `FilteredArchive`, boosting exact names and selected-person context. | Preserves rare spellings, exact places and record terms. |
+| Document | D1 FTS5 ranks permitted transcriptions of documents, books and approved audio excerpts. Join `archive_chunks_fts.rowid` to `archive_chunks.id` and bind `WHERE tree_scope IN (...)` before limiting. | Recovers a passage that never entered the biography. Keep full private transcripts out. |
+
+The three-way design uses **Reciprocal Rank Fusion (RRF, k = 60)**. Each ranked list contributes `weight / (60 + rank)` to a matching evidence ID. This avoids comparing a cosine similarity directly with a BM25 score. In the starter search path, lexical and vector entity hits are fused while independently ranked FTS passages accompany them. To fuse all three lists numerically, map passages and entities to common evidence IDs first. Deduplicate citations and keep the precise passage locator.
+
+The FTS migration creates an external-content table. Load approved chunks with one allowed scope per row, then populate or rebuild the FTS index after content changes. A comma-separated catalog scope is unsuitable for a single-value SQL `IN` test. Test a known phrase for an authorized and a denied viewer. Surface an unavailable index as a retrieval error. An empty result has a different meaning.
+
+### Streaming, citations and history
+
+Interleave server-sent events in conversation order. A tool call may split a paragraph into two text blocks.
+
+| SSE event | UI action |
+|---|---|
+| `text_delta` | Append to the matching answer block. |
+| `tool_start` | Insert a collapsible inline card and mark the operation in progress. |
+| `tool_result` | Update that card with result count, elapsed time and scoped previews or an error. |
+| `sources` | Bind numbered evidence markers to the authoritative source list. |
+| `done` | Finish streaming, clear progress and finalize the turn. |
+
+Render a marker such as `[1]` with a React Portal `HoverPreviewCard` so scroll containers cannot clip the preview. Show the thumbnail, custodian, reference and title on hover or focus. Tap or click through to the authorized person, artifact or source. Reject dangling references and unsafe URLs. Never let a model-supplied link bypass the scoped lookup. Responses also parse GFM pipe tables (`| col | col |`) safely around `[[person:id|Label]]` chips and replace raw `---` rules with clean vertical whitespace.
+
+The runtime selector offers **Claude Opus 5.6**, **Claude Sonnet 5.6**, **Gemini 3.1 Pro** and **Gemini Flash**, with **low**, **medium** and **high** reasoning effort where supported. Present only configured choices. Store conversations in D1 `archivist_conversations` under the authenticated `user_email`. Enforce ownership on every read and change. Partition local caches by viewer, clear them on logout and recheck earlier content when access narrows.
+
+### Full-duplex Gemini Live voice
+
+```text
+mic -> 16 kHz PCM16 -> GET /api/archivist/voice-live -> Worker -> Gemini Live
+ear <- 24 kHz PCM16 <- scheduled playback queue     <- Worker <- audio + captions
+                                     scoped tool calls <-----> filtered archive
+```
+
+Use a WebSocket upgrade to the same origin. Authenticate the session and enforce **`Origin === url.origin`** before accepting the socket to prevent cross-site WebSocket hijacking (CSWSH). Reject a missing or foreign origin. Keep the provider credential on the Worker. Confirm client and server register the same route before enabling voice.
+
+The reference model is `gemini-2.5-flash-native-audio-latest`. Stream microphone frames while playing output. Schedule the next buffer at the preceding buffer's end for gapless playback. On barge-in, stop queued output immediately and discard stale frames. Show live captions and a clear microphone state. The in-Worker tool bridge uses the same scoped graph and bound D1 queries as text chat. Release microphone tracks and audio nodes on disconnect.
+
+Live voice transmits audio externally. Enable it only with permission. The [intake workflow](RESEARCH_MARATHON_PLAYBOOK.md) keeps private oral-history transcription local.
+
+## 8. Four-tier portrait provenance
+
+**Source** answers *Where is the photograph held?* **Basis** answers *Why is this particular sitter identified?* Record `sourceNl` / `sourceEn`, `basisNl` / `basisEn`, exact person ID, status and any year or citation. Require a real file and explicit evidence before setting `verified`.
+
+| Tier | Evidence | Display decision |
+|---|---|---|
+| 1 | Published plate or archival caption checked against the scan, OCR or inventory | Verified portrait with citation |
+| 2 | Signed memoir or explicitly labelled print from someone who knew the sitter | Verified portrait with inscription as basis |
+| 3 | Approved self-supplied image or group image corroborated by family members | Verified after stripping EXIF and private filenames |
+| 4 | Contextual inference, folder proximity or an uncaptioned vintage print | Treat as inferred. Quarantine the uncaptioned print in *Archiefstukken* with `person.portrait = null`. |
+
+Use exactly two status values, `verified` and `inferred`. Missing provenance fails the portrait check. An inferred image under review gets an explicit pending-confirmation banner. An uncaptioned print carries *identiteit nog te bevestigen* / *identity pending confirmation* in the visible gallery summary.
+
+```ts
+const portrait = person.portrait && person.portraitProvenance?.status === 'verified'
+  ? person.portrait
+  : null
+```
+
+Apply this predicate to **Tree, Timeline, Stories and Films**, including title frames, duets and photo walls. Use an engraved monogram or a correctly captioned contextual image otherwise. Review a separate 4 × 6 portrait sheet at no more than 1,200 px wide. Match every face to its label and verify left/right positions on double plates. Follow the [portrait and film handbook](../skills/family-genealogy/references/photo-provenance-and-motion-films.md) for batch review.
+
+## 9. Deterministic 60 fps documentary films
+
+A film is a timed interpretation of the current authorized graph. A corrected date can flow into a new viewing without re-encoding a video library. Load declarative `curatedFilms.json` and `filmAudioManifest.json` through the protected archive. Prefer a reviewed script, otherwise compose scenes from available evidence.
+
+| Format | Target | Narrative arc |
+|---|---|---|
+| Person | 24–40 seconds, 4–6 scenes | Title and portrait credit → roots → milestones and deed → optional duet or literal quotation → legacy and sources |
+| Branch | 70–100 seconds, 7–10 scenes | Opening century and scale → journey → verified portraits → primary record → turning points → present-day connection and credits |
+
+Render each stage as a function of playback time. At 60 fps a frame has about 16.7 ms. Derive motion from elapsed time so a dropped frame or seek lands at the correct point. Alternate stage types, protect the opening and closing scenes and preload the next scene during playback.
+
+| Stage | Motion and evidence |
+|---|---|
+| `TreeClimbStage` | Hold each step for 45%, glide for 55% and pull back over the final 12%. Solid links require proven relationships. |
+| `JourneyMapStage` | Interpolate camera zoom between documented stops. Weight intro, dwell, flight and outro at 0.7, 1.0, 1.25 and 0.8. Draw screen-space routes and reveal the town on arrival. |
+| `ArchivalStages` | Establish the whole plate, then push in 1.25–2.3×. Match at least two significant words before highlighting a clause. Use verified portraits in duets and quote only literal source text. |
+
+### Voice is the master clock
+
+Cast five ElevenLabs `eleven_v4` roles, two narrators, one historian and two quotation readers. Prepare approved NL and EN clips separately. Label synthetic readings of historical quotations. Normalize each clip to **−16 LUFS**, measure duration with `ffprobe` and store it in the manifest. Include normalized text, language, voice, model, settings and emphasis in the cache key.
+
+- Follow `audio.currentTime`. Snap drift over 0.3 seconds and ease smaller differences by 12% per frame. Preload two clips ahead in a four-element pool and invalidate stale play promises after seeks.
+- Duck the Web Audio score **14 dB** under speech with a 0.09 second attack and 0.5 second release. Offer immediate mute.
+- Wait up to five seconds for a stalled clip, then continue on elapsed time. With no clips installed, use a **silent, caption-timed** version based on reading length. Keep captions in the selected language.
+- Support play/pause, chapter skip, seek, speed, language and Escape. Under `prefers-reduced-motion: reduce`, replace flights and rolling text with static focal crops, instant text and soft crossfades. Preserve evidence, captions and navigation.
+
+## 10. Five storage tiers and fail-closed access
+
+| Tier | Responsibility | Boundary |
+|---|---|---|
+| 1 · Research | Private dossiers, raw evidence, review logs and deterministic compilation | Keep raw files and sensitive material outside the public repository. |
+| 2 · Master | Normalized `src/data/familyArchive.json` | Only approved bilingual records enter the web dataset. |
+| 3 · Delivery | `public/data/archive.json`, `asset-scopes.json`, approved media, optional vectors and film data | The Worker reads the complete bundle internally. A browser receives a filtered projection. |
+| 4 · Runtime | D1 membership, audit, source catalog, FTS and history. KV sessions, challenges and rate limits. | Every request uses current membership. Reject access when authorization cannot be established. |
+| 5 · Preservation | Private OneDrive or SharePoint originals, transcripts, exports and reviewed copies | Preserve hashes, access restrictions and a decoded path budget of 360 characters including tenant and library. |
+
+```mermaid
+flowchart TD
+    B[Browser] <--> W["Cloudflare Worker · run_worker_first: true"]
+    W --> L["Neutral /login"]
+    L --> G["Google OAuth + PKCE"]
+    L --> R["Resend six-digit email OTP"]
+    G --> M[Verified membership]
+    R --> M
+    W <--> K["AUTH_KV · sessions, OTP, rate limits"]
+    W <--> D["D1 · users, audit_logs, source_documents, archive_chunks_fts, archivist_conversations"]
+    D --> M
+    W --> X["External /data/* → 403"]
+    W <--> A["ASSETS · internal archive, vectors, asset-scopes.json"]
+    M --> F["filterArchiveForTrees()"]
+    A --> F
+    F --> P["Scoped /api/archive and Archivist tools"]
+    P --> B
+    M --> S{"Path explicitly granted?"}
+    A --> S
+    S -->|yes| H[Private asset response]
+    S -->|no| N[403]
+    H --> B
+```
+
+### Compile before serving
+
+The [storage handbook](../skills/family-genealogy/references/data-architecture-and-storage.md) describes the full compiler. A TypeScript cast cannot validate imported JSON. Normalize after the last merge, including scan promotion and film attachment. Use explicit exceptions for invalid data so optimized Python runs keep the checks.
+
+| Entity | Minimum normalization |
+|---|---|
+| People and events | Arrays for spouses, children, sources, artifacts, events and event participants. Validate parent IDs and at least one source per person. |
+| Artifacts | Arrays for `callouts`, `linkedPersonIds` and up to three valid `compareIds`. Check category, file, summary, archive credit and transcription fields. |
+| Stories and places | Supply `yearLabel`, title, body, citation and linked IDs for stories. Validate place coordinates, branch histories and person, artifact and event arrays. |
+| Sources and dossiers | Validate custodian, type, local paths and linked IDs. Remove missing previews and report unresolved links. |
+
+Strip nulls recursively after normalization while preserving `false`, zero, empty strings and empty arrays. An omitted optional portrait has the same display outcome as a null portrait. Reject duplicate IDs, dangling links and unclassified physical files. Check the final serialized payload again after adding film and audio metadata.
+
+### Request-by-request authorization
+
+1. Serve a neutral `/login` with no branch slugs, surnames or counts. Verify an allowlisted email through Google OAuth or a six-digit Resend code. The handbook specifies a 15-minute code lifetime, five attempts, 30-second resend cooldown and uniform responses.
+2. Use a signed `Secure`, `HttpOnly`, `SameSite=Lax` session cookie. Resolve live membership and revocations from D1 and any valid KV overlay. Reject unverified grants. A URL, cached root or chat request cannot expand `allowedTrees`.
+3. Run [filterArchiveForTrees()](../worker/treeFilter.ts) before delivery. Prune relationships, nested events, presets, stories, source references, footnotes, anomalies, place histories, film scripts and audio. Recompute totals and root selection. Prefer an explicit output allowlist. Check every inherited field when spreading an object.
+4. Return `Cache-Control: no-store` on `/api/archive`. Always deny external `/data/*` with **403**, including signed-in requests for vectors and the scope map.
+5. For `/portraits/*`, `/photos/*`, `/artifacts/*`, `/documents/*`, `/sources/*`, `/places/*` and `/audio/*`, validate the decoded path. Require a nonempty entry in `public/data/asset-scopes.json` intersecting the viewer's grants. Missing, empty or disjoint scope means **403** for a signed-in restricted member. Keep permitted assets private and revalidated.
+
+**Review the sample defaults.** The [initial schema](../migrations/0001_init.sql) grants four demo branches by default. The [scope emitter](../scripts/emit_worker_data.py) can assign all scopes through fallback logic. A fail-closed route cannot correct an overly broad entry. Set new memberships to empty grants by default in a private fork, replace ambiguous fallbacks with explicit classifications and compare every generated path against the intended access list. Test restricted and revoked members independently of administrators.
+
+### Living-person boundary
+
+Keep exact `birthDate` only for authorized dynamic age calculation. Recompute on the client and account for leap days and infant ages. A reader who receives the date can inspect it, even when only age is displayed. Limit access accordingly. Treat uncertain modern living status conservatively.
+
+Keep living-person `notes`, speeches, private chats, oral-history originals and transcripts, street addresses, postal codes, personal emails, phones and sensitive identifiers exclusively in the private vault. Never copy notes into biography fields. Sign-in emails belong to the separate authentication store. Inspect captions, filenames, EXIF, source sheets, search chunks, cached vectors and physical assets as well as the main graph.
+
+### Acceptance pass
+
+Test both languages at 390 × 844 and 1440 × 900. Exercise the four tree views, a two-partner family, the reader, timeline, shared city, comparison lightbox, drawer, full dossier, citations and reduced-motion film. Verify keyboard and touch paths, no console errors and no hidden data in responses. Run the [live security probes](../README.md) with anonymous, restricted and revoked sessions before sharing access.

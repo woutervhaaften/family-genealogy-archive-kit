@@ -1,0 +1,117 @@
+{
+  "films": {
+    "branch-van-der-meer": {
+      "id": "branch-van-der-meer",
+      "kind": "branch",
+      "branch": "van-der-meer",
+      "title": "Het houtboek van Hendrik",
+      "titleNl": "Het houtboek van Hendrik",
+      "titleEn": "Hendrik’s timber ledger",
+      "scenes": [
+        {
+          "id": "scene-chapter-title",
+          "type": "chapter_title",
+          "kind": "chapter_title",
+          "duration": 7,
+          "title": "Het houtboek van Hendrik",
+          "titleNl": "Het houtboek van Hendrik",
+          "titleEn": "Hendrik’s timber ledger",
+          "narrationNl": "Haarlem, mei 1954. Een schip past op één blad van het houtboek.",
+          "narrationEn": "Haarlem, May 1954. A whole boat fits on a single ledger page.",
+          "year": 1954,
+          "branch": "van-der-meer"
+        },
+        {
+          "id": "scene-tree-climb",
+          "type": "tree_climb",
+          "kind": "tree_climb",
+          "duration": 10,
+          "title": "Drie generaties",
+          "titleNl": "Drie generaties",
+          "titleEn": "Three generations",
+          "narrationNl": "Lucas tekent kaarten. Zijn vader Thomas leest de sporen in hout. Zijn opa Hendrik koos het hout voor de spanten.",
+          "narrationEn": "Lucas draws maps. His father Thomas reads the marks in timber. His grandfather Hendrik chose the wood for the frames.",
+          "personIds": [
+            "demo-root",
+            "thomas-van-der-meer",
+            "hendrik-van-der-meer"
+          ]
+        },
+        {
+          "id": "scene-journey-map",
+          "type": "journey_map",
+          "kind": "journey_map",
+          "duration": 11,
+          "title": "Van werf naar tekentafel",
+          "titleNl": "Van werf naar tekentafel",
+          "titleEn": "From yard to drawing board",
+          "narrationNl": "Op de familiekaart van Lucas loopt een lijn van de werf in Haarlem via de IJssel bij Zwolle naar de Schie in Delft.",
+          "narrationEn": "On Lucas’s family map a line leads from the yard in Haarlem via the IJssel at Zwolle to the Schie in Delft.",
+          "stops": [
+            {
+              "name": "Haarlem",
+              "lat": 52.3874,
+              "lng": 4.6462,
+              "year": 1954
+            },
+            {
+              "name": "Zwolle",
+              "lat": 52.5168,
+              "lng": 6.083,
+              "year": 1961
+            },
+            {
+              "name": "Delft",
+              "lat": 52.0116,
+              "lng": 4.3571,
+              "year": 1968
+            }
+          ]
+        },
+        {
+          "id": "scene-archival-zoom",
+          "type": "archival_zoom",
+          "kind": "archival_zoom",
+          "duration": 12,
+          "title": "Blad 17",
+          "titleNl": "Blad 17",
+          "titleEn": "Leaf 17",
+          "narrationNl": "Terug naar de eerste regel. Acht stukken eiken voor de spanten, elk 3,20 meter lang. Onder aan het blad staat de naam van Hendrik.",
+          "narrationEn": "Back to the first line. Eight lengths of oak for the frames, each 3.20 metres long. Hendrik’s name appears at the foot of the page.",
+          "artifactId": "art-haarlem-ledger-1954",
+          "imageUrl": "/artifacts/demo-haarlem-shipyard-ledger-1954.svg",
+          "callouts": [
+            {
+              "label": "Eiken voor de spanten",
+              "labelNl": "Eiken voor de spanten",
+              "labelEn": "Oak for the frames",
+              "description": "Op 12 mei kwamen acht stukken van elk 3,20 meter binnen.",
+              "descriptionNl": "Op 12 mei kwamen acht stukken van elk 3,20 meter binnen.",
+              "descriptionEn": "Eight pieces arrived on 12 May, each 3.20 metres long.",
+              "box": {
+                "x": 5.65,
+                "y": 56,
+                "w": 88.7,
+                "h": 6.3
+              }
+            },
+            {
+              "label": "De keuring",
+              "labelNl": "De keuring",
+              "labelEn": "The approval",
+              "description": "Onder de laatste regel staat bij ‘Gekeurd’ de naam H. van der Meer.",
+              "descriptionNl": "Onder de laatste regel staat bij ‘Gekeurd’ de naam H. van der Meer.",
+              "descriptionEn": "Below the last line, the approval bears the name H. van der Meer.",
+              "box": {
+                "x": 52,
+                "y": 81,
+                "w": 41,
+                "h": 6.5
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,202 @@
+# Museum-Grade Bilingual Design System, Visualization Architecture & Security
+
+This handbook codifies the reusable visual design language, multi-view genealogy visualization architecture, source-grounded exploration UX, privacy/authorization model, and embedded AI archivist patterns proven in production. The guiding principle is **one permission-scoped family graph, multiple ways to explore it, and progressively disclosed primary evidence**.
+
+---
+
+## 1. Museum Editorial Design Language
+
+### Aesthetic & Visual Hierarchy
+- **Reference tone:** Calm archival museum book inspired by Rijksmuseum catalogues and classic Dutch book typography. Zero garish gradients, zero emoji icons in UI chrome, generous whitespace, and warm ink shadows (`rgba(28, 26, 23, 0.06–0.10)`) rather than cold neutral grey.
+- **Typography:**
+  - **Editorial serif (`Newsreader`):** Page titles, person names, dates/years, pull-quotes, and historical place essays. Keep titles at weight `400` so scale and whitespace—not heavy bolding—carry the hierarchy.
+  - **Clean geometric sans (`Inter`):** Navigation, filters, tables, metadata, badges, and interactive controls.
+  - **Display serif (`Cormorant Garamond`):** Engraved monograms (when no verified portrait exists) and large documentary film numerals.
+- **Surface & Ink Tokens (Single Source of Truth):**
+  - Store all surface, ink, and branch colors in **one shared token module** consumed by CSS, D3/SVG trees, MapLibre layers, and Canvas/DOM film stages so branch hues never drift across views.
+  - Core surfaces: Warm parchment canvas `#F9F8F4` | Elevated paper cards `#FFFFFF` | Museum linen mat `#F3EFE6` | Hairline border `#E8E5DC` / `#EAE5DA`.
+  - Core inks: Primary ink `#1C1A17` | Secondary ink `#5C5850`.
+  - **WCAG AA Contrast Guardrail:** Muted metadata shades like `#8C867B` (~3.4:1 on `#F9F8F4`) and `#7B756A` (~4.3:1) fail AA for small (`< 14px`) text. Darken small body/meta labels on parchment to `≥ 4.5:1` (e.g. `#666056` or `#5C5850`) and reserve lighter warm greys for non-essential dividers or large display text.
+- **Per-Branch Color System:**
+  - Use muted archival inks strictly as semantic accents (small dots, map markers, card top bands, pale tints), never as garish full-bleed backgrounds. Active UI pills stay warm beige or primary ink.
+  - Example 5-branch palette:
+    - Paternal primary: Warm bronze `#9D7753`
+    - Paternal maternal: Archival sage `#5E8663`
+    - Maternal paternal: Slate blue `#4E7494`
+    - Maternal maternal: Rose-ochre `#A5636E`
+    - Partner / secondary family: Deep teal `#3B7A82`
+    - Fallback for unclassified records: neutral `unassigned` (`#7A7469`) — never silently coerce unknown branches into a real family branch.
+
+---
+
+## 2. Tree Visualization Architecture
+
+Combine three layout engines with two orientations to deliver four complementary views over the same graph. Each view answers a distinct user question:
+
+| View | Primary User Need | Geometry & Visual Implementation |
+|---|---|---|
+| **Vertical Portrait-Card Kwartierstaat** *(Default Pedigree)* | Recognize faces, feel family warmth, and read generations top-to-bottom | Root at bottom, ancestors ascending above. `186 × 178–186px` vertical cards on a subtle dot-grid parchment canvas (`radial-gradient(#D9D3C7 1px, transparent 1px)` at `22px` pitch). Soft branch-tinted header band (`54px`), centered `64px` circular portrait with `3px` white ring + subtle bottom-right play badge (`▶`), serif name (max 2 lines), lifespan / live dynamic age, italic birthplace, and rounded orthogonal connectors. |
+| **Horizontal Pedigree** | Trace a specific ancestral line rapidly across many generations | Root at left, ancestors extending rightward. Compact `210 × 62px` cards, smooth Bézier connectors, and aligned generation columns. |
+| **16-Generation Fan Chart (Waaier)** | Grasp overall breadth, depth, and research completeness at a glance | `228°` radial fan with concentric generation rings, central portrait medallion, and 4 lineage-based color quadrants. Defaults to 16 generations (configurable up to 17 on desktop or via archive metadata); pedigree defaults to 4 generations. |
+| **Descendants (Nazaten)** | Explore how an earlier progenitor's family branched out over centuries | Children ordered by birth year, growing downward or rightward. Partners grouped alongside each person with stacked cards for multiple marriages/relationships. |
+
+### Core Geometry & Interaction Patterns
+1. **Separate Layout from Rendering:** Compute all positions, edges, couple connectors, sibling brackets, generation bands, and bounding boxes in a pure layout module (`buildTreeLayout()` returning `units`, `cells`, `links`, `couples`, `brackets`, `generationLevels`, `bounds`). React stays a thin declarative renderer.
+2. **Account for Actual Occupied Footprints:** D3 tidy-tree separation must measure actual card dimensions, expanded sibling clusters, stacked partner cards, and divorce pills—never assume fixed node width.
+3. **Proportional Fan-Chart Wedge Allocation:** Allocate radial wedge angle from recursive known ancestral-line counts using dampening exponents (`0.5` and `0.75`), while preserving a `24%–76%` minimum/maximum split across the first two levels when both parents exist. This keeps deep, asymmetrically researched branches legible instead of crushing them into 1-degree slivers.
+4. **Adaptive Zoom-Aware Typography:** Dynamically switch fan labels between radial and tangential orientation, progressively abbreviate given names, suppress unreadable micro-labels below threshold, and recalculate label fitting in ~`12%` zoom increments to avoid per-frame layout thrash.
+5. **Cycle-Aware Lineage Highlighting (Pedigree Collapse):** Use cycle-aware DFS to highlight *every* valid ancestral path from the selected person to the root (handling repeated ancestors / *kwartierherhaling*). Descendant mode reverses the traversal; partner relationships provide a fallback. Dim unrelated branches while keeping the selected lineage visible—even extending past the current generation cap.
+6. **Collateral Relatives & Relationship Semantics:**
+   - **On-demand expansion:** Render sibling and additional-children counts as compact pills. Expanding reveals bracket-connected cards while **pinning the originating card's screen coordinates** so the camera never jumps disorientingly.
+   - **Half-siblings:** Draw dashed sibling brackets *only* when recorded parents demonstrably differ—never guess from missing data.
+   - **Partner status:** Distinguish marriages with interlocking golden rings (`⚭`, `#C39B5A`), co-parents with a neutral marker, and divorces/former partners with dashed connectors + explicit `gescheiden` / `divorced` pills.
+7. **Data-Driven Perspective Switching (`meta.rootPresets`):**
+   - Supply localized perspective presets (label, `rootId`, preferred view mode, default generation depth) from archive metadata rather than hardcoding people in frontend code.
+   - Allow promoting *any* person to root in one click. When Descendants mode is opened on a leaf/young person with sparse descendants, proactively suggest earlier progenitors as one-click pivots.
+
+---
+
+## 3. Source-Grounded Exploration UX
+
+Every screen progressively discloses evidence from quick glance to full primary-source inspection:
+
+| Surface | Purpose | Implementation Pattern |
+|---|---|---|
+| **Tree Hover Popover** | Identify a node without losing spatial context | `90ms` mouse-only delay, `304px` card showing portrait, relation to root, lifespan, verification badge, and top 2 prioritized sources. |
+| **Source Hover Popover** | Inspect documentary proof inline | `120ms` delay, `340px` card with document scan thumbnail, archival reference, and embedded PDF preview; also supports keyboard focus. |
+| **Person Drawer** | Investigate a person while keeping the tree visible | Desktop: `430px` inset panel (`16px` outer margin). Mobile: full-screen overlay. Contains biography, relatives, photo gallery, events, sources, qualitative *Zekerheid* card, and quick pivot/film actions. |
+| **Person Full Page (`/persoon/<id>`)** | Read and share a standalone dossier | Canonical `/persoon/<id>` (accepting `/person/<id>` alias). Synced via `history.replaceState` + document `<title>`. Desktop: main editorial article + `320px` metadata sidebar; Mobile: single-column flow. Long timelines group by decade while keeping major life events uncollapsed. |
+
+### Popover & Media Lifecycle Invariants
+- Render popovers via React Portals, measure with `ResizeObserver`, try preferred placement sides, clamp inside viewport bounds, and fall back to pointer coordinates.
+- Disable hover popovers on touch/narrow viewports to prevent sticky-tap traps.
+- Always attach an `AbortController` to PDF/preview fetches and call `URL.revokeObjectURL()` on unmount or target change.
+
+### Rijksmuseum-Grade Artifact Plate Gallery & Swipeable Lightbox
+- **Gallery (`ArtifactsView`):**
+  - Display primary scans uncropped inside a warm linen mat (`aspect-[4/3.6] bg-[#F3EFE6]`) with `object-contain`, generous inner padding, and a soft print drop shadow.
+  - Always use **2 columns on `< 640px`** (never 3 cramped columns), a single horizontally scrollable category chip row on mobile, year pill, and 2-line clamped serif title.
+  - Keep large archives fast with `content-visibility: auto` and 48-item pagination. Bind the page counter to the active filter key so changing filters resets to page 1 without a `useEffect` cascade.
+  - **Cross-filtered facet counts:** Compute each facet's count by applying all *other* active filters so currently selected options never disappear. Pass the *filtered* list into the lightbox so next/previous navigation matches what the user sees.
+- **Full-Screen Lightbox (`ArtifactLightbox`):**
+  - Open **image-first** on `< 1024px` (`showSidebar = window.innerWidth >= 1024`); desktop shows a `390px` details sidebar, mobile shows a `76dvh` rounded-top (`rounded-t-3xl`) bottom sheet with `48px` drag-down-to-close on the sheet header.
+  - Size the plate stage with CSS container queries (`100cqh` / `100cqw`) so the scan always fits cleanly above its caption.
+  - **Interactive Golden Callouts:** Store callout bounding boxes in percentage coordinates inside the *same* transformed wrapper as the image so highlights remain pixel-aligned at any zoom. Clicking a callout smoothly zooms to `clamp(75 / max(w, h), 1.85, 3.2)`, pans using rendered image dimensions, and auto-closes the mobile sheet so it never obscures the highlighted region.
+  - **Touch, Zoom & Click Suppression:** Support `<`/`>` buttons, `ArrowLeft`/`ArrowRight`/`Escape` keys, bottom thumbnail filmstrip, single-finger pan when zoomed, two-finger pinch zoom (anchored to finger midpoint, with bounded pan), and swipe navigation (`> 48px`, `|dx| > 1.2 * |dy|`, `< 1.5s`). Whenever drag exceeds `10px`, or a pinch/swipe occurs, set `suppressClickUntil = now + 450ms` so the browser's synthesized click never accidentally toggles zoom.
+  - **Wheel & Accessibility:** Attach wheel-zoom with a native `{ passive: false }` listener (React's synthetic `onWheel` is passive and ignores `preventDefault()`), and give the lightbox proper `role="dialog"`, `aria-modal="true"`, focus trap, and focus restoration on close.
+
+### Timeline View
+- Combine Period and Branch filters with **AND** logic; a story matches if its own branch *or* any linked person's branch matches. Keep period/era boundaries identical across Timeline and Map via shared config.
+- Resolve card visuals through a deterministic 6-tier fallback chain, always paired with a truthful caption:
+  1. Linked primary scan or artifact thumbnail
+  2. Verified (`status === 'verified'`) portrait of a linked person
+  3. Historical place photograph matched by explicit **`placeId`** (never fragile substring matching)
+  4. Another artifact linked to an involved person
+  5. Place photograph linked to an involved person
+  6. Branch setting image (captioned with the actual place/subject, never mislabelled with a bare branch name)
+
+### MapLibre GL JS v6 + OpenFreeMap WebGL Cartography
+- **Zero-Key Vector Setup:**
+  - Bind Vite's emitted module worker explicitly before instantiating any map:
+    ```ts
+    import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
+    maplibregl.setWorkerUrl(maplibreWorkerUrl);
+    ```
+  - Use free, zero-API-key **OpenFreeMap** vector styles (`https://tiles.openfreemap.org/styles/positron` with a subtle warm sepia canvas filter for *Archival* mode; `https://tiles.openfreemap.org/styles/liberty` for *Topographic* mode) with verified `['Noto Sans Bold']` glyphs. Avoid anonymous raster tile hosts.
+  - Sum per-place record counts inside clusters via MapLibre `clusterProperties`.
+- **Safe Style Switching:** Increment a `styleGen` ref on every `setStyle()` call, ignore stale `style.load` callbacks from earlier generations, reattach idempotent sources/layers from a `latestDataRef` (never stale closure state), and handle `error` events so `mapReady` never deadlocks if a tile style request fails.
+- **Preventing Cross-Branch Leaks on Shared Places (Critical!):**
+  When two family branches share a major city (e.g., Amsterdam or The Hague), naive place records leak Branch B's stories, photos, and counts into a Branch A viewer's map. Prevent this systematically:
+  1. Store branch-scoped data in the schema (`histories[branchId]`, and tag every place event, artifact, and hero image with `branchIds[]`).
+  2. Derive place branch membership from residents' branches, excluding any shared modern "core" household node so it doesn't artificially merge unrelated ancestral towns.
+  3. Scope marker counts, marker colors, hover summaries, hero images, artifacts, and people lists to the active branch filter—offering an explicit `"+N from other branches"` toggle only when the viewer is authorized for those branches.
+  4. Never synthesize a branch summary from a *search-filtered* people list (typing in the drawer's search box must not rewrite the place essay).
+  5. Close the Place Detail drawer automatically if the active place leaves the current filter, and always enforce branch authorization on the server first.
+- **Mobile & Fallback:** Frame national overview cleanly (`zoom ~6.05` on `< 640px`), expose branch/style/route/era controls on mobile, open Place Detail as a draggable bottom sheet (`top-14 inset-x-0 bottom-0`) sharing the lightbox's drag-to-close component, and provide a searchable place-list fallback if WebGL initialization fails.
+
+### Qualitative *Zekerheid* (Confidence) Cards
+Compute deterministic Bayesian posterior scores (`0–100`) under the hood, but **never display false-precision percentages** (`98.4%`) on person cards. Map scores to 4 clear qualitative tiers:
+
+| Internal Score | NL Label | EN Label | Color Token | Category Bar |
+|---|---|---|---|---:|
+| `≥ 95` | **Zeer hoog** | **Very high** | `#2E6254` (deep archival green) | `96%` |
+| `85–94` | **Hoog** | **High** | `#3B7A82` (teal) | `78%` |
+| `68–84` | **Gemiddeld** | **Medium** | `#9E783B` (warm ochre) | `55%` |
+| `< 68` | **Laag** | **Low** | `#A0523D` (muted terracotta) | `28%` |
+
+- Title the expandable card **`Zekerheid`** / **`Confidence`** (avoid intimidating jargon like *Probabilistische zekerheid*).
+- Clicking expands the plain-language assessment summary, passed/failed verification factors (primary civil/church acts, independent archive corroboration, biological/chronological sanity), and explicit caveats (e.g., legal recognition, patronymic ambiguity). Pair with distinct verification badges separating primary evidence, family records, probable compilations, and unresolved links.
+
+### Supporting Exploration Surfaces
+- **Command Search (`Cmd/Ctrl+K`):** Autofocus modal with `Escape` dismissal returning bounded results grouped by People, Artifacts, Places, and Stories.
+- **Editorial Chronicle (`SummaryView`):** Chaptered narrative overview with sticky horizontal chapter pills on mobile, fixed left chapter rail + `660px` reading column on desktop, searchable source collections, and an explicit **Research Gaps** section.
+
+---
+
+## 4. Bilingual Architecture, Defensive React & Responsive Invariants
+
+### Bilingual (`NL` / `EN`) Architecture
+- A root `LanguageProvider` owns `lang`, `setLang`, `toggleLang`, and `t(nl, en)`, synchronizing `<html lang={lang}>`.
+- Resolution order: URL query param (`?lang=`) → `localStorage` → default (`nl`).
+- Data field helper `pickLang(obj, baseKey, lang)` resolves: requested localized field (`summaryEn`/`summaryNl`) → generic field (`summary`) → alternate language → `""`.
+- Centralize all UI labels, event types, categories, branch names, and tree tooltips in shared dictionaries so no hardcoded untranslated strings leak into SVG or canvas layers.
+
+### Defensive React Patterns
+- **Null-safe collections everywhere:** Always guard optional arrays (`(person.events ?? []).map(...)`, `Array.isArray(val)`) because partial or branch-filtered archives legitimately omit empty arrays.
+- **O(1) lookups:** Precompute `useMemo(() => new Map(people.map(p => [p.id, p])), [people])` rather than linear `.find()` inside render loops.
+- **Deduplication & cleanup:** Deduplicate merged people/sources/events via `Set`/`Map`, filter dangling IDs after branch filtering with `.filter(Boolean)`, and cancel in-flight fetches with `AbortController`.
+- **URL Sanitization (`safeHref`):** Restrict clickable links (especially in AI-generated responses or external citations) to root-relative paths (`/persoon/...`, `/sources/...`) or verified `https://` URLs, rejecting `javascript:`, `data:`, and control characters.
+
+### Mobile (`360–390px`) vs Desktop (`1440px`) Responsive Rules
+
+| Element | Mobile (`360–390px`) | Desktop (`1440px`) |
+|---|---|---|
+| **Header & Switchers** | Compact brand switcher + single `NL`/`EN` toggle (`< sm`); move About into Profile menu. View-mode switchers sit on a dedicated second row (`top-[58px]`) so they never collide with account emails. | Segmented `NL \| EN` toggle (`sm+`). View-mode switchers lift to `xl:top-4` only when wide enough to clear long emails. |
+| **Navigation & Tree Controls** | Centered, horizontally scrollable nav bar; compact tree controls on a second row above nav. | Bottom-left floating navigation; independent bottom-right tree controls. |
+| **Tree Camera Framing** | Minimum initial scale `0.60`, prioritizing root visibility. | Minimum initial scale `0.72`, reserving `446px` horizontal inset when Person Drawer is open. |
+| **Person Pills** | Always single-line: `inline-flex max-w-full items-center gap-2` with `<PersonAvatar />` + `<span className="truncate whitespace-nowrap">` — never 2-line clipped chips. | Same single-line invariant. |
+| **Inputs & Overlays** | Minimum `16px` font size on inputs (prevents iOS Safari auto-zoom); full-screen Person Drawer & `100dvh` AI assistant. | `430px` Person Drawer; floating `440px` AI panel (expandable to `540px`). |
+
+---
+
+## 5. Living-Person Privacy & Tree-Scoped Auth (Cloudflare Workers)
+
+### Living-Person Web Rules
+- Retain `birthDate` for living relatives *only* to compute live age dynamically (`formatDynamicAge`) without baking stale ages into static JSON.
+- **Never** publish private speeches, funeral cards containing living home addresses or phone numbers, chat excerpts/group names, internal research notes on living people, or sensitive remarks to the web app. Keep raw private family material exclusively in the personal encrypted vault/OneDrive.
+
+### Neutral Branded Auth & Fail-Closed Proxy Architecture
+```text
+Neutral /login (zero family names or branch data exposed)
+    ├── Google OAuth 2.0 + PKCE (verified email + allowlisted membership)
+    └── Resend Email Code (6-digit code, 15m TTL, 5 attempts, resend cooldown, uniform response)
+                 ↓
+    Signed Session Cookie (Secure, HttpOnly, SameSite=Lax)
+                 ↓
+    Live Membership Lookup → allowedTrees[] (D1 primary + KV fallback overlay)
+                 ├── /api/archive  → filterArchiveForTrees() (strips unauthorized nodes, edges, presets, stats)
+                 ├── /portraits/*, /photos/*, /artifacts/*, /places/*, /sources/*, /documents/*
+                 │                 → fail-closed asset-scopes.json check (403 on missing/unmatched)
+                 └── /api/chat     → permission-scoped graph + D1 FTS5 retrieval
+```
+
+- **Neutral Login Screen:** `/login` uses generic archival branding and never leaks surnames, branch titles, or counts before authentication. Archive titles and `rootPresets` load only from the authenticated payload.
+- **Graph-Wide Filtering (`filterArchiveForTrees`):** Filter people by `allowedTrees`, then prune dependent stories, artifacts, places, and **dangling relationship IDs** (parents/spouses/children outside permitted trees), scope `rootPresets`, recalculate summary counts, and explicitly strip any inherited metadata fields rather than blindly object-spreading unfiltered parent objects.
+- **Fail-Closed Private Asset Proxy:** Block direct `/data/*` access outright. For non-admin sessions, every protected asset path must exist in `asset-scopes.json` with a non-empty intersection against the viewer's `allowedTrees`; missing or empty mappings return `403`.
+- **D1 Quota Resilience:** Store memberships and source indexes in D1, backed by a KV overlay + protected admin roster so logins and permission updates survive D1 free-tier read/write limits.
+- **Post-Deploy Verification:** Always assert live HTTP codes after deploy: `200` on `/login`, and `302`/`401` (unauthenticated) on `/`, `/api/archive`, `/portraits/*`, `/places/*`, `/sources/*`, and `/assets/*`.
+
+---
+
+## 6. Embedded AI Family Archivist Widget
+
+Embed an archive-grounded conversational assistant that respects the exact same `allowedTrees` boundary and makes every retrieval step transparent:
+
+| Capability | Proven Engineering Pattern |
+|---|---|
+| **Context Awareness** | Pass `selectedPersonId`, `lang`, viewer identity, and server-verified `allowedTrees` with each query. |
+| **Chat History** | Persist per-user conversations in D1 (e.g., last 30 threads, 60 messages/thread). Partition any browser `localStorage` cache **by authenticated viewer ID** so shared devices never leak threads across accounts. |
+| **Voice I/O** | Use browser `SpeechRecognition` with automatic fallback to `MediaRecorder` + server transcription. Output via language-aware speech synthesis with spoken-text cleanup (stripping markdown/citations) and optional hands-free follow-up listening. Request shorter, natural phrasing in voice mode. |
+| **Visible Tool-Call Steps (SSE)** | Stream Server-Sent Events showing real server-orchestrated retrieval stages (running → completed, hit counts, elapsed ms) in a collapsible trace above the answer. |
+| **Strict Archive Grounding** | 1. Search permission-filtered compiled family graph (boosting exact name hits and `selectedPersonId`).<br>2. Query scoped D1 FTS5 document/transcript chunks ranked by BM25 (top ~7 chunks).<br>3. Rank linked stories, places, artifacts, and dossiers.<br>4. Cap assembled context (~22,000 chars) and return up to 8 deduplicated evidence chips. Surface FTS5 errors explicitly rather than silently reporting zero matches. |
+| **In-App Deep-Link Tokens** | Emit structured tokens in assistant answers (validated through `safeHref()`) that open the referenced person, artifact, or story film directly inside the app. |

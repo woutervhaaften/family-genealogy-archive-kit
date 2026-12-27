@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="name">
+  <title id="name">Archivaris · A</title>
+  <circle cx="64" cy="64" r="64" fill="#1B433B"/>
+  <g fill="none" stroke="#C4A470">
+    <circle cx="64" cy="64" r="58" stroke-width="1.8"/>
+    <circle cx="64" cy="64" r="53" stroke-width=".7"/>
+    <path d="M64 12v15M56 20h16M64 103v13M57 110h14M11 64h9M108 64h9" stroke-width="1.6"/>
+  </g>
+  <path fill="#C4A470" d="M64 10l2 8 6 2-6 2-2 7-2-7-6-2 6-2zM64 104l4 6-4 6-4-6z"/>
+  <path aria-label="A" fill="#F9F8F4" fill-rule="evenodd" d="M31 94v-3q7 0 10-8l20-51h3l22 54q2 5 9 5v3H68v-3q9 0 7-6l-5-13H49l-5 13q-2 6 8 6v3zm20-26h17l-9-23z"/>
+  <path fill="#F9F8F4" d="M80 68q-1-20 21-33l-4 14-8 5 7-2q-4 12-16 16"/>
+  <path fill="none" stroke="#1B433B" stroke-width="1.5" d="M79 70l16-25"/>
+  <path fill="none" stroke="#C4A470" stroke-width="1.6" d="M77 73l11-18"/>
+</svg>

@@ -1,0 +1,151 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg-parchment: #F9F8F4;
+    --surface-paper: #FFFFFF;
+    --surface-subtle: #F2F0E9;
+    --ink-primary: #1C1A17;
+    --ink-secondary: #5C5850;
+    --ink-muted: #8C867B;
+    --border-hairline: #E8E5DC;
+    --accent-teal: #3B7A82;
+    --accent-terracotta: #8C5E3C;
+    --quad-van-der-meer: #BDD0C8;
+    --quad-bakker: #DFCDBB;
+    --quad-de-vries: #C2CEDE;
+    --quad-jansen: #DFC4C6;
+  }
+
+  html, body, #root {
+    height: 100%;
+    margin: 0;
+    background-color: var(--bg-parchment);
+    color: var(--ink-primary);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+}
+
+.font-serif-display {
+  font-family: 'Cormorant Garamond', Georgia, serif;
+}
+
+.font-serif-editorial {
+  font-family: 'Newsreader', Georgia, serif;
+}
+
+/* Subtle archival scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(92, 88, 80, 0.22);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(92, 88, 80, 0.38);
+}
+
+/* Swipeable horizontal chip bars without a visible scrollbar */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.pill-shadow {
+  box-shadow: 0 2px 12px rgba(28, 25, 20, 0.06), 0 0 0 1px rgba(28, 25, 20, 0.06);
+}
+
+.drawer-shadow {
+  box-shadow: -8px 0 32px rgba(28, 25, 20, 0.09), 0 0 0 1px rgba(28, 25, 20, 0.06);
+}
+
+.card-shadow {
+  box-shadow: 0 6px 24px rgba(28, 25, 20, 0.10), 0 1px 3px rgba(28, 25, 20, 0.08);
+}
+
+/* Museum-grade warm parchment cartography polish for MapLibre GL JS */
+.maplibregl-map {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+.maplibregl-canvas-warm .maplibregl-canvas {
+  filter: sepia(14%) saturate(92%) brightness(101%) contrast(98%);
+}
+.maplibregl-ctrl-bottom-right {
+  bottom: 120px !important;
+  right: 12px !important;
+  z-index: 5 !important;
+}
+@media (min-width: 640px) {
+  .maplibregl-ctrl-bottom-right {
+    bottom: 62px !important;
+    right: 16px !important;
+  }
+}
+.maplibregl-ctrl-attrib {
+  background: rgba(249, 248, 244, 0.82) !important;
+  backdrop-filter: blur(6px);
+  border-radius: 999px !important;
+  font-size: 10px !important;
+  color: #7B756A !important;
+  padding: 2px 10px !important;
+  margin: 0 !important;
+}
+.maplibregl-ctrl-attrib a {
+  color: #5C5850 !important;
+}
+.maplibregl-popup-content {
+  border-radius: 14px !important;
+  padding: 10px 14px !important;
+  box-shadow: 0 10px 30px rgba(28, 25, 20, 0.14), 0 0 0 1px rgba(28, 25, 20, 0.06) !important;
+  background: rgba(255, 255, 255, 0.96) !important;
+  backdrop-filter: blur(8px);
+}
+.maplibregl-popup-tip {
+  border-top-color: rgba(255, 255, 255, 0.96) !important;
+}
+
+/* Museum dot-grid canvas & portrait-card pedigree interactions */
+.pedigree-dot-grid {
+  background-color: #F9F8F4;
+  background-image: radial-gradient(rgba(154, 145, 130, 0.30) 1.05px, transparent 1.05px);
+  background-size: 22px 22px;
+}
+
+.portrait-card-shell {
+  filter: drop-shadow(0 5px 14px rgba(28, 25, 20, 0.065));
+  transition: filter 180ms ease;
+}
+.portrait-card:hover .portrait-card-shell,
+.portrait-card[data-selected="true"] .portrait-card-shell {
+  filter: drop-shadow(0 8px 20px rgba(34, 82, 78, 0.14));
+}
+
+.portrait-card-border {
+  transition: stroke 160ms ease, stroke-width 160ms ease;
+}
+.portrait-card:hover .portrait-card-border {
+  stroke: #265D5A;
+  stroke-width: 2;
+}
+
+.watch-story-pill {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(4px);
+  transition: opacity 170ms ease, transform 170ms ease;
+}
+.portrait-card:hover .watch-story-pill,
+.portrait-card[data-selected="true"] .watch-story-pill,
+.portrait-card:focus-within .watch-story-pill {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}

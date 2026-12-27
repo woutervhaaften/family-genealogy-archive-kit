@@ -1,0 +1,131 @@
+# Original-Institution Source Resolution, Archival Storage & Visual QA Pipeline
+
+This reference defines the end-to-end evidence preservation pipeline for a private family genealogy archive: resolving every discovery record to its **original holding institution**, archiving self-contained local copies for every citation, enforcing byte-level and visual quality gates on downloaded scans and portraits, and mirroring verified evidence to a private OneDrive/SharePoint vault.
+
+---
+
+## 1. The Zero-Aggregator Invariant (All Three Surfaces)
+
+Genealogical aggregators (`openarchieven.nl`, `api.openarch.nl`, `geneanet.org`, `opendata.archieven.nl`) are **discovery indexes, never final citations**. Every compiled archive must enforce the Zero-Aggregator Invariant across **all three citation surfaces**:
+
+| Surface | Required State | Cross-Index Handling |
+|---|---|---|
+| `source.url` (and `footnotes[].url`) | Must point to the **original holding institution** permalink (or a local `/documents/...` path for family-owned records, or `null` if genuinely unresolved). Zero aggregator hostnames permitted. | Store the original aggregator URL only in the archival manifest (`openArchUrl`) for auditability. |
+| `artifact.sourceUrl` | Promoted archival scans and wave-ingested media must inherit the cleaned institutional `source.url` — never an aggregator URL. | Never copy an aggregator URL onto an artifact record. |
+| `source.repository` & `source.reference` | `source.repository` displays **only** the original holding institution (e.g., `Haags Gemeentearchief`, `Stadsarchief Amsterdam`, `AlleFriezen / Tresoar`, `Regionaal Archief Dordrecht`). Strip all aggregator suffixes such as `(via OpenArchieven)`, `via Open Archieven`, `(OpenArchieven)`, or `Geneanet`. | Preserve deterministic cross-index provenance strictly as a structured tag inside `source.reference` (e.g., `HGA akte 142 · OA-index: hga:<record_id>`), never as the repository name or URL. |
+
+### Hardening Rule: Never Fake Resolution
+- If a record cannot be resolved to a real holding-institution permalink, **never** silently substitute a generic institution homepage or a default National Archives URL just to pass a string check.
+- Set `source.url = null`, record `resolutionMethod = "unresolved-no-institution-link"`, and surface it in the build's unresolved-sources report until resolved.
+- Enforce the final Zero-Aggregator gate with explicit Python exceptions (`ValueError` / `RuntimeError`) — never bare `assert`, which `python -O` disables.
+
+---
+
+## 2. Resolving OpenArchieven Records to Holding Institutions
+
+Each OpenArchieven record (`archive=<code>&identifier=<id>`) exposes structured A2A JSON via `api.openarch.nl/1.0/records/show.json`.
+
+### 2.1 Cache-First Lookup & Polite Pacing (`load_a2a`)
+Check local caches in strict order before hitting the live API:
+1. `<cache_dir>/<source_id>.json`
+2. Prebuilt `(archive_code, record_id)` lookup index
+3. `<cache_dir>/oa-<code>-<record_id>.json`
+4. Live API fetch (never fuzzy-scan arbitrary JSON files by GUID substring, which can return a different record that merely mentions the GUID).
+
+Use per-record locks plus a global adaptive pacing lock (default 6 workers):
+- **Initial interval:** `0.55 s` (floor `0.45 s`, tightened by `× 0.96` on success).
+- **HTTP 429 backoff:** increase interval by `+0.35 s` (ceiling `2.0 s`), sleep `min(18, 2.5 × attempt)` seconds, up to 4 attempts (`25 s` timeout).
+- **Network errors:** sleep `min(6, 1.5 × attempt)` seconds; raise non-retryable HTTP errors immediately.
+
+### 2.2 Institutional URL Priority Chain
+1. **Priority 1 — Direct institutional URI inside A2A JSON (`direct_institution_urls`):**
+   Walk every URL under `a2a_Source`, drop aggregator hosts (`openarch.nl`, `openarchieven.nl`, `opendata.archieven.nl`), and select the lowest-ranked candidate:
+   - Rank `0`: `a2a_SourceDigitalOriginal`
+   - Rank `1`: `a2a_UriViewer`
+   - Rank `2`: `a2a_Uri` (note: check `a2a_UriPreview` explicitly before `a2a_Uri` so preview URLs do not score as full viewer URLs)
+   - Rank `8`: any other institutional URI key
+   - Penalties: `+6` for thumbnail/preview/`info.json` URLs; `+3` for raw `/download/`, `/imageserver/`, `/httphandler/` endpoints.
+2. **Priority 2 — Verified archive-code institutional resolvers (`build_institution_url`):**
+   When A2A omits a direct link (or the API is temporarily unavailable), resolve via live-verified institutional permalink templates (36 Dutch archive codes):
+   - **Persistent handles (strip hyphens from GUID):**
+     - `hga` (Haags Gemeentearchief): `https://hdl.handle.net/21.12124/<GUID_NO_HYPHENS>`
+     - `nha` (Noord-Hollands Archief): `https://hdl.handle.net/21.12102/<GUID_NO_HYPHENS>`
+     - `srt` (Stadsarchief Rotterdam): `https://hdl.handle.net/21.12133/<GUID_NO_HYPHENS>`
+   - **Institutional permalinks / collection pages (strip hyphens where required):**
+     - `gld` (Gelders Archief): `https://permalink.geldersarchief.nl/<GUID_NO_HYPHENS>`
+     - `hua` (Het Utrechts Archief): `https://hetutrechtsarchief.nl/collectie/<GUID_NO_HYPHENS>`
+     - `hco` (Collectie Overijssel): `https://proxy.archieven.nl/141/<GUID_NO_HYPHENS>` (or direct `collectieoverijssel.nl` URI)
+     - `rad` (Regionaal Archief Dordrecht): `regionaalarchiefdordrecht.nl` URI from A2A (`mivast=46`)
+   - **Institutional deed pages (keep hyphens):**
+     - `saa` (Stadsarchief Amsterdam): `https://archief.amsterdam/indexen/deeds/<GUID>`
+     - `frl` (AlleFriezen / Tresoar): `https://allefriezen.nl/zoeken/deeds/<GUID>`
+     - `haw` (Historisch Archief Westland): `https://historischarchiefwestland-bronnen.nl/voorouders/deeds/<GUID>`
+     - `wba` (West-Brabants Archief): `https://westbrabantsarchief.nl/collectie/voorouders/deeds/<GUID>`
+     - `ade` (Stadsarchief Delft), `bhi` (BHIC), `dar` (Drents Archief), `elo` (Erfgoed Leiden), `rat` (Regionaal Archief Tilburg), `smh` (Streekarchief Midden-Holland): respective `/deeds/<GUID>` or institutional viewer URLs.
+3. **Redirect preservation:** For standard web pages, record the final resolved redirect URL — **except** for persistent resolvers (`hdl.handle.net`, `permalink.geldersarchief.nl`, `resolver.kb.nl`), which must stay in their canonical persistent form.
+4. **Provenance tag:** Record `resolutionMethod` (`a2a:<key>`, `builder:<code>`, `builder-after-api-error:<code>`, `direct-persistent-handle+a2a`, `direct`, `local`, `unresolved-no-institution-link`) in the manifest.
+
+---
+
+## 3. Local Archival Preservation (Dual-Link Evidence Model)
+
+Every external citation in the web app should offer **two links**:
+1. **"Open holding institution"** (`source.url`) — live authoritative record at the archive.
+2. **"Local archived copy"** (`source.archivedCopyUrl`) — self-contained, zero-tracker snapshot inside the authenticated app, guaranteeing survival against link rot.
+
+### 3.1 Storage Layout by Source Type
+
+| Source Type | Local Archival Artifacts | Handling Rules |
+|---|---|---|
+| **A2A civil & church records** | `raw-archive/downloaded-sources-json/<slug>.json`<br>`public/sources/<slug>.html`<br>`public/sources/scans/<slug>-<sha10>.<ext>` | Render a self-contained, script-free HTML evidence sheet (`noindex, nofollow`) showing holding institution, direct URL, event/date/place/act number, structured table of persons/roles/ages/occupations/witnesses, embedded scan preview (if downloaded), raw A2A JSON excerpt, original-bytes SHA-256, and archival timestamp. |
+| **Delpher / KB newspapers** | `public/sources/<slug>.html`<br>`public/artifacts/<slug>.<ext>` (for verified clippings) | Fetch OCR text via `resolver.kb.nl/resolve?urn=<urn>:ocr` (or regional newspaper APIs) and render a clean archival clipping HTML sheet with persistent KB URN and article metadata. |
+| **Museums, monuments, biographies, Wikipedia** | `public/sources/<slug>.html` | Fetch metadata (title, description, clean extracted text blocks) into a clean archival HTML sheet. |
+| **Research-wave images & PDFs** | `public/artifacts/<filename>`<br>`public/documents/dossiers/<filename>.pdf` | Copy verified media after passing the deduplication, decode, and visual QA gates (§4). |
+
+- **Slug normalization:** Replace `[^A-Za-z0-9._-]+` with `_`, cap at 140 characters, and keep deterministic 1-to-1 mapping back to `source.id` so scan promotion never silently drops a renamed slug.
+- **Bot / Cloudflare protection:** Never bypass CAPTCHA, Turnstile, or proof-of-work challenges. Detect HTTP error responses **and** HTTP 200 interstitial/challenge pages (e.g., `"Just a moment..."`, `"cf-browser-verification"`) and mark them `archived-with-warning` / `blocked-by-bot-gate` rather than saving error pages as valid evidence. Support `--resume` to retry transient warnings.
+- **Checksums & atomic manifest:** Store **both** `originalSha256` (hash of the raw upstream JSON/image/text bytes, stable across re-renders) and `sheetSha256` (hash of the generated HTML sheet). Checkpoint the manifest (`research/19-original-sources-manifest.json`) atomically via temp-file + rename every 200 records.
+- **D1 & OneDrive wiring:** Emit `archivedCopyUrl` into `public/data/archive.json`, register every `/sources/*` and `/sources/scans/*` path in `public/data/asset-scopes.json`, seed Cloudflare D1 `source_documents` (`migrations/0002_seed_sources.sql`), and mirror every sheet + raw scan into the private OneDrive/SharePoint vault (using identical canonical filenames so D1 `onedrive_rel_path` matches the actual vault path).
+
+---
+
+## 4. Mandatory Media Integrity, Deduplication & Visual QA Gate
+
+Never integrate downloaded archival scans, newspaper clippings, historical engravings, or portraits blindly into `public/artifacts/`. Every batch must pass **all four gates** before compilation:
+
+### Gate 1 — Byte Size, Magic Bytes & Full Decode (`PIL Image.load()`)
+- Reject files `< 15 KB` (or `< 5 KB` only for explicitly tiny verified stamps/thumbnails) and reject oversized raw dumps (`> 4 MiB` before archival resizing).
+- Verify true binary magic bytes (`\xff\xd8\xff` JPEG, `\x89PNG\r\n\x1a\n` PNG, `RIFF....WEBP` WebP, `%PDF-` PDF) — never trust HTTP `Content-Type` alone.
+- Open every raster image with Pillow and call **`img.load()`** (not just `Image.open()`, which is lazy) to catch truncated JPEGs and corrupt scans that pass header checks.
+
+### Gate 2 — Exact & Content Deduplication
+- Compute **MD5/SHA-256 byte hashes** of every candidate file against all existing files in `public/artifacts/` and `public/sources/scans/` to block exact byte duplicates across iterative research waves.
+- Reject known institutional placeholder images (e.g., *"Digitalisering volgt nog"*, *"Geen afbeelding beschikbaar"*, blank microfilm frames) via a maintained blocklist of placeholder hashes / perceptual hashes.
+
+### Gate 3 — Newspaper Front-Page Masthead & Wrong-Crop Trap Check
+- Digital newspaper resolvers (Delpher, regional `courant.nu` archives) frequently return **page 1 (the front-page masthead)** when queried by issue URN instead of article/page URN.
+- Verify that the downloaded scan's page number matches the cited article page and that the target surname/announcement is actually visible on the cropped scan.
+
+### Gate 4 — Labelled Visual QA Contact-Sheet Review (`≤ 1200 px`, `≤ 6–8` tiles)
+- Before integrating any new wave of scans, clippings, paintings, or place photos, render **labelled contact sheets** (`≤ 6–8` tiles per sheet, `≤ 1200 px` wide, filename + target person/year printed under each tile).
+- Visually inspect **every single tile** via `read_file`.
+- Exclude same-page content duplicates, front-page mastheads, wrong crops, corrupt/blank scans, placeholders, and **unproven namesakes** in an explicit structured exclusion manifest (`skip_media_basenames` or `{sha256, basename, reason, reviewer, date}` with standardized reasons: `duplicate`, `truncated`, `placeholder`, `wrong_page`, `unproven_namesake`).
+
+---
+
+## 5. Archival Scan Promotion & Portrait Provenance Gate
+
+### 5.1 Promoting Downloaded Scans into *Archiefstukken* (`promote_archival_scans.py`)
+After institutional URL rewriting and portrait provenance tagging, promote verified scans from `public/sources/scans/` into the gallery catalog:
+1. Index every `source_id` to its linked people and branches (via both `person.sourceIds` and `events[].sourceIds`).
+2. Assign `tier: "curated"` only to human/wave-curated artifacts (never re-tag previously promoted `tier: "scan"` records on idempotent reruns).
+3. Match scan files cleanly to their parent `source` (support `.jpg`, `.jpeg`, `.png`, `.webp`) and inherit `source.url` (original institution) and `source.repository` (never fall back to missing field names like `institution`).
+4. **Privacy & orphan guardrail:** Skip any scan with **zero linked people** (prevents stray/unverified files from leaking into the gallery), and strip living-person IDs from public scan summaries unless explicitly authorized.
+5. Assign deterministic unique IDs (`scan-<source_id>` or `scan-<source_id>-<idx>` when a source has multiple scan pages) and validate categories against the explicit allowlist (avoid naive substring classifiers where e.g. `kamp` falsely matches *Kampen* or `boek` falsely matches baptism registers).
+
+### 5.2 Strict Portrait Provenance Gate (`apply_portrait_provenance.py`)
+Every `person.portrait` must carry a structured `portraitProvenance` object (`status`: `"verified"` | `"inferred"`, `basisNl`/`basisEn`, `sourceNl`/`sourceEn`, optional `sourceUrl`, `year`):
+- **`verified` requires ALL three:** an exact `person_id` match (never substring name matching, which collides on namesakes), a non-empty identity basis (explicit book-plate caption, archive inventory caption, or verified family album label), and a source citation.
+- **Uncaptioned or ambiguous photos:** Never assign an unlabeled vintage photo to `person.portrait`. Set `person.portrait = null`, keep the scan honestly in *Archiefstukken* labeled *"identiteit nog te bevestigen / identity awaiting confirmation"*, and ensure the vault exporter does not re-file the withdrawn image under that person's name.
+- **No PII in code:** Store any hand-curated family photo provenance mappings in a private gitignored/vault JSON file rather than hard-coding living-person metadata in Python source files.
+- **Compile-time check:** Assert that every non-null `person.portrait` has a non-empty `portraitProvenance` object and exists on disk.

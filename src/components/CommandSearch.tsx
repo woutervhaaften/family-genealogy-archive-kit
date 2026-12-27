@@ -1,0 +1,287 @@
+import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { Search, User, FileText, MapPin, BookOpen, X } from 'lucide-react';
+import { FamilyArchiveDataset, Person } from '../types/genealogy';
+import { formatLifespanWithAge, getBranchColor, getInitials } from '../utils/treeLayout';
+import { pickLang, translateArtifactCategory, useLanguage } from '../utils/i18n';
+import { formatRecordDate, localizePlace, PersonAvatar, personName } from './PersonDrawer';
+import { HoverPreviewCard } from './chat/HoverPreviewCard';
+import { ArchiveLookupContext } from './chat/types';
+
+interface CommandSearchProps {
+  dataset: FamilyArchiveDataset;
+  onClose: () => void;
+  onSelectPerson: (id: string) => void;
+  onOpenArtifact: (id: string) => void;
+  onJumpToTab: (tab: 'tree' | 'artifacts' | 'timeline' | 'places' | 'summary') => void;
+}
+
+const hasVerifiedPortrait = (p: Person) =>
+  Boolean(p.portrait) && (!p.portraitProvenance || p.portraitProvenance.status === 'verified');
+
+export const CommandSearch: React.FC<CommandSearchProps> = ({
+  dataset,
+  onClose,
+  onSelectPerson,
+  onOpenArtifact,
+  onJumpToTab,
+}) => {
+  const { lang, t } = useLanguage();
+  const [q, setQ] = useState('');
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const archiveLookup = useMemo<ArchiveLookupContext>(() => {
+    const peopleById = new Map(dataset.people.map((p) => [p.id, p]));
+    const artifactsById = new Map(dataset.artifacts.map((a) => [a.id, a]));
+    const sourcesById = new Map(dataset.sources.map((s) => [s.id, s]));
+    const pdfs = dataset.pdfDossiers ?? [];
+    const pdfDossiersById = new Map(pdfs.map((d) => [d.id, d]));
+    const pdfDossiersByUrl = new Map(pdfs.map((d) => [d.pdfUrl, d]));
+    const artifactsByUrl = new Map<string, (typeof dataset.artifacts)[number]>();
+    for (const a of dataset.artifacts) {
+      if (a.sourceUrl) artifactsByUrl.set(a.sourceUrl, a);
+      if (a.archivedCopyUrl) artifactsByUrl.set(a.archivedCopyUrl, a);
+    }
+    return {
+      peopleById,
+      artifactsById,
+      sourcesById,
+      pdfDossiersById,
+      pdfDossiersByUrl,
+      artifactsByUrl,
+    };
+  }, [dataset]);
+
+  const results = useMemo(() => {
+    const term = q.trim().toLowerCase();
+    if (!term) {
+      return {
+        people: dataset.people.filter((p) => p.bio.length > 40).slice(0, 6),
+        artifacts: dataset.artifacts.slice(0, 4),
+        places: dataset.places.slice(0, 4),
+        stories: dataset.stories.slice(0, 3),
+      };
+    }
+    return {
+      people: dataset.people
+        .filter((p) =>
+          `${p.displayName} ${p.maidenName || ''} ${p.birthPlace || ''} ${p.deathPlace || ''} ${p.occupation || ''} ${p.occupationNl || ''} ${p.birthYear || ''} ${p.bio} ${p.bioNl || ''}`
+            .toLowerCase()
+            .includes(term)
+        )
+        .slice(0, 10),
+      artifacts: dataset.artifacts
+        .filter((a) =>
+          `${a.title} ${a.titleNl || ''} ${a.titleEn || ''} ${a.date} ${formatRecordDate(a.date, lang)} ${a.summary} ${a.summaryNl || ''} ${a.archiveSource}`
+            .toLowerCase()
+            .includes(term)
+        )
+        .slice(0, 6),
+      places: dataset.places
+        .filter((pl) => `${pl.name} ${pl.nameNl || ''} ${pl.region} ${pl.country}`.toLowerCase().includes(term))
+        .slice(0, 5),
+      stories: dataset.stories
+        .filter((s) => `${s.title} ${s.titleNl || ''} ${s.summary} ${s.summaryNl || ''} ${s.yearLabel}`.toLowerCase().includes(term))
+        .slice(0, 5),
+    };
+  }, [q, dataset, lang]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/25 p-3 pt-[8vh] backdrop-blur-[2px] sm:p-6 sm:pt-[12vh]"
+      onClick={onClose}
+    >
+      <div
+        className="pill-shadow flex max-h-[80dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl bg-white"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center gap-3 border-b border-[#ECE8DF] py-2 pr-2 pl-4 sm:py-2.5">
+          <Search className="h-4 w-4 shrink-0 text-[#8C867B]" />
+          <input
+            ref={inputRef}
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder={t('Zoek op naam, jaar of plaats, zoals De Vries, 1954 of Haarlem…', 'Search by name, year or place, such as De Vries, 1954 or Haarlem…')}
+            className="min-w-0 flex-1 bg-transparent py-1.5 text-base text-ellipsis text-[#1C1A17] placeholder:text-[#9A958A] focus:outline-none sm:text-sm"
+          />
+          <button
+            onClick={onClose}
+            aria-label={t('Sluiten', 'Close')}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#8C867B] hover:bg-[#F2F0E9] hover:text-[#1C1A17] sm:h-8 sm:w-8"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 space-y-5 overflow-y-auto overscroll-contain p-2.5 pt-4 sm:p-4">
+          {results.people.length > 0 && (
+            <div>
+              <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[10px] font-semibold tracking-wider text-[#8C867B] uppercase">
+                <User className="h-3 w-3" /> {t('Personen', 'People')} ({results.people.length})
+              </div>
+              <div className="space-y-0.5">
+                {results.people.map((p) => (
+                  <button
+                    key={p.id}
+                    onClick={() => {
+                      onSelectPerson(p.id);
+                      onClose();
+                    }}
+                    className="flex w-full items-center gap-3 rounded-xl px-2.5 py-3 text-left transition hover:bg-[#F6F4EE] sm:py-2.5"
+                  >
+                    {hasVerifiedPortrait(p) ? (
+                      <PersonAvatar
+                        person={p}
+                        className="h-8 w-8 ring-1 ring-[#E6E2D8]"
+                        textClassName="text-[10px] font-semibold"
+                      />
+                    ) : (
+                      <span
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold text-[#2A2722]"
+                        style={{ backgroundColor: `${getBranchColor(p.branch)}38` }}
+                      >
+                        {getInitials(p.displayName)}
+                      </span>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[13px] font-medium text-[#1C1A17] sm:text-xs">
+                        {personName(p, lang)}
+                      </div>
+                      <div className="truncate text-[11px] text-[#7B756A]">
+                        {[
+                          formatLifespanWithAge(p, lang),
+                          localizePlace(p.birthPlace, lang),
+                          pickLang(lang, p.occupationNl, p.occupationEn, p.occupation),
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {results.artifacts.length > 0 && (
+            <div>
+              <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[10px] font-semibold tracking-wider text-[#8C867B] uppercase">
+                <FileText className="h-3 w-3" /> {t('Archiefstukken', 'Primary Artifacts')}
+              </div>
+              <div className="space-y-0.5">
+                {results.artifacts.map((art) => {
+                  const title = pickLang(lang, art.titleNl, art.titleEn, art.title);
+                  const localizedDate = art.date ? formatRecordDate(art.date, lang) : art.year ? String(art.year) : '';
+                  const openArt = () => {
+                    onOpenArtifact(art.id);
+                    onClose();
+                  };
+                  return (
+                    <HoverPreviewCard
+                      key={art.id}
+                      target={{
+                        kind: 'artifact',
+                        id: art.id,
+                        artifactId: art.id,
+                        title,
+                        year: localizedDate || art.year,
+                        repository: art.archiveSource,
+                        summary: pickLang(lang, art.summaryNl, art.summaryEn, art.summary),
+                        imageUrl: art.imageUrl,
+                        archivedCopyUrl: art.archivedCopyUrl,
+                        url: art.sourceUrl,
+                      }}
+                      archive={archiveLookup}
+                      lang={lang}
+                      onActivate={openArt}
+                      className="block w-full"
+                    >
+                      <button
+                        onClick={openArt}
+                        className="flex w-full items-center gap-3 rounded-xl px-2.5 py-3 text-left transition hover:bg-[#F6F4EE] sm:py-2.5"
+                      >
+                        <img
+                          src={art.imageUrl}
+                          alt={title}
+                          className="h-8 w-8 shrink-0 rounded object-cover ring-1 ring-[#E6E2D8]"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[13px] font-medium text-[#1C1A17] sm:text-xs">
+                            {title}
+                          </div>
+                          <div className="truncate text-[11px] text-[#7B756A]">
+                            {[localizedDate, translateArtifactCategory(art.category, lang)]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        </div>
+                      </button>
+                    </HoverPreviewCard>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {results.places.length > 0 && (
+            <div>
+              <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[10px] font-semibold tracking-wider text-[#8C867B] uppercase">
+                <MapPin className="h-3 w-3" /> {t('Plaatsen', 'Places')}
+              </div>
+              <div className="flex flex-wrap gap-1.5 px-2">
+                {results.places.map((pl) => (
+                  <button
+                    key={pl.id}
+                    onClick={() => {
+                      onJumpToTab('places');
+                      onClose();
+                    }}
+                    className="inline-flex max-w-full items-center gap-1 rounded-full bg-[#F4F2EC] px-3 py-2 text-xs whitespace-nowrap text-[#2A2722] hover:bg-[#EAE6DC] sm:py-1"
+                  >
+                    <span className="truncate">{pickLang(lang, pl.nameNl, pl.nameEn, pl.name)}</span>
+                    <span className="shrink-0 text-[#8C867B]">({pl.yearMin}–{pl.yearMax})</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {results.stories.length > 0 && (
+            <div>
+              <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[10px] font-semibold tracking-wider text-[#8C867B] uppercase">
+                <BookOpen className="h-3 w-3" /> {t('Verhalen', 'Stories')}
+              </div>
+              <div className="space-y-0.5">
+                {results.stories.map((st) => (
+                  <button
+                    key={st.id}
+                    onClick={() => {
+                      onJumpToTab('timeline');
+                      onClose();
+                    }}
+                    className="flex w-full items-center gap-3 rounded-xl px-2.5 py-3 text-left transition hover:bg-[#F6F4EE] sm:py-2.5"
+                  >
+                    <span className="max-w-[40%] shrink-0 truncate font-serif-editorial text-sm text-[#7B756A]">
+                      {formatRecordDate(st.yearLabel, lang)}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[#1C1A17] sm:text-xs">
+                      {pickLang(lang, st.titleNl, st.titleEn, st.title)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

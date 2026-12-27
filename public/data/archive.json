@@ -1,0 +1,3307 @@
+{
+  "meta": {
+    "title": "Stamboom Van der Meer & De Vries (Demo)",
+    "titleNl": "Stamboom Van der Meer & De Vries (Demo)",
+    "titleEn": "Van der Meer & De Vries Family Archive (Demo)",
+    "subtitle": "Een synthetisch driegeneratie-voorbeeldarchief in Haarlem, Delft en Zwolle",
+    "subtitleNl": "Een synthetisch driegeneratie-voorbeeldarchief in Haarlem, Delft en Zwolle",
+    "subtitleEn": "A synthetic three-generation starter archive across Haarlem, Delft, and Zwolle",
+    "defaultRootId": "demo-root",
+    "rootPresets": [
+      {
+        "personId": "demo-root",
+        "label": "Voorouders van Lucas",
+        "labelNl": "Voorouders van Lucas",
+        "labelEn": "Ancestors of Lucas",
+        "mode": "ancestors",
+        "generations": 3
+      },
+      {
+        "personId": "thomas-van-der-meer",
+        "label": "Nakomelingen van Thomas",
+        "labelNl": "Nakomelingen van Thomas",
+        "labelEn": "Descendants of Thomas",
+        "mode": "descendants",
+        "generations": 2
+      },
+      {
+        "personId": "hendrik-van-der-meer",
+        "label": "Nakomelingen van Hendrik",
+        "labelNl": "Nakomelingen van Hendrik",
+        "labelEn": "Descendants of Hendrik",
+        "mode": "descendants",
+        "generations": 3
+      },
+      {
+        "personId": "pieter-de-vries",
+        "label": "Nakomelingen van Pieter",
+        "labelNl": "Nakomelingen van Pieter",
+        "labelEn": "Descendants of Pieter",
+        "mode": "descendants",
+        "generations": 3
+      }
+    ],
+    "stats": {
+      "totalPeople": 12,
+      "confirmedPeople": 12,
+      "maxGenerations": 3,
+      "earliestYear": 1928,
+      "latestYear": 2026,
+      "totalArtifacts": 3,
+      "totalPdfDossiers": 0,
+      "totalPlaces": 3,
+      "totalSources": 6,
+      "totalStories": 4
+    },
+    "validationSummary": {
+      "totalPeople": 12,
+      "meanScore": 92.6,
+      "tiers": {
+        "primary_proven": 3,
+        "corroborated": 9,
+        "secondary_probable": 0,
+        "needs_review": 0
+      },
+      "anomalyCounts": {
+        "P0": 0,
+        "P1": 0,
+        "P2": 0
+      },
+      "anomalies": []
+    }
+  },
+  "people": [
+    {
+      "id": "hendrik-van-der-meer",
+      "firstName": "Hendrik",
+      "lastName": "van der Meer",
+      "displayName": "Hendrik van der Meer",
+      "gender": "M",
+      "birthDate": "1928-04-14",
+      "birthYear": 1928,
+      "birthPlace": "Haarlem",
+      "isLiving": false,
+      "branch": "van-der-meer",
+      "confidence": "confirmed",
+      "occupation": "Scheepstimmerman",
+      "occupationNl": "Scheepstimmerman",
+      "occupationEn": "Master Shipwright",
+      "bio": "Hendrik tekende de doorsnede van een schip boven zijn houtstaat. Op de werf De Kromme Dissel aan het Spaarne koos hij kromgegroeid eiken voor de spanten. In mei 1954 keurde hij vier partijen hout voor één romp.",
+      "bioNl": "Hendrik tekende de doorsnede van een schip boven zijn houtstaat. Op de werf De Kromme Dissel aan het Spaarne koos hij kromgegroeid eiken voor de spanten. In mei 1954 keurde hij vier partijen hout voor één romp.",
+      "bioEn": "Hendrik drew the cross section of a boat above his timber list. At De Kromme Dissel on the Spaarne he picked naturally curved oak for the frames. In May 1954 he approved four batches of timber for a single hull.",
+      "spouseIds": [
+        "clara-bakker"
+      ],
+      "formerSpouseIds": [],
+      "childrenIds": [
+        "thomas-van-der-meer",
+        "willem-van-der-meer"
+      ],
+      "sourceIds": [
+        "src-nha-1928",
+        "src-nha-1954"
+      ],
+      "artifactIds": [
+        "art-haarlem-ledger-1954"
+      ],
+      "events": [
+        {
+          "id": "evt-birth-hendrik-van-der-meer",
+          "type": "Birth",
+          "date": "1928-04-14",
+          "year": 1928,
+          "place": "Haarlem",
+          "personIds": [
+            "hendrik-van-der-meer"
+          ],
+          "sourceIds": [
+            "src-nha-1928"
+          ],
+          "title": "Geboorte van Hendrik van der Meer",
+          "titleNl": "Geboorte van Hendrik van der Meer",
+          "titleEn": "Birth of Hendrik van der Meer",
+          "description": "Hendrik van der Meer wordt geboren in Haarlem.",
+          "descriptionNl": "Hendrik van der Meer wordt geboren in Haarlem.",
+          "descriptionEn": "Hendrik van der Meer is born in Haarlem."
+        },
+        {
+          "id": "evt-work-hendrik-van-der-meer",
+          "type": "Occupation",
+          "date": "1952-03-10",
+          "year": 1952,
+          "place": "Haarlem",
+          "personIds": [
+            "hendrik-van-der-meer"
+          ],
+          "sourceIds": [
+            "src-nha-1954"
+          ],
+          "title": "Scheepstimmerman in Haarlem",
+          "titleNl": "Scheepstimmerman in Haarlem",
+          "titleEn": "Master Shipwright in Haarlem",
+          "description": "Hendrik neemt de leiding over de bouw van houten rompen op werf De Kromme Dissel.",
+          "descriptionNl": "Hendrik neemt de leiding over de bouw van houten rompen op werf De Kromme Dissel.",
+          "descriptionEn": "Hendrik takes charge of building wooden hulls at De Kromme Dissel."
+        },
+        {
+          "id": "evt-marriage-1953",
+          "type": "Marriage",
+          "date": "1953-09-11",
+          "year": 1953,
+          "place": "Haarlem",
+          "personIds": [
+            "hendrik-van-der-meer",
+            "clara-bakker"
+          ],
+          "sourceIds": [
+            "src-nha-1928"
+          ],
+          "title": "Huwelijk van Hendrik en Clara",
+          "titleNl": "Huwelijk van Hendrik en Clara",
+          "titleEn": "Marriage of Hendrik and Clara",
+          "description": "Hendrik van der Meer en Clara Bakker trouwen in Haarlem.",
+          "descriptionNl": "Hendrik van der Meer en Clara Bakker trouwen in Haarlem.",
+          "descriptionEn": "Hendrik van der Meer and Clara Bakker marry in Haarlem."
+        },
+        {
+          "id": "evt-haarlem-ledger-1954",
+          "type": "Document",
+          "date": "1954-05-18",
+          "year": 1954,
+          "place": "Haarlem",
+          "personIds": [
+            "hendrik-van-der-meer",
+            "clara-bakker"
+          ],
+          "sourceIds": [
+            "src-nha-1954"
+          ],
+          "title": "Houtboek van de Haarlemse werf",
+          "titleNl": "Houtboek van de Haarlemse werf",
+          "titleEn": "Craft & Shipyard Ledger",
+          "description": "Hendrik keurt de laatste levering. Clara koppelt haar stoffenindex aan blad 17.",
+          "descriptionNl": "Hendrik keurt de laatste levering. Clara koppelt haar stoffenindex aan blad 17.",
+          "descriptionEn": "Hendrik approves the final delivery. Clara links her fabric index to leaf 17.",
+          "artifactId": "art-haarlem-ledger-1954"
+        },
+        {
+          "id": "evt-death-hendrik-van-der-meer",
+          "type": "Death",
+          "date": "2009-11-03",
+          "year": 2009,
+          "place": "Haarlem",
+          "personIds": [
+            "hendrik-van-der-meer"
+          ],
+          "sourceIds": [
+            "src-nha-1928"
+          ],
+          "title": "Overlijden van Hendrik van der Meer",
+          "titleNl": "Overlijden van Hendrik van der Meer",
+          "titleEn": "Death of Hendrik van der Meer",
+          "description": "Hendrik van der Meer overlijdt in Haarlem.",
+          "descriptionNl": "Hendrik van der Meer overlijdt in Haarlem.",
+          "descriptionEn": "Hendrik van der Meer dies in Haarlem."
+        }
+      ],
+      "deathDate": "2009-11-03",
+      "deathPlace": "Haarlem",
+      "deathYear": 2009,
+      "verificationScore": 98,
+      "verificationTier": "primary_proven",
+      "verificationDetails": {
+        "score": 98,
+        "tier": "primary_proven",
+        "summaryNl": "Fictief voorbeeld. De gezinskaart en de keuring op blad 17 komen overeen.",
+        "summaryEn": "Fictional example. The household card and the approval on leaf 17 agree.",
+        "sourceCount": 2,
+        "primarySourceCount": 2,
+        "independentDomains": 1,
+        "clickableSourceCount": 2,
+        "factors": [
+          {
+            "labelNl": "Onderbouwing in het demoarchief",
+            "labelEn": "Evidence in the demo archive",
+            "weight": 88,
+            "passed": true
+          },
+          {
+            "labelNl": "Chronologie en gezinsbanden",
+            "labelEn": "Chronology and family links",
+            "weight": 10,
+            "passed": true
+          }
+        ],
+        "warningsNl": [],
+        "warningsEn": []
+      }
+    },
+    {
+      "id": "clara-bakker",
+      "firstName": "Clara",
+      "lastName": "Bakker",
+      "displayName": "Clara Bakker",
+      "gender": "F",
+      "birthDate": "1931-09-22",
+      "birthYear": 1931,
+      "birthPlace": "Zwolle",
+      "isLiving": false,
+      "branch": "bakker",
+      "confidence": "confirmed",
+      "occupation": "Textielarchivaris",
+      "occupationNl": "Textielarchivaris",
+      "occupationEn": "Textile Archivist",
+      "bio": "Clara groeide op in Zwolle. In Haarlem legde ze een verzameling stalen zeildoek aan. Met een draadje van hetzelfde linnen hechtte ze elk lapje aan een kaart. De nummers van de werkboeken schreef ze op de achterkant.",
+      "bioNl": "Clara groeide op in Zwolle. In Haarlem legde ze een verzameling stalen zeildoek aan. Met een draadje van hetzelfde linnen hechtte ze elk lapje aan een kaart. De nummers van de werkboeken schreef ze op de achterkant.",
+      "bioEn": "Clara grew up in Zwolle. In Haarlem she collected samples of sailcloth, stitching each scrap to a card with a thread from the same linen. On the back she wrote the numbers of the yard ledgers.",
+      "spouseIds": [
+        "hendrik-van-der-meer"
+      ],
+      "formerSpouseIds": [],
+      "childrenIds": [
+        "thomas-van-der-meer",
+        "willem-van-der-meer"
+      ],
+      "sourceIds": [
+        "src-nha-1928",
+        "src-nha-1954"
+      ],
+      "artifactIds": [
+        "art-haarlem-ledger-1954"
+      ],
+      "events": [
+        {
+          "id": "evt-birth-clara-bakker",
+          "type": "Birth",
+          "date": "1931-09-22",
+          "year": 1931,
+          "place": "Zwolle",
+          "personIds": [
+            "clara-bakker"
+          ],
+          "sourceIds": [
+            "src-nha-1928"
+          ],
+          "title": "Geboorte van Clara Bakker",
+          "titleNl": "Geboorte van Clara Bakker",
+          "titleEn": "Birth of Clara Bakker",
+          "description": "Clara Bakker wordt geboren in Zwolle.",
+          "descriptionNl": "Clara Bakker wordt geboren in Zwolle.",
+          "descriptionEn": "Clara Bakker is born in Zwolle."
+        },
+        {
+          "id": "evt-marriage-1953",
+          "type": "Marriage",
+          "date": "1953-09-11",
+          "year": 1953,
+          "place": "Haarlem",
+          "personIds": [
+            "hendrik-van-der-meer",
+            "clara-bakker"
+          ],
+          "sourceIds": [
+            "src-nha-1928"
+          ],
+          "title": "Huwelijk van Hendrik en Clara",
+          "titleNl": "Huwelijk van Hendrik en Clara",
+          "titleEn": "Marriage of Hendrik and Clara",
+          "description": "Hendrik van der Meer en Clara Bakker trouwen in Haarlem.",
+          "descriptionNl": "Hendrik van der Meer en Clara Bakker trouwen in Haarlem.",
+          "descriptionEn": "Hendrik van der Meer and Clara Bakker marry in Haarlem."
+        },
+        {
+          "id": "evt-work-clara-bakker",
+          "type": "Occupation",
+          "date": "1954-03-02",
+          "year": 1954,
+          "place": "Haarlem",
+          "personIds": [
+            "clara-bakker"
+          ],
+          "sourceIds": [
+            "src-nha-1954"
+          ],
+          "title": "Textielarchivaris in Haarlem",
+          "titleNl": "Textielarchivaris in Haarlem",
+          "titleEn": "Textile Archivist in Haarlem",
+          "description": "Clara ordent de stalen zeildoek van de werf naar binding en gewicht.",
+          "descriptionNl": "Clara ordent de stalen zeildoek van de werf naar binding en gewicht.",
+          "descriptionEn": "Clara sorts the yard’s sailcloth samples by weave and weight."
+        },
+        {
+          "id": "evt-haarlem-ledger-1954",
+          "type": "Document",
+          "date": "1954-05-18",
+          "year": 1954,
+          "place": "Haarlem",
+          "personIds": [
+            "hendrik-van-der-meer",
+            "clara-bakker"
+          ],
+          "sourceIds": [
+            "src-nha-1954"
+          ],
+          "title": "Houtboek van de Haarlemse werf",
+          "titleNl": "Houtboek van de Haarlemse werf",
+          "titleEn": "Craft & Shipyard Ledger",
+          "description": "Hendrik keurt de laatste levering. Clara koppelt haar stoffenindex aan blad 17.",
+          "descriptionNl": "Hendrik keurt de laatste levering. Clara koppelt haar stoffenindex aan blad 17.",
+          "descriptionEn": "Hendrik approves the final delivery. Clara links her fabric index to leaf 17.",
+          "artifactId": "art-haarlem-ledger-1954"
+        },
+        {
+          "id": "evt-death-clara-bakker",
+          "type": "Death",
+          "date": "2016-02-18",
+          "year": 2016,
+          "place": "Haarlem",
+          "personIds": [
+            "clara-bakker"
+          ],
+          "sourceIds": [
+            "src-nha-1928"
+          ],
+          "title": "Overlijden van Clara Bakker",
+          "titleNl": "Overlijden van Clara Bakker",
+          "titleEn": "Death of Clara Bakker",
+          "description": "Clara Bakker overlijdt in Haarlem.",
+          "descriptionNl": "Clara Bakker overlijdt in Haarlem.",
+          "descriptionEn": "Clara Bakker dies in Haarlem."
+        }
+      ],
+      "deathDate": "2016-02-18",
+      "deathPlace": "Haarlem",
+      "deathYear": 2016,
+      "verificationScore": 92,
+      "verificationTier": "corroborated",
+      "verificationDetails": {
+        "score": 92,
+        "tier": "corroborated",
+        "summaryNl": "Fictief voorbeeld. De gezinskaart noemt Clara. Haar stoffenindex verwijst naar werkboek 4, maar op blad 17 staat alleen Hendriks naam.",
+        "summaryEn": "Fictional example. The household card names Clara. Her fabric index points to ledger 4, though only Hendrik is named on leaf 17.",
+        "sourceCount": 2,
+        "primarySourceCount": 2,
+        "independentDomains": 1,
+        "clickableSourceCount": 2,
+        "factors": [
+          {
+            "labelNl": "Onderbouwing in het demoarchief",
+            "labelEn": "Evidence in the demo archive",
+            "weight": 82,
+            "passed": true
+          },
+          {
+            "labelNl": "Chronologie en gezinsbanden",
+            "labelEn": "Chronology and family links",
+            "weight": 10,
+            "passed": true
+          }
+        ],
+        "warningsNl": [],
+        "warningsEn": []
+      }
+    },
+    {
+      "id": "pieter-de-vries",
+      "firstName": "Pieter",
+      "lastName": "de Vries",
+      "displayName": "Pieter de Vries",
+      "gender": "M",
+      "birthDate": "1932-06-08",
+      "birthYear": 1932,
+      "birthPlace": "Zwolle",
+      "isLiving": false,
+      "branch": "de-vries",
+      "confidence": "confirmed",
+      "occupation": "Waterbouwkundige",
+      "occupationNl": "Waterbouwkundige",
+      "occupationEn": "Hydraulic Engineer",
+      "bio": "Pieter liep voor Meetkring Rietboog langs de winterdijk bij Zwolle. Hij tekende de bochten van de IJssel met een zacht potlood en trok de dijk thuis over in rood. Op zijn kaart van februari 1961 staan drie peilen naast elkaar.",
+      "bioNl": "Pieter liep voor Meetkring Rietboog langs de winterdijk bij Zwolle. Hij tekende de bochten van de IJssel met een zacht potlood en trok de dijk thuis over in rood. Op zijn kaart van februari 1961 staan drie peilen naast elkaar.",
+      "bioEn": "Pieter walked the winter dyke near Zwolle for the Rietboog survey group. He sketched the bends of the IJssel in soft pencil and inked the dyke in red at home. His February 1961 chart sets three gauge readings side by side.",
+      "spouseIds": [
+        "anna-jansen"
+      ],
+      "formerSpouseIds": [],
+      "childrenIds": [
+        "sophie-de-vries"
+      ],
+      "sourceIds": [
+        "src-co-1932",
+        "src-co-1961"
+      ],
+      "artifactIds": [
+        "art-zwolle-chart-1961"
+      ],
+      "events": [
+        {
+          "id": "evt-birth-pieter-de-vries",
+          "type": "Birth",
+          "date": "1932-06-08",
+          "year": 1932,
+          "place": "Zwolle",
+          "personIds": [
+            "pieter-de-vries"
+          ],
+          "sourceIds": [
+            "src-co-1932"
+          ],
+          "title": "Geboorte van Pieter de Vries",
+          "titleNl": "Geboorte van Pieter de Vries",
+          "titleEn": "Birth of Pieter de Vries",
+          "description": "Pieter de Vries wordt geboren in Zwolle.",
+          "descriptionNl": "Pieter de Vries wordt geboren in Zwolle.",
+          "descriptionEn": "Pieter de Vries is born in Zwolle."
+        },
+        {
+          "id": "evt-work-pieter-de-vries",
+          "type": "Occupation",
+          "date": "1957-10-01",
+          "year": 1957,
+          "place": "Zwolle",
+          "personIds": [
+            "pieter-de-vries"
+          ],
+          "sourceIds": [
+            "src-co-1961"
+          ],
+          "title": "Waterbouwkundige in Zwolle",
+          "titleNl": "Waterbouwkundige in Zwolle",
+          "titleEn": "Hydraulic Engineer in Zwolle",
+          "description": "Pieter sluit zich aan bij Meetkring Rietboog en brengt de winterdijken in kaart.",
+          "descriptionNl": "Pieter sluit zich aan bij Meetkring Rietboog en brengt de winterdijken in kaart.",
+          "descriptionEn": "Pieter joins the Rietboog survey group to map the winter dykes."
+        },
+        {
+          "id": "evt-marriage-1958",
+          "type": "Marriage",
+          "date": "1958-06-20",
+          "year": 1958,
+          "place": "Zwolle",
+          "personIds": [
+            "pieter-de-vries",
+            "anna-jansen"
+          ],
+          "sourceIds": [
+            "src-co-1932"
+          ],
+          "title": "Huwelijk van Pieter en Anna",
+          "titleNl": "Huwelijk van Pieter en Anna",
+          "titleEn": "Marriage of Pieter and Anna",
+          "description": "Pieter de Vries en Anna Jansen trouwen in Zwolle.",
+          "descriptionNl": "Pieter de Vries en Anna Jansen trouwen in Zwolle.",
+          "descriptionEn": "Pieter de Vries and Anna Jansen marry in Zwolle."
+        },
+        {
+          "id": "evt-zwolle-chart-1961",
+          "type": "Document",
+          "date": "1961-02-07",
+          "year": 1961,
+          "place": "Zwolle",
+          "personIds": [
+            "pieter-de-vries"
+          ],
+          "sourceIds": [
+            "src-co-1961"
+          ],
+          "title": "Winterdijk langs de IJssel",
+          "titleNl": "Winterdijk langs de IJssel",
+          "titleEn": "The IJssel winter dyke",
+          "description": "Pieter tekent drie meetpunten in en noteert de waterstanden van zes uur.",
+          "descriptionNl": "Pieter tekent drie meetpunten in en noteert de waterstanden van zes uur.",
+          "descriptionEn": "Pieter plots three stations and adds the readings taken at six.",
+          "artifactId": "art-zwolle-chart-1961"
+        },
+        {
+          "id": "evt-death-pieter-de-vries",
+          "type": "Death",
+          "date": "2014-08-29",
+          "year": 2014,
+          "place": "Zwolle",
+          "personIds": [
+            "pieter-de-vries"
+          ],
+          "sourceIds": [
+            "src-co-1932"
+          ],
+          "title": "Overlijden van Pieter de Vries",
+          "titleNl": "Overlijden van Pieter de Vries",
+          "titleEn": "Death of Pieter de Vries",
+          "description": "Pieter de Vries overlijdt in Zwolle.",
+          "descriptionNl": "Pieter de Vries overlijdt in Zwolle.",
+          "descriptionEn": "Pieter de Vries dies in Zwolle."
+        }
+      ],
+      "deathDate": "2014-08-29",
+      "deathPlace": "Zwolle",
+      "deathYear": 2014,
+      "verificationScore": 97,
+      "verificationTier": "primary_proven",
+      "verificationDetails": {
+        "score": 97,
+        "tier": "primary_proven",
+        "summaryNl": "Fictief voorbeeld. Gezinsblad 6 en de peilstaat met de naam P. de Vries passen bij dezelfde loopbaan in Zwolle.",
+        "summaryEn": "Fictional example. Household sheet 6 and the gauge table bearing the name P. de Vries agree on the Zwolle career.",
+        "sourceCount": 2,
+        "primarySourceCount": 2,
+        "independentDomains": 1,
+        "clickableSourceCount": 2,
+        "factors": [
+          {
+            "labelNl": "Onderbouwing in het demoarchief",
+            "labelEn": "Evidence in the demo archive",
+            "weight": 87,
+            "passed": true
+          },
+          {
+            "labelNl": "Chronologie en gezinsbanden",
+            "labelEn": "Chronology and family links",
+            "weight": 10,
+            "passed": true
+          }
+        ],
+        "warningsNl": [],
+        "warningsEn": []
+      }
+    },
+    {
+      "id": "anna-jansen",
+      "firstName": "Anna",
+      "lastName": "Jansen",
+      "displayName": "Anna Jansen",
+      "gender": "F",
+      "birthDate": "1935-03-19",
+      "birthYear": 1935,
+      "birthPlace": "Delft",
+      "isLiving": false,
+      "branch": "jansen",
+      "confidence": "confirmed",
+      "occupation": "Botanisch illustrator",
+      "occupationNl": "Botanisch illustrator",
+      "occupationEn": "Botanical Illustrator",
+      "bio": "Anna leerde in Delft planten tekenen. In haar plantenboek gaf ze ook zelfbedachte bloemen een plek. Voor de Schiester tekende ze zelfs de zaaddoos open. Later nam ze het boek mee naar Zwolle.",
+      "bioNl": "Anna leerde in Delft planten tekenen. In haar plantenboek gaf ze ook zelfbedachte bloemen een plek. Voor de Schiester tekende ze zelfs de zaaddoos open. Later nam ze het boek mee naar Zwolle.",
+      "bioEn": "Anna learnt botanical drawing in Delft. She made room in her folio for flowers of her own invention, even cutting open an imaginary seed capsule for the Schiester. She later took the book to Zwolle.",
+      "spouseIds": [
+        "pieter-de-vries"
+      ],
+      "formerSpouseIds": [],
+      "childrenIds": [
+        "sophie-de-vries"
+      ],
+      "sourceIds": [
+        "src-sad-1935",
+        "src-co-1932",
+        "src-fam-1968"
+      ],
+      "artifactIds": [
+        "art-delft-folio-1968"
+      ],
+      "events": [
+        {
+          "id": "evt-birth-anna-jansen",
+          "type": "Birth",
+          "date": "1935-03-19",
+          "year": 1935,
+          "place": "Delft",
+          "personIds": [
+            "anna-jansen"
+          ],
+          "sourceIds": [
+            "src-sad-1935"
+          ],
+          "title": "Geboorte van Anna Jansen",
+          "titleNl": "Geboorte van Anna Jansen",
+          "titleEn": "Birth of Anna Jansen",
+          "description": "Anna Jansen wordt geboren in Delft.",
+          "descriptionNl": "Anna Jansen wordt geboren in Delft.",
+          "descriptionEn": "Anna Jansen is born in Delft."
+        },
+        {
+          "id": "evt-work-anna-jansen",
+          "type": "Occupation",
+          "date": "1956-04-16",
+          "year": 1956,
+          "place": "Delft",
+          "personIds": [
+            "anna-jansen"
+          ],
+          "sourceIds": [
+            "src-sad-1935"
+          ],
+          "title": "Botanisch illustrator in Delft",
+          "titleNl": "Botanisch illustrator in Delft",
+          "titleEn": "Botanical Illustrator in Delft",
+          "description": "Anna maakt haar eerste reeks doorsneden van zaaddozen voor atelier De Zaadkamer.",
+          "descriptionNl": "Anna maakt haar eerste reeks doorsneden van zaaddozen voor atelier De Zaadkamer.",
+          "descriptionEn": "Anna draws her first series of seed capsule sections for De Zaadkamer studio."
+        },
+        {
+          "id": "evt-marriage-1958",
+          "type": "Marriage",
+          "date": "1958-06-20",
+          "year": 1958,
+          "place": "Zwolle",
+          "personIds": [
+            "pieter-de-vries",
+            "anna-jansen"
+          ],
+          "sourceIds": [
+            "src-co-1932"
+          ],
+          "title": "Huwelijk van Pieter en Anna",
+          "titleNl": "Huwelijk van Pieter en Anna",
+          "titleEn": "Marriage of Pieter and Anna",
+          "description": "Pieter de Vries en Anna Jansen trouwen in Zwolle.",
+          "descriptionNl": "Pieter de Vries en Anna Jansen trouwen in Zwolle.",
+          "descriptionEn": "Pieter de Vries and Anna Jansen marry in Zwolle."
+        },
+        {
+          "id": "evt-delft-folio-1968",
+          "type": "Document",
+          "date": "1968-06-21",
+          "year": 1968,
+          "place": "Delft",
+          "personIds": [
+            "anna-jansen"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "De Schiester uit het Delftse plantenboek",
+          "titleNl": "De Schiester uit het Delftse plantenboek",
+          "titleEn": "The Schiester from the Delft botanical folio",
+          "description": "Anna voltooit blad 8 met de Schiester en drie kleurproeven.",
+          "descriptionNl": "Anna voltooit blad 8 met de Schiester en drie kleurproeven.",
+          "descriptionEn": "Anna completes leaf 8 with the Schiester and three colour tests.",
+          "artifactId": "art-delft-folio-1968"
+        },
+        {
+          "id": "evt-death-anna-jansen",
+          "type": "Death",
+          "date": "2021-05-11",
+          "year": 2021,
+          "place": "Zwolle",
+          "personIds": [
+            "anna-jansen"
+          ],
+          "sourceIds": [
+            "src-co-1932"
+          ],
+          "title": "Overlijden van Anna Jansen",
+          "titleNl": "Overlijden van Anna Jansen",
+          "titleEn": "Death of Anna Jansen",
+          "description": "Anna Jansen overlijdt in Zwolle.",
+          "descriptionNl": "Anna Jansen overlijdt in Zwolle.",
+          "descriptionEn": "Anna Jansen dies in Zwolle."
+        }
+      ],
+      "deathDate": "2021-05-11",
+      "deathPlace": "Zwolle",
+      "deathYear": 2021,
+      "verificationScore": 96,
+      "verificationTier": "primary_proven",
+      "verificationDetails": {
+        "score": 96,
+        "tier": "primary_proven",
+        "summaryNl": "Fictief voorbeeld. Het makersregister koppelt Anna aan het atelier. Blad 8 draagt haar initiaal en achternaam.",
+        "summaryEn": "Fictional example. The makers’ register links Anna to the studio. Leaf 8 carries her initial and surname.",
+        "sourceCount": 3,
+        "primarySourceCount": 2,
+        "independentDomains": 1,
+        "clickableSourceCount": 3,
+        "factors": [
+          {
+            "labelNl": "Onderbouwing in het demoarchief",
+            "labelEn": "Evidence in the demo archive",
+            "weight": 86,
+            "passed": true
+          },
+          {
+            "labelNl": "Chronologie en gezinsbanden",
+            "labelEn": "Chronology and family links",
+            "weight": 10,
+            "passed": true
+          }
+        ],
+        "warningsNl": [],
+        "warningsEn": []
+      }
+    },
+    {
+      "id": "thomas-van-der-meer",
+      "firstName": "Thomas",
+      "lastName": "van der Meer",
+      "displayName": "Thomas van der Meer",
+      "gender": "M",
+      "birthDate": "1958-05-12",
+      "birthYear": 1958,
+      "birthPlace": "Haarlem",
+      "isLiving": true,
+      "branch": "van-der-meer",
+      "confidence": "confirmed",
+      "occupation": "Bouwhistoricus",
+      "occupationNl": "Bouwhistoricus",
+      "occupationEn": "Architectural Historian",
+      "bio": "Thomas onderzoekt oude houten kappen in Haarlem. Hij herkent de telmerken van de timmerlieden en vergelijkt die met de spanten in het houtboek van zijn vader Hendrik.",
+      "bioNl": "Thomas onderzoekt oude houten kappen in Haarlem. Hij herkent de telmerken van de timmerlieden en vergelijkt die met de spanten in het houtboek van zijn vader Hendrik.",
+      "bioEn": "Thomas studies historic timber roofs in Haarlem. He recognises the carpenters’ assembly marks and compares them with the frames in his father Hendrik’s ledger.",
+      "spouseIds": [
+        "marta-jansen"
+      ],
+      "formerSpouseIds": [
+        "sophie-de-vries"
+      ],
+      "childrenIds": [
+        "demo-root",
+        "demo-sibling",
+        "demo-half-sibling"
+      ],
+      "sourceIds": [
+        "src-nha-1928",
+        "src-fam-1968",
+        "src-nha-1954"
+      ],
+      "artifactIds": [
+        "art-haarlem-ledger-1954"
+      ],
+      "events": [
+        {
+          "id": "evt-birth-thomas-van-der-meer",
+          "type": "Birth",
+          "date": "1958-05-12",
+          "year": 1958,
+          "place": "Haarlem",
+          "personIds": [
+            "thomas-van-der-meer"
+          ],
+          "sourceIds": [
+            "src-nha-1928"
+          ],
+          "title": "Geboorte van Thomas van der Meer",
+          "titleNl": "Geboorte van Thomas van der Meer",
+          "titleEn": "Birth of Thomas van der Meer",
+          "description": "Thomas van der Meer wordt geboren in Haarlem.",
+          "descriptionNl": "Thomas van der Meer wordt geboren in Haarlem.",
+          "descriptionEn": "Thomas van der Meer is born in Haarlem."
+        },
+        {
+          "id": "evt-marriage-1986",
+          "type": "Marriage",
+          "date": "1986-05-16",
+          "year": 1986,
+          "place": "Delft",
+          "personIds": [
+            "thomas-van-der-meer",
+            "sophie-de-vries"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "Huwelijk van Thomas en Sophie",
+          "titleNl": "Huwelijk van Thomas en Sophie",
+          "titleEn": "Marriage of Thomas and Sophie",
+          "description": "Thomas van der Meer en Sophie de Vries trouwen in Delft.",
+          "descriptionNl": "Thomas van der Meer en Sophie de Vries trouwen in Delft.",
+          "descriptionEn": "Thomas van der Meer and Sophie de Vries marry in Delft."
+        },
+        {
+          "id": "evt-work-thomas-van-der-meer",
+          "type": "Occupation",
+          "date": "1991-04-02",
+          "year": 1991,
+          "place": "Haarlem",
+          "personIds": [
+            "thomas-van-der-meer"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "Bouwhistoricus in Haarlem",
+          "titleNl": "Bouwhistoricus in Haarlem",
+          "titleEn": "Architectural Historian in Haarlem",
+          "description": "Thomas begint een register van telmerken op kapspanten.",
+          "descriptionNl": "Thomas begint een register van telmerken op kapspanten.",
+          "descriptionEn": "Thomas starts a register of assembly marks on roof trusses."
+        },
+        {
+          "id": "evt-divorce-1996",
+          "type": "Divorce",
+          "date": "1996-11-08",
+          "year": 1996,
+          "place": "Delft",
+          "personIds": [
+            "thomas-van-der-meer",
+            "sophie-de-vries"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "Scheiding van Thomas en Sophie",
+          "titleNl": "Scheiding van Thomas en Sophie",
+          "titleEn": "Thomas and Sophie divorce",
+          "description": "Thomas van der Meer en Sophie de Vries scheiden in 1996.",
+          "descriptionNl": "Thomas van der Meer en Sophie de Vries scheiden in 1996.",
+          "descriptionEn": "Thomas van der Meer and Sophie de Vries divorce in 1996."
+        },
+        {
+          "id": "evt-marriage-1999",
+          "type": "Marriage",
+          "date": "1999-09-03",
+          "year": 1999,
+          "place": "Delft",
+          "personIds": [
+            "thomas-van-der-meer",
+            "marta-jansen"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "Huwelijk van Thomas en Marta",
+          "titleNl": "Huwelijk van Thomas en Marta",
+          "titleEn": "Marriage of Thomas and Marta",
+          "description": "Thomas van der Meer en Marta Jansen trouwen in Delft.",
+          "descriptionNl": "Thomas van der Meer en Marta Jansen trouwen in Delft.",
+          "descriptionEn": "Thomas van der Meer and Marta Jansen marry in Delft."
+        }
+      ],
+      "fatherId": "hendrik-van-der-meer",
+      "motherId": "clara-bakker",
+      "verificationScore": 93,
+      "verificationTier": "corroborated",
+      "verificationDetails": {
+        "score": 93,
+        "tier": "corroborated",
+        "summaryNl": "Fictief voorbeeld. De familiekroniek bevestigt de gezinsbanden.",
+        "summaryEn": "Fictional example. The family chronicle confirms the family links.",
+        "sourceCount": 3,
+        "primarySourceCount": 2,
+        "independentDomains": 1,
+        "clickableSourceCount": 3,
+        "factors": [
+          {
+            "labelNl": "Onderbouwing in het demoarchief",
+            "labelEn": "Evidence in the demo archive",
+            "weight": 83,
+            "passed": true
+          },
+          {
+            "labelNl": "Chronologie en gezinsbanden",
+            "labelEn": "Chronology and family links",
+            "weight": 10,
+            "passed": true
+          }
+        ],
+        "warningsNl": [],
+        "warningsEn": []
+      }
+    },
+    {
+      "id": "sophie-de-vries",
+      "firstName": "Sophie",
+      "lastName": "de Vries",
+      "displayName": "Sophie de Vries",
+      "gender": "F",
+      "birthDate": "1960-10-04",
+      "birthYear": 1960,
+      "birthPlace": "Zwolle",
+      "isLiving": true,
+      "branch": "de-vries",
+      "confidence": "confirmed",
+      "occupation": "Papierrestaurator",
+      "occupationNl": "Papierrestaurator",
+      "occupationEn": "Paper Conservator",
+      "bio": "Sophie herstelt gevouwen kaarten. Aan de veldkaart van haar vader Pieter liet ze zien hoe je een scheur met een dun strookje papier kunt dichten zonder de peillijn te bedekken.",
+      "bioNl": "Sophie herstelt gevouwen kaarten. Aan de veldkaart van haar vader Pieter liet ze zien hoe je een scheur met een dun strookje papier kunt dichten zonder de peillijn te bedekken.",
+      "bioEn": "Sophie repairs folded maps. Using her father Pieter’s chart she demonstrated how to mend a tear with a thin strip of paper while leaving the gauge line visible.",
+      "spouseIds": [
+        "bram-bakker"
+      ],
+      "formerSpouseIds": [
+        "thomas-van-der-meer"
+      ],
+      "childrenIds": [
+        "demo-root",
+        "demo-sibling"
+      ],
+      "sourceIds": [
+        "src-co-1932",
+        "src-fam-1968",
+        "src-co-1961"
+      ],
+      "artifactIds": [
+        "art-zwolle-chart-1961"
+      ],
+      "events": [
+        {
+          "id": "evt-birth-sophie-de-vries",
+          "type": "Birth",
+          "date": "1960-10-04",
+          "year": 1960,
+          "place": "Zwolle",
+          "personIds": [
+            "sophie-de-vries"
+          ],
+          "sourceIds": [
+            "src-co-1932"
+          ],
+          "title": "Geboorte van Sophie de Vries",
+          "titleNl": "Geboorte van Sophie de Vries",
+          "titleEn": "Birth of Sophie de Vries",
+          "description": "Sophie de Vries wordt geboren in Zwolle.",
+          "descriptionNl": "Sophie de Vries wordt geboren in Zwolle.",
+          "descriptionEn": "Sophie de Vries is born in Zwolle."
+        },
+        {
+          "id": "evt-marriage-1986",
+          "type": "Marriage",
+          "date": "1986-05-16",
+          "year": 1986,
+          "place": "Delft",
+          "personIds": [
+            "thomas-van-der-meer",
+            "sophie-de-vries"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "Huwelijk van Thomas en Sophie",
+          "titleNl": "Huwelijk van Thomas en Sophie",
+          "titleEn": "Marriage of Thomas and Sophie",
+          "description": "Thomas van der Meer en Sophie de Vries trouwen in Delft.",
+          "descriptionNl": "Thomas van der Meer en Sophie de Vries trouwen in Delft.",
+          "descriptionEn": "Thomas van der Meer and Sophie de Vries marry in Delft."
+        },
+        {
+          "id": "evt-work-sophie-de-vries",
+          "type": "Occupation",
+          "date": "1993-10-12",
+          "year": 1993,
+          "place": "Zwolle",
+          "personIds": [
+            "sophie-de-vries"
+          ],
+          "sourceIds": [
+            "src-co-1961"
+          ],
+          "title": "Papierrestaurator in Zwolle",
+          "titleNl": "Papierrestaurator in Zwolle",
+          "titleEn": "Paper Conservator in Zwolle",
+          "description": "Sophie verstevigt de vouw van veldkaart 6 met een strookje papier.",
+          "descriptionNl": "Sophie verstevigt de vouw van veldkaart 6 met een strookje papier.",
+          "descriptionEn": "Sophie reinforces the fold in field chart 6 with a strip of paper."
+        },
+        {
+          "id": "evt-divorce-1996",
+          "type": "Divorce",
+          "date": "1996-11-08",
+          "year": 1996,
+          "place": "Delft",
+          "personIds": [
+            "thomas-van-der-meer",
+            "sophie-de-vries"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "Scheiding van Thomas en Sophie",
+          "titleNl": "Scheiding van Thomas en Sophie",
+          "titleEn": "Thomas and Sophie divorce",
+          "description": "Thomas van der Meer en Sophie de Vries scheiden in 1996.",
+          "descriptionNl": "Thomas van der Meer en Sophie de Vries scheiden in 1996.",
+          "descriptionEn": "Thomas van der Meer and Sophie de Vries divorce in 1996."
+        },
+        {
+          "id": "evt-marriage-2003",
+          "type": "Marriage",
+          "date": "2003-04-25",
+          "year": 2003,
+          "place": "Zwolle",
+          "personIds": [
+            "bram-bakker",
+            "sophie-de-vries"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "Huwelijk van Bram en Sophie",
+          "titleNl": "Huwelijk van Bram en Sophie",
+          "titleEn": "Marriage of Bram and Sophie",
+          "description": "Bram Bakker en Sophie de Vries trouwen in Zwolle.",
+          "descriptionNl": "Bram Bakker en Sophie de Vries trouwen in Zwolle.",
+          "descriptionEn": "Bram Bakker and Sophie de Vries marry in Zwolle."
+        }
+      ],
+      "fatherId": "pieter-de-vries",
+      "motherId": "anna-jansen",
+      "verificationScore": 93,
+      "verificationTier": "corroborated",
+      "verificationDetails": {
+        "score": 93,
+        "tier": "corroborated",
+        "summaryNl": "Fictief voorbeeld. De familiekroniek bevestigt de gezinsbanden.",
+        "summaryEn": "Fictional example. The family chronicle confirms the family links.",
+        "sourceCount": 3,
+        "primarySourceCount": 2,
+        "independentDomains": 1,
+        "clickableSourceCount": 3,
+        "factors": [
+          {
+            "labelNl": "Onderbouwing in het demoarchief",
+            "labelEn": "Evidence in the demo archive",
+            "weight": 83,
+            "passed": true
+          },
+          {
+            "labelNl": "Chronologie en gezinsbanden",
+            "labelEn": "Chronology and family links",
+            "weight": 10,
+            "passed": true
+          }
+        ],
+        "warningsNl": [],
+        "warningsEn": []
+      }
+    },
+    {
+      "id": "marta-jansen",
+      "firstName": "Marta",
+      "lastName": "Jansen",
+      "displayName": "Marta Jansen",
+      "gender": "F",
+      "birthDate": "1964-01-27",
+      "birthYear": 1964,
+      "birthPlace": "Delft",
+      "isLiving": true,
+      "branch": "jansen",
+      "confidence": "confirmed",
+      "occupation": "Keramist",
+      "occupationNl": "Keramist",
+      "occupationEn": "Ceramicist",
+      "bio": "Marta maakt in Delft kleine schalen met een rand van gekleurde klei. Ze gebruikte de drie kleurproeven van de Schiester voor een reeks proeftegels.",
+      "bioNl": "Marta maakt in Delft kleine schalen met een rand van gekleurde klei. Ze gebruikte de drie kleurproeven van de Schiester voor een reeks proeftegels.",
+      "bioEn": "Marta makes small bowls edged in coloured clay in Delft. She used the three colour tests on the Schiester sheet for a set of sample tiles.",
+      "spouseIds": [
+        "thomas-van-der-meer"
+      ],
+      "formerSpouseIds": [],
+      "childrenIds": [
+        "demo-half-sibling"
+      ],
+      "sourceIds": [
+        "src-fam-1968",
+        "src-sad-1935"
+      ],
+      "artifactIds": [
+        "art-delft-folio-1968"
+      ],
+      "events": [
+        {
+          "id": "evt-birth-marta-jansen",
+          "type": "Birth",
+          "date": "1964-01-27",
+          "year": 1964,
+          "place": "Delft",
+          "personIds": [
+            "marta-jansen"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "Geboorte van Marta Jansen",
+          "titleNl": "Geboorte van Marta Jansen",
+          "titleEn": "Birth of Marta Jansen",
+          "description": "Marta Jansen wordt geboren in Delft.",
+          "descriptionNl": "Marta Jansen wordt geboren in Delft.",
+          "descriptionEn": "Marta Jansen is born in Delft."
+        },
+        {
+          "id": "evt-marriage-1999",
+          "type": "Marriage",
+          "date": "1999-09-03",
+          "year": 1999,
+          "place": "Delft",
+          "personIds": [
+            "thomas-van-der-meer",
+            "marta-jansen"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "Huwelijk van Thomas en Marta",
+          "titleNl": "Huwelijk van Thomas en Marta",
+          "titleEn": "Marriage of Thomas and Marta",
+          "description": "Thomas van der Meer en Marta Jansen trouwen in Delft.",
+          "descriptionNl": "Thomas van der Meer en Marta Jansen trouwen in Delft.",
+          "descriptionEn": "Thomas van der Meer and Marta Jansen marry in Delft."
+        },
+        {
+          "id": "evt-work-marta-jansen",
+          "type": "Occupation",
+          "date": "2008-05-15",
+          "year": 2008,
+          "place": "Delft",
+          "personIds": [
+            "marta-jansen"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "Keramist in Delft",
+          "titleNl": "Keramist in Delft",
+          "titleEn": "Ceramicist in Delft",
+          "description": "Marta probeert de kleuren van de Schiester uit op klei.",
+          "descriptionNl": "Marta probeert de kleuren van de Schiester uit op klei.",
+          "descriptionEn": "Marta tests the colours of the Schiester on clay."
+        }
+      ],
+      "verificationScore": 93,
+      "verificationTier": "corroborated",
+      "verificationDetails": {
+        "score": 93,
+        "tier": "corroborated",
+        "summaryNl": "Fictief voorbeeld. De familiekroniek bevestigt de gezinsbanden.",
+        "summaryEn": "Fictional example. The family chronicle confirms the family links.",
+        "sourceCount": 2,
+        "primarySourceCount": 1,
+        "independentDomains": 1,
+        "clickableSourceCount": 2,
+        "factors": [
+          {
+            "labelNl": "Onderbouwing in het demoarchief",
+            "labelEn": "Evidence in the demo archive",
+            "weight": 83,
+            "passed": true
+          },
+          {
+            "labelNl": "Chronologie en gezinsbanden",
+            "labelEn": "Chronology and family links",
+            "weight": 10,
+            "passed": true
+          }
+        ],
+        "warningsNl": [],
+        "warningsEn": []
+      }
+    },
+    {
+      "id": "bram-bakker",
+      "firstName": "Bram",
+      "lastName": "Bakker",
+      "displayName": "Bram Bakker",
+      "gender": "M",
+      "birthDate": "1959-07-15",
+      "birthYear": 1959,
+      "birthPlace": "Zwolle",
+      "isLiving": true,
+      "branch": "bakker",
+      "confidence": "confirmed",
+      "occupation": "Boekbinder",
+      "occupationNl": "Boekbinder",
+      "occupationEn": "Master Bookbinder",
+      "bio": "Bram bindt boeken in Zwolle. Hij maakt linnen banden die vlak openvallen, zodat een tekening over de volle breedte van twee bladzijden te zien is.",
+      "bioNl": "Bram bindt boeken in Zwolle. Hij maakt linnen banden die vlak openvallen, zodat een tekening over de volle breedte van twee bladzijden te zien is.",
+      "bioEn": "Bram binds books in Zwolle. His linen bindings open flat so a drawing can be seen across a double spread.",
+      "spouseIds": [
+        "sophie-de-vries"
+      ],
+      "formerSpouseIds": [],
+      "childrenIds": [],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "artifactIds": [],
+      "events": [
+        {
+          "id": "evt-birth-bram-bakker",
+          "type": "Birth",
+          "date": "1959-07-15",
+          "year": 1959,
+          "place": "Zwolle",
+          "personIds": [
+            "bram-bakker"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "Geboorte van Bram Bakker",
+          "titleNl": "Geboorte van Bram Bakker",
+          "titleEn": "Birth of Bram Bakker",
+          "description": "Bram Bakker wordt geboren in Zwolle.",
+          "descriptionNl": "Bram Bakker wordt geboren in Zwolle.",
+          "descriptionEn": "Bram Bakker is born in Zwolle."
+        },
+        {
+          "id": "evt-work-bram-bakker",
+          "type": "Occupation",
+          "date": "1985-09-18",
+          "year": 1985,
+          "place": "Zwolle",
+          "personIds": [
+            "bram-bakker"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "Boekbinder in Zwolle",
+          "titleNl": "Boekbinder in Zwolle",
+          "titleEn": "Master Bookbinder in Zwolle",
+          "description": "Bram bindt zijn eerste atlas met een linnen rug.",
+          "descriptionNl": "Bram bindt zijn eerste atlas met een linnen rug.",
+          "descriptionEn": "Bram binds his first atlas with a linen spine."
+        },
+        {
+          "id": "evt-marriage-2003",
+          "type": "Marriage",
+          "date": "2003-04-25",
+          "year": 2003,
+          "place": "Zwolle",
+          "personIds": [
+            "bram-bakker",
+            "sophie-de-vries"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "Huwelijk van Bram en Sophie",
+          "titleNl": "Huwelijk van Bram en Sophie",
+          "titleEn": "Marriage of Bram and Sophie",
+          "description": "Bram Bakker en Sophie de Vries trouwen in Zwolle.",
+          "descriptionNl": "Bram Bakker en Sophie de Vries trouwen in Zwolle.",
+          "descriptionEn": "Bram Bakker and Sophie de Vries marry in Zwolle."
+        }
+      ],
+      "verificationScore": 89,
+      "verificationTier": "corroborated",
+      "verificationDetails": {
+        "score": 89,
+        "tier": "corroborated",
+        "summaryNl": "Fictief voorbeeld. De familiekroniek bevestigt de gezinsbanden.",
+        "summaryEn": "Fictional example. The family chronicle confirms the family links.",
+        "sourceCount": 1,
+        "primarySourceCount": 0,
+        "independentDomains": 1,
+        "clickableSourceCount": 1,
+        "factors": [
+          {
+            "labelNl": "Onderbouwing in het demoarchief",
+            "labelEn": "Evidence in the demo archive",
+            "weight": 79,
+            "passed": true
+          },
+          {
+            "labelNl": "Chronologie en gezinsbanden",
+            "labelEn": "Chronology and family links",
+            "weight": 10,
+            "passed": true
+          }
+        ],
+        "warningsNl": [],
+        "warningsEn": []
+      }
+    },
+    {
+      "id": "willem-van-der-meer",
+      "firstName": "Willem",
+      "lastName": "van der Meer",
+      "displayName": "Willem van der Meer",
+      "gender": "M",
+      "birthDate": "1962-11-30",
+      "birthYear": 1962,
+      "birthPlace": "Haarlem",
+      "isLiving": true,
+      "branch": "van-der-meer",
+      "confidence": "confirmed",
+      "occupation": "Maritiem fotograaf",
+      "occupationNl": "Maritiem fotograaf",
+      "occupationEn": "Maritime Photographer",
+      "bio": "Willem fotografeert schepen op het Spaarne. Bij laag licht legt hij de naden tussen de planken vast. Zijn broer Thomas gebruikt die opnamen om houtverbindingen te vergelijken.",
+      "bioNl": "Willem fotografeert schepen op het Spaarne. Bij laag licht legt hij de naden tussen de planken vast. Zijn broer Thomas gebruikt die opnamen om houtverbindingen te vergelijken.",
+      "bioEn": "Willem photographs boats on the Spaarne. In low light he records the seams between planks. His brother Thomas uses the images to compare timber joints.",
+      "spouseIds": [],
+      "formerSpouseIds": [],
+      "childrenIds": [],
+      "sourceIds": [
+        "src-nha-1928",
+        "src-fam-1968"
+      ],
+      "artifactIds": [],
+      "events": [
+        {
+          "id": "evt-birth-willem-van-der-meer",
+          "type": "Birth",
+          "date": "1962-11-30",
+          "year": 1962,
+          "place": "Haarlem",
+          "personIds": [
+            "willem-van-der-meer"
+          ],
+          "sourceIds": [
+            "src-nha-1928"
+          ],
+          "title": "Geboorte van Willem van der Meer",
+          "titleNl": "Geboorte van Willem van der Meer",
+          "titleEn": "Birth of Willem van der Meer",
+          "description": "Willem van der Meer wordt geboren in Haarlem.",
+          "descriptionNl": "Willem van der Meer wordt geboren in Haarlem.",
+          "descriptionEn": "Willem van der Meer is born in Haarlem."
+        },
+        {
+          "id": "evt-work-willem-van-der-meer",
+          "type": "Occupation",
+          "date": "1989-08-03",
+          "year": 1989,
+          "place": "Haarlem",
+          "personIds": [
+            "willem-van-der-meer"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "Maritiem fotograaf in Haarlem",
+          "titleNl": "Maritiem fotograaf in Haarlem",
+          "titleEn": "Maritime Photographer in Haarlem",
+          "description": "Willem begint zijn fotoserie over houten scheepsrompen.",
+          "descriptionNl": "Willem begint zijn fotoserie over houten scheepsrompen.",
+          "descriptionEn": "Willem begins a photographic series on wooden hulls."
+        }
+      ],
+      "fatherId": "hendrik-van-der-meer",
+      "motherId": "clara-bakker",
+      "verificationScore": 93,
+      "verificationTier": "corroborated",
+      "verificationDetails": {
+        "score": 93,
+        "tier": "corroborated",
+        "summaryNl": "Fictief voorbeeld. De familiekroniek bevestigt de gezinsbanden.",
+        "summaryEn": "Fictional example. The family chronicle confirms the family links.",
+        "sourceCount": 2,
+        "primarySourceCount": 1,
+        "independentDomains": 1,
+        "clickableSourceCount": 2,
+        "factors": [
+          {
+            "labelNl": "Onderbouwing in het demoarchief",
+            "labelEn": "Evidence in the demo archive",
+            "weight": 83,
+            "passed": true
+          },
+          {
+            "labelNl": "Chronologie en gezinsbanden",
+            "labelEn": "Chronology and family links",
+            "weight": 10,
+            "passed": true
+          }
+        ],
+        "warningsNl": [],
+        "warningsEn": []
+      }
+    },
+    {
+      "id": "demo-root",
+      "firstName": "Lucas",
+      "lastName": "van der Meer",
+      "displayName": "Lucas van der Meer",
+      "gender": "M",
+      "birthDate": "1989-06-18",
+      "birthYear": 1989,
+      "birthPlace": "Delft",
+      "isLiving": true,
+      "branch": "core",
+      "confidence": "confirmed",
+      "occupation": "Historisch cartograaf",
+      "occupationNl": "Historisch cartograaf",
+      "occupationEn": "Historical Cartographer",
+      "bio": "Lucas tekent historische kaarten. Voor de familiekroniek verbindt hij Haarlem, Zwolle en Delft. Een kleine Schiester uit het plantenboek van zijn oma Anna geeft op zijn kaart het atelier aan.",
+      "bioNl": "Lucas tekent historische kaarten. Voor de familiekroniek verbindt hij Haarlem, Zwolle en Delft. Een kleine Schiester uit het plantenboek van zijn oma Anna geeft op zijn kaart het atelier aan.",
+      "bioEn": "Lucas draws historical maps. For the family chronicle he connects Haarlem, Zwolle and Delft. A small Schiester from his grandmother Anna’s folio marks the studio on his map.",
+      "spouseIds": [],
+      "formerSpouseIds": [],
+      "childrenIds": [],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "artifactIds": [
+        "art-delft-folio-1968"
+      ],
+      "events": [
+        {
+          "id": "evt-birth-demo-root",
+          "type": "Birth",
+          "date": "1989-06-18",
+          "year": 1989,
+          "place": "Delft",
+          "personIds": [
+            "demo-root"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "Geboorte van Lucas van der Meer",
+          "titleNl": "Geboorte van Lucas van der Meer",
+          "titleEn": "Birth of Lucas van der Meer",
+          "description": "Lucas van der Meer wordt geboren in Delft.",
+          "descriptionNl": "Lucas van der Meer wordt geboren in Delft.",
+          "descriptionEn": "Lucas van der Meer is born in Delft."
+        },
+        {
+          "id": "evt-work-demo-root",
+          "type": "Occupation",
+          "date": "2017-05-12",
+          "year": 2017,
+          "place": "Delft",
+          "personIds": [
+            "demo-root"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "Historisch cartograaf in Delft",
+          "titleNl": "Historisch cartograaf in Delft",
+          "titleEn": "Historical Cartographer in Delft",
+          "description": "Lucas tekent een reeks kaarten van de Schie.",
+          "descriptionNl": "Lucas tekent een reeks kaarten van de Schie.",
+          "descriptionEn": "Lucas draws a series of maps of the Schie."
+        },
+        {
+          "id": "evt-route-2026",
+          "type": "Document",
+          "date": "2026-06-21",
+          "year": 2026,
+          "place": "Delft",
+          "personIds": [
+            "demo-root",
+            "demo-sibling",
+            "demo-half-sibling"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "De familiekaart",
+          "titleNl": "De familiekaart",
+          "titleEn": "The family map",
+          "description": "Lucas, Eva en Nina voegen de route langs drie steden toe aan de familiekroniek.",
+          "descriptionNl": "Lucas, Eva en Nina voegen de route langs drie steden toe aan de familiekroniek.",
+          "descriptionEn": "Lucas, Eva and Nina add the three-city route to the family chronicle."
+        }
+      ],
+      "fatherId": "thomas-van-der-meer",
+      "motherId": "sophie-de-vries",
+      "verificationScore": 89,
+      "verificationTier": "corroborated",
+      "verificationDetails": {
+        "score": 89,
+        "tier": "corroborated",
+        "summaryNl": "Fictief voorbeeld. De familiekroniek bevestigt de gezinsbanden.",
+        "summaryEn": "Fictional example. The family chronicle confirms the family links.",
+        "sourceCount": 1,
+        "primarySourceCount": 0,
+        "independentDomains": 1,
+        "clickableSourceCount": 1,
+        "factors": [
+          {
+            "labelNl": "Onderbouwing in het demoarchief",
+            "labelEn": "Evidence in the demo archive",
+            "weight": 79,
+            "passed": true
+          },
+          {
+            "labelNl": "Chronologie en gezinsbanden",
+            "labelEn": "Chronology and family links",
+            "weight": 10,
+            "passed": true
+          }
+        ],
+        "warningsNl": [],
+        "warningsEn": []
+      }
+    },
+    {
+      "id": "demo-sibling",
+      "firstName": "Eva",
+      "lastName": "van der Meer",
+      "displayName": "Eva van der Meer",
+      "gender": "F",
+      "birthDate": "1992-03-09",
+      "birthYear": 1992,
+      "birthPlace": "Haarlem",
+      "isLiving": true,
+      "branch": "core",
+      "confidence": "confirmed",
+      "occupation": "Conservator",
+      "occupationNl": "Conservator",
+      "occupationEn": "Museum Curator",
+      "bio": "Eva stelt tentoonstellingen samen over het dagelijks werk in ateliers. Ze legt graag een stuk gereedschap naast een blad waarop je de sporen ervan kunt zien.",
+      "bioNl": "Eva stelt tentoonstellingen samen over het dagelijks werk in ateliers. Ze legt graag een stuk gereedschap naast een blad waarop je de sporen ervan kunt zien.",
+      "bioEn": "Eva curates exhibitions on everyday studio work. She likes to place a tool beside a sheet that bears its marks.",
+      "spouseIds": [],
+      "formerSpouseIds": [],
+      "childrenIds": [],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "artifactIds": [],
+      "events": [
+        {
+          "id": "evt-birth-demo-sibling",
+          "type": "Birth",
+          "date": "1992-03-09",
+          "year": 1992,
+          "place": "Haarlem",
+          "personIds": [
+            "demo-sibling"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "Geboorte van Eva van der Meer",
+          "titleNl": "Geboorte van Eva van der Meer",
+          "titleEn": "Birth of Eva van der Meer",
+          "description": "Eva van der Meer wordt geboren in Haarlem.",
+          "descriptionNl": "Eva van der Meer wordt geboren in Haarlem.",
+          "descriptionEn": "Eva van der Meer is born in Haarlem."
+        },
+        {
+          "id": "evt-work-demo-sibling",
+          "type": "Occupation",
+          "date": "2022-03-28",
+          "year": 2022,
+          "place": "Haarlem",
+          "personIds": [
+            "demo-sibling"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "Conservator in Haarlem",
+          "titleNl": "Conservator in Haarlem",
+          "titleEn": "Museum Curator in Haarlem",
+          "description": "Eva stelt een tentoonstelling over ambachtelijk gereedschap samen.",
+          "descriptionNl": "Eva stelt een tentoonstelling over ambachtelijk gereedschap samen.",
+          "descriptionEn": "Eva curates an exhibition on hand tools."
+        },
+        {
+          "id": "evt-route-2026",
+          "type": "Document",
+          "date": "2026-06-21",
+          "year": 2026,
+          "place": "Delft",
+          "personIds": [
+            "demo-root",
+            "demo-sibling",
+            "demo-half-sibling"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "De familiekaart",
+          "titleNl": "De familiekaart",
+          "titleEn": "The family map",
+          "description": "Lucas, Eva en Nina voegen de route langs drie steden toe aan de familiekroniek.",
+          "descriptionNl": "Lucas, Eva en Nina voegen de route langs drie steden toe aan de familiekroniek.",
+          "descriptionEn": "Lucas, Eva and Nina add the three-city route to the family chronicle."
+        }
+      ],
+      "fatherId": "thomas-van-der-meer",
+      "motherId": "sophie-de-vries",
+      "verificationScore": 89,
+      "verificationTier": "corroborated",
+      "verificationDetails": {
+        "score": 89,
+        "tier": "corroborated",
+        "summaryNl": "Fictief voorbeeld. De familiekroniek bevestigt de gezinsbanden.",
+        "summaryEn": "Fictional example. The family chronicle confirms the family links.",
+        "sourceCount": 1,
+        "primarySourceCount": 0,
+        "independentDomains": 1,
+        "clickableSourceCount": 1,
+        "factors": [
+          {
+            "labelNl": "Onderbouwing in het demoarchief",
+            "labelEn": "Evidence in the demo archive",
+            "weight": 79,
+            "passed": true
+          },
+          {
+            "labelNl": "Chronologie en gezinsbanden",
+            "labelEn": "Chronology and family links",
+            "weight": 10,
+            "passed": true
+          }
+        ],
+        "warningsNl": [],
+        "warningsEn": []
+      }
+    },
+    {
+      "id": "demo-half-sibling",
+      "firstName": "Nina",
+      "lastName": "van der Meer",
+      "displayName": "Nina van der Meer",
+      "gender": "F",
+      "birthDate": "2001-08-23",
+      "birthYear": 2001,
+      "birthPlace": "Delft",
+      "isLiving": true,
+      "branch": "core",
+      "confidence": "confirmed",
+      "occupation": "Stedenbouwkundige",
+      "occupationNl": "Stedenbouwkundige",
+      "occupationEn": "Urban Designer",
+      "bio": "Nina ontwerpt routes langs het water in Delft. Op wandelingen schetst ze waar de kade breed genoeg is voor een bankje met uitzicht op de Schie.",
+      "bioNl": "Nina ontwerpt routes langs het water in Delft. Op wandelingen schetst ze waar de kade breed genoeg is voor een bankje met uitzicht op de Schie.",
+      "bioEn": "Nina designs waterside routes in Delft. On walks she sketches where the quay is wide enough for a bench overlooking the Schie.",
+      "spouseIds": [],
+      "formerSpouseIds": [],
+      "childrenIds": [],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "artifactIds": [],
+      "events": [
+        {
+          "id": "evt-birth-demo-half-sibling",
+          "type": "Birth",
+          "date": "2001-08-23",
+          "year": 2001,
+          "place": "Delft",
+          "personIds": [
+            "demo-half-sibling"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "Geboorte van Nina van der Meer",
+          "titleNl": "Geboorte van Nina van der Meer",
+          "titleEn": "Birth of Nina van der Meer",
+          "description": "Nina van der Meer wordt geboren in Delft.",
+          "descriptionNl": "Nina van der Meer wordt geboren in Delft.",
+          "descriptionEn": "Nina van der Meer is born in Delft."
+        },
+        {
+          "id": "evt-work-demo-half-sibling",
+          "type": "Occupation",
+          "date": "2025-09-01",
+          "year": 2025,
+          "place": "Delft",
+          "personIds": [
+            "demo-half-sibling"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "Stedenbouwkundige in Delft",
+          "titleNl": "Stedenbouwkundige in Delft",
+          "titleEn": "Urban Designer in Delft",
+          "description": "Nina ontwerpt een wandelroute aan het water.",
+          "descriptionNl": "Nina ontwerpt een wandelroute aan het water.",
+          "descriptionEn": "Nina designs a waterside walking route."
+        },
+        {
+          "id": "evt-route-2026",
+          "type": "Document",
+          "date": "2026-06-21",
+          "year": 2026,
+          "place": "Delft",
+          "personIds": [
+            "demo-root",
+            "demo-sibling",
+            "demo-half-sibling"
+          ],
+          "sourceIds": [
+            "src-fam-1968"
+          ],
+          "title": "De familiekaart",
+          "titleNl": "De familiekaart",
+          "titleEn": "The family map",
+          "description": "Lucas, Eva en Nina voegen de route langs drie steden toe aan de familiekroniek.",
+          "descriptionNl": "Lucas, Eva en Nina voegen de route langs drie steden toe aan de familiekroniek.",
+          "descriptionEn": "Lucas, Eva and Nina add the three-city route to the family chronicle."
+        }
+      ],
+      "fatherId": "thomas-van-der-meer",
+      "motherId": "marta-jansen",
+      "verificationScore": 89,
+      "verificationTier": "corroborated",
+      "verificationDetails": {
+        "score": 89,
+        "tier": "corroborated",
+        "summaryNl": "Fictief voorbeeld. De familiekroniek bevestigt de gezinsbanden.",
+        "summaryEn": "Fictional example. The family chronicle confirms the family links.",
+        "sourceCount": 1,
+        "primarySourceCount": 0,
+        "independentDomains": 1,
+        "clickableSourceCount": 1,
+        "factors": [
+          {
+            "labelNl": "Onderbouwing in het demoarchief",
+            "labelEn": "Evidence in the demo archive",
+            "weight": 79,
+            "passed": true
+          },
+          {
+            "labelNl": "Chronologie en gezinsbanden",
+            "labelEn": "Chronology and family links",
+            "weight": 10,
+            "passed": true
+          }
+        ],
+        "warningsNl": [],
+        "warningsEn": []
+      }
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "art-haarlem-ledger-1954",
+      "indexNumber": 1,
+      "tier": "curated",
+      "branch": "van-der-meer",
+      "title": "Houtboek van de Haarlemse werf",
+      "titleNl": "Houtboek van de Haarlemse werf",
+      "titleEn": "Craft & Shipyard Ledger",
+      "date": "1954-05-18",
+      "year": 1954,
+      "category": "Memoir & Biography",
+      "imageUrl": "/artifacts/demo-haarlem-shipyard-ledger-1954.svg",
+      "aspectRatio": 1.43,
+      "archiveSource": "Werfarchief De Kromme Dissel (demo)",
+      "sourceUrl": "https://example.org/demo-archive/haarlem/houtboek-17",
+      "archivedCopyUrl": "/artifacts/demo-haarlem-shipyard-ledger-1954.svg",
+      "summary": "Hendrik tekent een schip van 12,40 meter boven vier leveringen hout. De stoffenindex van Clara verwijst naar dit blad. Thomas bestudeert de spanten.",
+      "summaryNl": "Hendrik tekent een schip van 12,40 meter boven vier leveringen hout. De stoffenindex van Clara verwijst naar dit blad. Thomas bestudeert de spanten.",
+      "summaryEn": "Hendrik sketches a 12.40-metre boat above four timber deliveries. Clara’s fabric index points to this sheet. Thomas studies the frames.",
+      "relevanceNl": "Clara Bakker schreef het nummer van dit houtboek op de achterkant van een kaartje met zeildoek. Zo vond haar zoon Thomas op blad 17 de tekening van zijn vader Hendrik van der Meer terug. De naam van het schip zoekt de familie nog.",
+      "relevanceEn": "Clara Bakker wrote the ledger number on the back of a card holding a scrap of sailcloth. It led her son Thomas to leaf 17 and a drawing by his father, Hendrik van der Meer. The family is still looking for the boat’s name.",
+      "parsedTextNl": "Houtboek van de werf · Haarlem, Spaarne · 12–18 mei 1954\nI Zijaanzicht · 12,40 m · II Grootspant\nDag | Houtsoort | Bestemming | Stuks | Lengte per stuk\n12 mei | Eiken | Spanten | 8 | 3,20 m\n13 mei | Grenen | Dekplanken | 16 | 4,50 m\n15 mei | Essen | Helmstok | 1 | 1,10 m\n18 mei | Eiken | Kielbalk | 1 | 9,60 m\nWerf De Kromme Dissel · Spaarne · Gekeurd H. van der Meer · Werkboek 4, blad 17",
+      "parsedTextEn": "Yard timber ledger · Haarlem, Spaarne · 12–18 May 1954\nI Side elevation · 12.40 m · II Midship section\nDay | Wood | Use | Pieces | Length per piece\n12 May | Oak | Frames | 8 | 3.20 m\n13 May | Pine | Deck planks | 16 | 4.50 m\n15 May | Ash | Tiller | 1 | 1.10 m\n18 May | Oak | Keel | 1 | 9.60 m\nDe Kromme Dissel shipyard · Spaarne · Approved by H. van der Meer · Ledger 4, leaf 17",
+      "callouts": [
+        {
+          "label": "Eiken voor de spanten",
+          "labelNl": "Eiken voor de spanten",
+          "labelEn": "Oak for the frames",
+          "description": "Op 12 mei kwamen acht stukken van elk 3,20 meter binnen.",
+          "descriptionNl": "Op 12 mei kwamen acht stukken van elk 3,20 meter binnen.",
+          "descriptionEn": "Eight pieces arrived on 12 May, each 3.20 metres long.",
+          "box": {
+            "x": 5.65,
+            "y": 56,
+            "w": 88.7,
+            "h": 6.3
+          }
+        },
+        {
+          "label": "De keuring",
+          "labelNl": "De keuring",
+          "labelEn": "The approval",
+          "description": "Onder de laatste regel staat bij ‘Gekeurd’ de naam H. van der Meer.",
+          "descriptionNl": "Onder de laatste regel staat bij ‘Gekeurd’ de naam H. van der Meer.",
+          "descriptionEn": "Below the last line, the approval bears the name H. van der Meer.",
+          "box": {
+            "x": 52,
+            "y": 81,
+            "w": 41,
+            "h": 6.5
+          }
+        }
+      ],
+      "compareIds": [
+        "art-zwolle-chart-1961",
+        "art-delft-folio-1968"
+      ],
+      "linkedPersonIds": [
+        "hendrik-van-der-meer",
+        "clara-bakker",
+        "thomas-van-der-meer"
+      ],
+      "placeName": "Haarlem"
+    },
+    {
+      "id": "art-zwolle-chart-1961",
+      "indexNumber": 2,
+      "tier": "curated",
+      "branch": "de-vries",
+      "title": "Winterdijk langs de IJssel",
+      "titleNl": "Winterdijk langs de IJssel",
+      "titleEn": "The IJssel winter dyke",
+      "date": "1961-02-07",
+      "year": 1961,
+      "category": "Provenance & Art",
+      "imageUrl": "/artifacts/demo-zwolle-water-chart-1961.svg",
+      "aspectRatio": 1.43,
+      "archiveSource": "Meetkring Rietboog (demo)",
+      "sourceUrl": "https://example.org/demo-archive/zwolle/veldkaart-6",
+      "archivedCopyUrl": "/artifacts/demo-zwolle-water-chart-1961.svg",
+      "summary": "Pieter zette drie meetpunten langs de rode dijklijn. Sophie verstevigde later de vouw in deze schematische veldkaart.",
+      "summaryNl": "Pieter zette drie meetpunten langs de rode dijklijn. Sophie verstevigde later de vouw in deze schematische veldkaart.",
+      "summaryEn": "Pieter plotted three stations along the red dyke line. Sophie later reinforced a fold in this schematic field chart.",
+      "relevanceNl": "Bij het laatste cijfer van 1,24 komen twee generaties De Vries samen. Pieter noteerde de waterstand om zes uur ’s ochtends. Jaren later koos zijn dochter Sophie een strookje papier dat net smal genoeg was om de scheur te dichten en de 4 vrij te laten.",
+      "relevanceEn": "Two generations of the De Vries family meet at the last digit of 1.24. Pieter recorded the water level at six in the morning. Years later his daughter Sophie chose a strip of paper just narrow enough to mend the tear and leave the 4 in view.",
+      "parsedTextNl": "Langs de winterdijk · Zwolle, IJssel · 7 februari 1961 · P. de Vries\nPeilstaat om 06.00 uur · meter boven lokaal nulpunt\nA 1,32 · B 1,28 · C 1,24\nMeetkring Rietboog · Veldkaart 6 · Schematische rivierloop, niet op schaal",
+      "parsedTextEn": "Along the winter dyke · Zwolle, IJssel · 7 February 1961 · P. de Vries\nGauge readings at 06.00 · metres above local datum\nA 1.32 · B 1.28 · C 1.24\nRietboog survey group · Field chart 6 · Schematic course of the river, not to scale",
+      "callouts": [
+        {
+          "label": "Meetpunt B",
+          "labelNl": "Meetpunt B",
+          "labelEn": "Station B",
+          "description": "Een stippellijn verbindt de rode markering op de dijk met de oever.",
+          "descriptionNl": "Een stippellijn verbindt de rode markering op de dijk met de oever.",
+          "descriptionEn": "A dotted line connects the red dyke marker to the bank.",
+          "box": {
+            "x": 42,
+            "y": 34,
+            "w": 9,
+            "h": 20
+          }
+        },
+        {
+          "label": "Drie peilen",
+          "labelNl": "Drie peilen",
+          "labelEn": "Three readings",
+          "description": "Om zes uur bedroeg het verschil tussen A en C acht centimeter.",
+          "descriptionNl": "Om zes uur bedroeg het verschil tussen A en C acht centimeter.",
+          "descriptionEn": "At six in the morning, the readings at A and C differed by eight centimetres.",
+          "box": {
+            "x": 62,
+            "y": 62.5,
+            "w": 30,
+            "h": 21.5
+          }
+        }
+      ],
+      "compareIds": [
+        "art-haarlem-ledger-1954",
+        "art-delft-folio-1968"
+      ],
+      "linkedPersonIds": [
+        "pieter-de-vries",
+        "sophie-de-vries"
+      ],
+      "placeName": "Zwolle"
+    },
+    {
+      "id": "art-delft-folio-1968",
+      "indexNumber": 3,
+      "tier": "curated",
+      "branch": "jansen",
+      "title": "De Schiester uit het Delftse plantenboek",
+      "titleNl": "De Schiester uit het Delftse plantenboek",
+      "titleEn": "The Schiester from the Delft botanical folio",
+      "date": "1968-06-21",
+      "year": 1968,
+      "category": "Provenance & Art",
+      "imageUrl": "/artifacts/demo-delft-botanical-folio-1968.svg",
+      "aspectRatio": 1.43,
+      "archiveSource": "Familiecollectie De Zaadkamer (demo)",
+      "sourceUrl": "https://example.org/demo-archive/delft/plantenboek-8",
+      "archivedCopyUrl": "/artifacts/demo-delft-botanical-folio-1968.svg",
+      "summary": "Anna ontwierp een bloem met zeven bloembladen. Marta nam de kleuren over in klei en Lucas gebruikte de bloem als kaartsymbool.",
+      "summaryNl": "Anna ontwierp een bloem met zeven bloembladen. Marta nam de kleuren over in klei en Lucas gebruikte de bloem als kaartsymbool.",
+      "summaryEn": "Anna invented a flower with seven petals. Marta translated its colours into clay, and Lucas used the flower as a map symbol.",
+      "relevanceNl": "De Schiester van Anna Jansen wees haar kleinzoon Lucas van der Meer de weg. Hij nam de zeven boogjes van de bloem over op zijn kaart om haar atelier te markeren. Toen hij de kaart in 2026 voor zijn zussen openvouwde, herkende Nina de bloem meteen.",
+      "relevanceEn": "Anna Jansen’s Schiester became a landmark for her grandson Lucas van der Meer. He traced the seven curves of the flower on his map to mark her studio. When he unfolded the map for his sisters in 2026, Nina recognised the flower at once.",
+      "parsedTextNl": "De Schiester · Delft, Schie · 21 juni 1968 · A. Jansen\nFig. 1 Bloeitak · 5 cm\nFig. 2 Detail · Zaaddoos in doorsnede\nKleurproeven · Blad 8 · I. Gele oker · II. Gebrande sienna · III. Bladgroen\nEerst oker, dan sienna.\nAtelier De Zaadkamer · Plantenboek, blad 8 · Inkt en waterverf",
+      "parsedTextEn": "The Schiester · Delft, Schie · 21 June 1968 · A. Jansen\nFig. 1 Flowering stem · 5 cm\nFig. 2 Detail · Seed capsule in section\nColour tests · Leaf 8 · I. Yellow ochre · II. Burnt sienna · III. Leaf green\nOchre first, then sienna.\nDe Zaadkamer studio · Botanical folio, leaf 8 · Ink and watercolour",
+      "callouts": [
+        {
+          "label": "Zeven bloembladen",
+          "labelNl": "Zeven bloembladen",
+          "labelEn": "Seven petals",
+          "description": "Fijne lijnen lopen vanuit het hart naar de rand van elk bloemblad.",
+          "descriptionNl": "Fijne lijnen lopen vanuit het hart naar de rand van elk bloemblad.",
+          "descriptionEn": "Fine lines run from the centre to the edge of each petal.",
+          "box": {
+            "x": 18,
+            "y": 22,
+            "w": 25,
+            "h": 36
+          }
+        },
+        {
+          "label": "De volgorde van de verf",
+          "labelNl": "De volgorde van de verf",
+          "labelEn": "The order of the washes",
+          "description": "Onder drie stalen schreef Anna ‘Eerst oker, dan sienna.’",
+          "descriptionNl": "Onder drie stalen schreef Anna ‘Eerst oker, dan sienna.’",
+          "descriptionEn": "Below the three samples Anna wrote “Ochre first, then sienna.”",
+          "box": {
+            "x": 65,
+            "y": 57,
+            "w": 28,
+            "h": 29
+          }
+        }
+      ],
+      "compareIds": [
+        "art-haarlem-ledger-1954",
+        "art-zwolle-chart-1961"
+      ],
+      "linkedPersonIds": [
+        "anna-jansen",
+        "marta-jansen",
+        "demo-root"
+      ],
+      "placeName": "Delft"
+    }
+  ],
+  "pdfDossiers": [],
+  "stories": [
+    {
+      "id": "story-haarlem-shipyard",
+      "category": "Craft & Enterprise",
+      "title": "Acht stukken eiken voor één schip",
+      "titleNl": "Acht stukken eiken voor één schip",
+      "titleEn": "Eight lengths of oak for one boat",
+      "body": "**De eerste regel.** Op 12 mei 1954 rolde Hendrik van der Meer acht stukken eiken uit elkaar op de werf aan het Spaarne. Elk stuk was 3,20 meter lang. Langs de kopse kanten liep hij terug om te zien welke kant de draad op boog.\n\n**Van boom naar romp.** Boven de tabel tekende Hendrik het schip van opzij. Rechts daarvan lijkt een waaier open te vallen. Kijk je van voren tegen een rij spanten aan, dan zie je precies die reeks bogen. Een stuk hout dat al de goede kant op groeide, kon hij met de draad mee zagen.\n\n**Een lapje linnen.** Clara Bakker gaf een staal zeildoek het nummer van dit werkboek. Jaren later zocht Thomas in de stoffenindex naar de naam van het schip. Hij vond blad 17, vier leveringen en de naam van zijn vader onderaan. Het vakje dat hij hoopte te vinden, had Hendrik nooit getekend.",
+      "bodyNl": "**De eerste regel.** Op 12 mei 1954 rolde Hendrik van der Meer acht stukken eiken uit elkaar op de werf aan het Spaarne. Elk stuk was 3,20 meter lang. Langs de kopse kanten liep hij terug om te zien welke kant de draad op boog.\n\n**Van boom naar romp.** Boven de tabel tekende Hendrik het schip van opzij. Rechts daarvan lijkt een waaier open te vallen. Kijk je van voren tegen een rij spanten aan, dan zie je precies die reeks bogen. Een stuk hout dat al de goede kant op groeide, kon hij met de draad mee zagen.\n\n**Een lapje linnen.** Clara Bakker gaf een staal zeildoek het nummer van dit werkboek. Jaren later zocht Thomas in de stoffenindex naar de naam van het schip. Hij vond blad 17, vier leveringen en de naam van zijn vader onderaan. Het vakje dat hij hoopte te vinden, had Hendrik nooit getekend.",
+      "bodyEn": "**The first line.** On 12 May 1954 Hendrik van der Meer rolled eight pieces of oak apart at the yard on the Spaarne. Each was 3.20 metres long. He walked back along the cut ends to see which way the grain curved.\n\n**From tree to hull.** Above the table Hendrik drew the boat in profile. To the right a fan seems to open. Look straight down a row of frames and you see just that sequence of arcs. Where a tree had grown into the right curve he could saw along the grain.\n\n**A scrap of linen.** Clara Bakker gave a sailcloth sample the number of this ledger. Years later Thomas searched her fabric index for the boat’s name. He found leaf 17, four deliveries and his father’s name at the bottom. Hendrik had never drawn a box for the one thing Thomas wanted to know.",
+      "artifactId": "art-haarlem-ledger-1954",
+      "thumbnailUrl": "/artifacts/demo-haarlem-shipyard-ledger-1954.svg",
+      "date": "1954-05-18",
+      "year": 1954,
+      "yearLabel": "1954",
+      "place": "Haarlem",
+      "branch": "van-der-meer",
+      "linkedPersonIds": [
+        "hendrik-van-der-meer",
+        "clara-bakker",
+        "thomas-van-der-meer"
+      ],
+      "sourceCitation": "Werfarchief De Kromme Dissel (demo) · KD 4 · blad 17 met stoffenindex",
+      "summary": "Hendrik tekent een schip van 12,40 meter boven vier leveringen hout. De stoffenindex van Clara verwijst naar dit blad. Thomas bestudeert de spanten.",
+      "summaryNl": "Hendrik tekent een schip van 12,40 meter boven vier leveringen hout. De stoffenindex van Clara verwijst naar dit blad. Thomas bestudeert de spanten.",
+      "summaryEn": "Hendrik sketches a 12.40-metre boat above four timber deliveries. Clara’s fabric index points to this sheet. Thomas studies the frames."
+    },
+    {
+      "id": "story-zwolle-dykes",
+      "category": "Origins & Migration",
+      "title": "Acht centimeter langs de IJssel",
+      "titleNl": "Acht centimeter langs de IJssel",
+      "titleEn": "Eight centimetres along the IJssel",
+      "body": "**Om zes uur.** Op 7 februari 1961 nam Pieter de Vries in Zwolle drie peilstanden over op zijn veldkaart. Hij schreef ze naast elkaar in een kleine tabel. Bij A stond 1,32 meter, bij B 1,28 en bij C 1,24. Alle drie waren ze gemeten vanaf hetzelfde lokale nulpunt.\n\n**De rode lijn.** Volg de winterdijk van links naar rechts. Bij B loopt een stippellijn naar de oever. Dat korte stukje was voor Pieter de weg van het pad boven op de dijk naar de plek waar hij het water kon aflezen.\n\n**Precies op de vouw.** Sophie de Vries kreeg de kaart later op haar werktafel. Een scheurtje bij de vouw liep naar de tabel toe. Ze schoof een strookje dun papier onder de rand, net smal genoeg om ook het laatste cijfer van 1,24 vrij te laten.",
+      "bodyNl": "**Om zes uur.** Op 7 februari 1961 nam Pieter de Vries in Zwolle drie peilstanden over op zijn veldkaart. Hij schreef ze naast elkaar in een kleine tabel. Bij A stond 1,32 meter, bij B 1,28 en bij C 1,24. Alle drie waren ze gemeten vanaf hetzelfde lokale nulpunt.\n\n**De rode lijn.** Volg de winterdijk van links naar rechts. Bij B loopt een stippellijn naar de oever. Dat korte stukje was voor Pieter de weg van het pad boven op de dijk naar de plek waar hij het water kon aflezen.\n\n**Precies op de vouw.** Sophie de Vries kreeg de kaart later op haar werktafel. Een scheurtje bij de vouw liep naar de tabel toe. Ze schoof een strookje dun papier onder de rand, net smal genoeg om ook het laatste cijfer van 1,24 vrij te laten.",
+      "bodyEn": "**Six in the morning.** On 7 February 1961 Pieter de Vries copied three gauge readings onto his field chart in Zwolle. He set them side by side in a small table. A read 1.32 metres, B 1.28 and C 1.24. All three used the same local datum.\n\n**The red line.** Follow the winter dyke from left to right. At B a dotted line reaches down to the bank. For Pieter that short stroke was the walk from the path on the crest to the spot where he could read the water level.\n\n**Right on the fold.** The chart eventually reached Sophie de Vries’s worktable. A tear along a fold ran towards the table. She slipped a strip of thin paper under the edge, just narrow enough to leave the last digit of 1.24 in view.",
+      "artifactId": "art-zwolle-chart-1961",
+      "thumbnailUrl": "/artifacts/demo-zwolle-water-chart-1961.svg",
+      "date": "1961-02-07",
+      "year": 1961,
+      "yearLabel": "1961",
+      "place": "Zwolle",
+      "branch": "de-vries",
+      "linkedPersonIds": [
+        "pieter-de-vries",
+        "sophie-de-vries"
+      ],
+      "sourceCitation": "Meetkring Rietboog (demo) · MR 61 · veldkaart 6 en restauratieblad",
+      "summary": "Pieter zette drie meetpunten langs de rode dijklijn. Sophie verstevigde later de vouw in deze schematische veldkaart.",
+      "summaryNl": "Pieter zette drie meetpunten langs de rode dijklijn. Sophie verstevigde later de vouw in deze schematische veldkaart.",
+      "summaryEn": "Pieter plotted three stations along the red dyke line. Sophie later reinforced a fold in this schematic field chart."
+    },
+    {
+      "id": "story-delft-botanicals",
+      "category": "Art, Music & Science",
+      "title": "Een bloem die alleen op papier groeit",
+      "titleNl": "Een bloem die alleen op papier groeit",
+      "titleEn": "A flower that grows only on paper",
+      "body": "**Een zevende blad.** In haar Delftse atelier draaide Anna Jansen het papier een slag. Tussen de zes bloembladen paste er nog één. Op 21 juni 1968 gaf ze haar verzonnen bloem een naam die bij de rivier paste. De Schiester kreeg blad 8 van het plantenboek.\n\n**Negen zaden.** Rechtsboven tekende ze de zaaddoos in doorsnede. Drie vakjes, elk met drie zaden. Wie zo precies de binnenkant van een bloem tekent, kan een lezer haast laten geloven dat er ergens langs de Schie een veld vol van staat.\n\n**Eerst oker, dan sienna.** Onder de kleurproeven liet Anna één aanwijzing achter. Marta Jansen volgde die volgorde op een proeftegel. Lucas van der Meer had voor zijn kaart alleen de omtrek nodig. Zeven kleine bogen waren genoeg om het atelier aan te geven.",
+      "bodyNl": "**Een zevende blad.** In haar Delftse atelier draaide Anna Jansen het papier een slag. Tussen de zes bloembladen paste er nog één. Op 21 juni 1968 gaf ze haar verzonnen bloem een naam die bij de rivier paste. De Schiester kreeg blad 8 van het plantenboek.\n\n**Negen zaden.** Rechtsboven tekende ze de zaaddoos in doorsnede. Drie vakjes, elk met drie zaden. Wie zo precies de binnenkant van een bloem tekent, kan een lezer haast laten geloven dat er ergens langs de Schie een veld vol van staat.\n\n**Eerst oker, dan sienna.** Onder de kleurproeven liet Anna één aanwijzing achter. Marta Jansen volgde die volgorde op een proeftegel. Lucas van der Meer had voor zijn kaart alleen de omtrek nodig. Zeven kleine bogen waren genoeg om het atelier aan te geven.",
+      "bodyEn": "**A seventh petal.** In her Delft studio Anna Jansen gave the paper a turn. There was room for one more petal among the six. On 21 June 1968 she named her invented flower after the river. The Schiester took its place on leaf 8 of the folio.\n\n**Nine seeds.** At the upper right she drew a section through the seed capsule. Three chambers, each holding three seeds. Draw the inside of a flower with that much care and a reader can almost believe there is a meadow full of them somewhere along the Schie.\n\n**Ochre first, then sienna.** Anna left one instruction below the colour tests. Marta Jansen followed that order on a sample tile. Lucas van der Meer needed only the outline for his map. Seven small arcs were enough to mark the studio.",
+      "artifactId": "art-delft-folio-1968",
+      "thumbnailUrl": "/artifacts/demo-delft-botanical-folio-1968.svg",
+      "date": "1968-06-21",
+      "year": 1968,
+      "yearLabel": "1968",
+      "place": "Delft",
+      "branch": "jansen",
+      "linkedPersonIds": [
+        "anna-jansen",
+        "marta-jansen",
+        "demo-root"
+      ],
+      "sourceCitation": "Familiecollectie De Zaadkamer (demo) · ZK 8 · blad 8 en aanvullingen",
+      "summary": "Anna ontwierp een bloem met zeven bloembladen. Marta nam de kleuren over in klei en Lucas gebruikte de bloem als kaartsymbool.",
+      "summaryNl": "Anna ontwierp een bloem met zeven bloembladen. Marta nam de kleuren over in klei en Lucas gebruikte de bloem als kaartsymbool.",
+      "summaryEn": "Anna invented a flower with seven petals. Marta translated its colours into clay, and Lucas used the flower as a map symbol."
+    },
+    {
+      "id": "story-four-branches-overview",
+      "category": "Life Portraits",
+      "title": "Drie Generaties langs Spaarne, IJssel en Schie",
+      "titleNl": "Drie Generaties langs Spaarne, IJssel en Schie",
+      "titleEn": "Three Generations along the Spaarne, IJssel, and Schie",
+      "body": "**Van der Meer: de werf.** De eerste datum op de kaart van Lucas is 14 april 1928, de geboortedag van zijn opa Hendrik in Haarlem. Hendrik tekende de spanten die hij maakte. Zijn zonen kijken ieder op hun manier naar hout. Thomas zoekt telmerken in oude kappen en Willem fotografeert de naden in scheepsrompen.\n\n**De Vries: het water.** In Zwolle zette Pieter drie meetpunten langs de IJssel op papier. Zijn dochter Sophie herstelde later de veldkaart. Haar kinderen Lucas en Eva kennen allebei de vouw die dwars door de bocht van de rivier loopt.\n\n**Bakker & Jansen: het atelier.** Clara bewaarde stalen zeildoek. Anna mengde verf voor een bloem die ze zelf bedacht. Een generatie later bindt Bram Bakker boeken in linnen en brengt Marta Jansen de kleuren van Anna aan op klei.\n\n**Twee huizen op één kaart.** Thomas en Sophie scheidden in 1996. Thomas trouwde in 1999 met Marta. Sophie trouwde met Bram. Nina, de dochter van Thomas en Marta, is de halfzus van Lucas en Eva. In 2026 tekent Lucas de route, kiest Eva de stukken en zoekt Nina langs de Schie een plek om de kaart open te vouwen.",
+      "bodyNl": "**Van der Meer: de werf.** De eerste datum op de kaart van Lucas is 14 april 1928, de geboortedag van zijn opa Hendrik in Haarlem. Hendrik tekende de spanten die hij maakte. Zijn zonen kijken ieder op hun manier naar hout. Thomas zoekt telmerken in oude kappen en Willem fotografeert de naden in scheepsrompen.\n\n**De Vries: het water.** In Zwolle zette Pieter drie meetpunten langs de IJssel op papier. Zijn dochter Sophie herstelde later de veldkaart. Haar kinderen Lucas en Eva kennen allebei de vouw die dwars door de bocht van de rivier loopt.\n\n**Bakker & Jansen: het atelier.** Clara bewaarde stalen zeildoek. Anna mengde verf voor een bloem die ze zelf bedacht. Een generatie later bindt Bram Bakker boeken in linnen en brengt Marta Jansen de kleuren van Anna aan op klei.\n\n**Twee huizen op één kaart.** Thomas en Sophie scheidden in 1996. Thomas trouwde in 1999 met Marta. Sophie trouwde met Bram. Nina, de dochter van Thomas en Marta, is de halfzus van Lucas en Eva. In 2026 tekent Lucas de route, kiest Eva de stukken en zoekt Nina langs de Schie een plek om de kaart open te vouwen.",
+      "bodyEn": "**Van der Meer: the yard.** The first date on Lucas’s map is 14 April 1928, the day his grandfather Hendrik was born in Haarlem. Hendrik drew the frames he built. His sons each have an eye for timber. Thomas looks for assembly marks in old roofs and Willem photographs the seams of hulls.\n\n**De Vries: the water.** In Zwolle, Pieter marked three stations along the IJssel on paper. His daughter Sophie later repaired the chart. Her children Lucas and Eva both know the fold that runs right through the bend in the river.\n\n**Bakker & Jansen: the studio.** Clara saved sailcloth samples. Anna mixed paint for a flower she invented. A generation later Bram Bakker binds books in linen and Marta Jansen brings Anna’s colours to clay.\n\n**Two homes on one map.** Thomas and Sophie divorced in 1996. Thomas married Marta in 1999. Sophie married Bram. Nina, the daughter of Thomas and Marta, is half-sister to Lucas and Eva. In 2026 Lucas draws the route, Eva selects the exhibits and Nina finds a place along the Schie to unfold the map.",
+      "year": 1928,
+      "yearLabel": "1928–2026",
+      "place": "Haarlem · Zwolle · Delft",
+      "branch": "core",
+      "linkedPersonIds": [
+        "hendrik-van-der-meer",
+        "clara-bakker",
+        "pieter-de-vries",
+        "anna-jansen",
+        "thomas-van-der-meer",
+        "sophie-de-vries",
+        "marta-jansen",
+        "bram-bakker",
+        "willem-van-der-meer",
+        "demo-root",
+        "demo-sibling",
+        "demo-half-sibling"
+      ],
+      "sourceCitation": "Familiecollectie De Zaadkamer (demo) · ZK 8",
+      "summary": "Een houtboek, een veldkaart en een bloem brengen vier familietakken samen op de kaart van Lucas.",
+      "summaryNl": "Een houtboek, een veldkaart en een bloem brengen vier familietakken samen op de kaart van Lucas.",
+      "summaryEn": "A ledger, a field chart and a flower bring four branches of the family together on Lucas’s map."
+    }
+  ],
+  "events": [
+    {
+      "id": "evt-birth-hendrik-van-der-meer",
+      "type": "Birth",
+      "date": "1928-04-14",
+      "year": 1928,
+      "place": "Haarlem",
+      "personIds": [
+        "hendrik-van-der-meer"
+      ],
+      "sourceIds": [
+        "src-nha-1928"
+      ],
+      "title": "Geboorte van Hendrik van der Meer",
+      "titleNl": "Geboorte van Hendrik van der Meer",
+      "titleEn": "Birth of Hendrik van der Meer",
+      "description": "Hendrik van der Meer wordt geboren in Haarlem.",
+      "descriptionNl": "Hendrik van der Meer wordt geboren in Haarlem.",
+      "descriptionEn": "Hendrik van der Meer is born in Haarlem."
+    },
+    {
+      "id": "evt-birth-clara-bakker",
+      "type": "Birth",
+      "date": "1931-09-22",
+      "year": 1931,
+      "place": "Zwolle",
+      "personIds": [
+        "clara-bakker"
+      ],
+      "sourceIds": [
+        "src-nha-1928"
+      ],
+      "title": "Geboorte van Clara Bakker",
+      "titleNl": "Geboorte van Clara Bakker",
+      "titleEn": "Birth of Clara Bakker",
+      "description": "Clara Bakker wordt geboren in Zwolle.",
+      "descriptionNl": "Clara Bakker wordt geboren in Zwolle.",
+      "descriptionEn": "Clara Bakker is born in Zwolle."
+    },
+    {
+      "id": "evt-birth-pieter-de-vries",
+      "type": "Birth",
+      "date": "1932-06-08",
+      "year": 1932,
+      "place": "Zwolle",
+      "personIds": [
+        "pieter-de-vries"
+      ],
+      "sourceIds": [
+        "src-co-1932"
+      ],
+      "title": "Geboorte van Pieter de Vries",
+      "titleNl": "Geboorte van Pieter de Vries",
+      "titleEn": "Birth of Pieter de Vries",
+      "description": "Pieter de Vries wordt geboren in Zwolle.",
+      "descriptionNl": "Pieter de Vries wordt geboren in Zwolle.",
+      "descriptionEn": "Pieter de Vries is born in Zwolle."
+    },
+    {
+      "id": "evt-birth-anna-jansen",
+      "type": "Birth",
+      "date": "1935-03-19",
+      "year": 1935,
+      "place": "Delft",
+      "personIds": [
+        "anna-jansen"
+      ],
+      "sourceIds": [
+        "src-sad-1935"
+      ],
+      "title": "Geboorte van Anna Jansen",
+      "titleNl": "Geboorte van Anna Jansen",
+      "titleEn": "Birth of Anna Jansen",
+      "description": "Anna Jansen wordt geboren in Delft.",
+      "descriptionNl": "Anna Jansen wordt geboren in Delft.",
+      "descriptionEn": "Anna Jansen is born in Delft."
+    },
+    {
+      "id": "evt-work-hendrik-van-der-meer",
+      "type": "Occupation",
+      "date": "1952-03-10",
+      "year": 1952,
+      "place": "Haarlem",
+      "personIds": [
+        "hendrik-van-der-meer"
+      ],
+      "sourceIds": [
+        "src-nha-1954"
+      ],
+      "title": "Scheepstimmerman in Haarlem",
+      "titleNl": "Scheepstimmerman in Haarlem",
+      "titleEn": "Master Shipwright in Haarlem",
+      "description": "Hendrik neemt de leiding over de bouw van houten rompen op werf De Kromme Dissel.",
+      "descriptionNl": "Hendrik neemt de leiding over de bouw van houten rompen op werf De Kromme Dissel.",
+      "descriptionEn": "Hendrik takes charge of building wooden hulls at De Kromme Dissel."
+    },
+    {
+      "id": "evt-marriage-1953",
+      "type": "Marriage",
+      "date": "1953-09-11",
+      "year": 1953,
+      "place": "Haarlem",
+      "personIds": [
+        "hendrik-van-der-meer",
+        "clara-bakker"
+      ],
+      "sourceIds": [
+        "src-nha-1928"
+      ],
+      "title": "Huwelijk van Hendrik en Clara",
+      "titleNl": "Huwelijk van Hendrik en Clara",
+      "titleEn": "Marriage of Hendrik and Clara",
+      "description": "Hendrik van der Meer en Clara Bakker trouwen in Haarlem.",
+      "descriptionNl": "Hendrik van der Meer en Clara Bakker trouwen in Haarlem.",
+      "descriptionEn": "Hendrik van der Meer and Clara Bakker marry in Haarlem."
+    },
+    {
+      "id": "evt-work-clara-bakker",
+      "type": "Occupation",
+      "date": "1954-03-02",
+      "year": 1954,
+      "place": "Haarlem",
+      "personIds": [
+        "clara-bakker"
+      ],
+      "sourceIds": [
+        "src-nha-1954"
+      ],
+      "title": "Textielarchivaris in Haarlem",
+      "titleNl": "Textielarchivaris in Haarlem",
+      "titleEn": "Textile Archivist in Haarlem",
+      "description": "Clara ordent de stalen zeildoek van de werf naar binding en gewicht.",
+      "descriptionNl": "Clara ordent de stalen zeildoek van de werf naar binding en gewicht.",
+      "descriptionEn": "Clara sorts the yard’s sailcloth samples by weave and weight."
+    },
+    {
+      "id": "evt-haarlem-ledger-1954",
+      "type": "Document",
+      "date": "1954-05-18",
+      "year": 1954,
+      "place": "Haarlem",
+      "personIds": [
+        "hendrik-van-der-meer",
+        "clara-bakker"
+      ],
+      "sourceIds": [
+        "src-nha-1954"
+      ],
+      "title": "Houtboek van de Haarlemse werf",
+      "titleNl": "Houtboek van de Haarlemse werf",
+      "titleEn": "Craft & Shipyard Ledger",
+      "description": "Hendrik keurt de laatste levering. Clara koppelt haar stoffenindex aan blad 17.",
+      "descriptionNl": "Hendrik keurt de laatste levering. Clara koppelt haar stoffenindex aan blad 17.",
+      "descriptionEn": "Hendrik approves the final delivery. Clara links her fabric index to leaf 17.",
+      "artifactId": "art-haarlem-ledger-1954"
+    },
+    {
+      "id": "evt-work-anna-jansen",
+      "type": "Occupation",
+      "date": "1956-04-16",
+      "year": 1956,
+      "place": "Delft",
+      "personIds": [
+        "anna-jansen"
+      ],
+      "sourceIds": [
+        "src-sad-1935"
+      ],
+      "title": "Botanisch illustrator in Delft",
+      "titleNl": "Botanisch illustrator in Delft",
+      "titleEn": "Botanical Illustrator in Delft",
+      "description": "Anna maakt haar eerste reeks doorsneden van zaaddozen voor atelier De Zaadkamer.",
+      "descriptionNl": "Anna maakt haar eerste reeks doorsneden van zaaddozen voor atelier De Zaadkamer.",
+      "descriptionEn": "Anna draws her first series of seed capsule sections for De Zaadkamer studio."
+    },
+    {
+      "id": "evt-work-pieter-de-vries",
+      "type": "Occupation",
+      "date": "1957-10-01",
+      "year": 1957,
+      "place": "Zwolle",
+      "personIds": [
+        "pieter-de-vries"
+      ],
+      "sourceIds": [
+        "src-co-1961"
+      ],
+      "title": "Waterbouwkundige in Zwolle",
+      "titleNl": "Waterbouwkundige in Zwolle",
+      "titleEn": "Hydraulic Engineer in Zwolle",
+      "description": "Pieter sluit zich aan bij Meetkring Rietboog en brengt de winterdijken in kaart.",
+      "descriptionNl": "Pieter sluit zich aan bij Meetkring Rietboog en brengt de winterdijken in kaart.",
+      "descriptionEn": "Pieter joins the Rietboog survey group to map the winter dykes."
+    },
+    {
+      "id": "evt-birth-thomas-van-der-meer",
+      "type": "Birth",
+      "date": "1958-05-12",
+      "year": 1958,
+      "place": "Haarlem",
+      "personIds": [
+        "thomas-van-der-meer"
+      ],
+      "sourceIds": [
+        "src-nha-1928"
+      ],
+      "title": "Geboorte van Thomas van der Meer",
+      "titleNl": "Geboorte van Thomas van der Meer",
+      "titleEn": "Birth of Thomas van der Meer",
+      "description": "Thomas van der Meer wordt geboren in Haarlem.",
+      "descriptionNl": "Thomas van der Meer wordt geboren in Haarlem.",
+      "descriptionEn": "Thomas van der Meer is born in Haarlem."
+    },
+    {
+      "id": "evt-marriage-1958",
+      "type": "Marriage",
+      "date": "1958-06-20",
+      "year": 1958,
+      "place": "Zwolle",
+      "personIds": [
+        "pieter-de-vries",
+        "anna-jansen"
+      ],
+      "sourceIds": [
+        "src-co-1932"
+      ],
+      "title": "Huwelijk van Pieter en Anna",
+      "titleNl": "Huwelijk van Pieter en Anna",
+      "titleEn": "Marriage of Pieter and Anna",
+      "description": "Pieter de Vries en Anna Jansen trouwen in Zwolle.",
+      "descriptionNl": "Pieter de Vries en Anna Jansen trouwen in Zwolle.",
+      "descriptionEn": "Pieter de Vries and Anna Jansen marry in Zwolle."
+    },
+    {
+      "id": "evt-birth-bram-bakker",
+      "type": "Birth",
+      "date": "1959-07-15",
+      "year": 1959,
+      "place": "Zwolle",
+      "personIds": [
+        "bram-bakker"
+      ],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "title": "Geboorte van Bram Bakker",
+      "titleNl": "Geboorte van Bram Bakker",
+      "titleEn": "Birth of Bram Bakker",
+      "description": "Bram Bakker wordt geboren in Zwolle.",
+      "descriptionNl": "Bram Bakker wordt geboren in Zwolle.",
+      "descriptionEn": "Bram Bakker is born in Zwolle."
+    },
+    {
+      "id": "evt-birth-sophie-de-vries",
+      "type": "Birth",
+      "date": "1960-10-04",
+      "year": 1960,
+      "place": "Zwolle",
+      "personIds": [
+        "sophie-de-vries"
+      ],
+      "sourceIds": [
+        "src-co-1932"
+      ],
+      "title": "Geboorte van Sophie de Vries",
+      "titleNl": "Geboorte van Sophie de Vries",
+      "titleEn": "Birth of Sophie de Vries",
+      "description": "Sophie de Vries wordt geboren in Zwolle.",
+      "descriptionNl": "Sophie de Vries wordt geboren in Zwolle.",
+      "descriptionEn": "Sophie de Vries is born in Zwolle."
+    },
+    {
+      "id": "evt-zwolle-chart-1961",
+      "type": "Document",
+      "date": "1961-02-07",
+      "year": 1961,
+      "place": "Zwolle",
+      "personIds": [
+        "pieter-de-vries"
+      ],
+      "sourceIds": [
+        "src-co-1961"
+      ],
+      "title": "Winterdijk langs de IJssel",
+      "titleNl": "Winterdijk langs de IJssel",
+      "titleEn": "The IJssel winter dyke",
+      "description": "Pieter tekent drie meetpunten in en noteert de waterstanden van zes uur.",
+      "descriptionNl": "Pieter tekent drie meetpunten in en noteert de waterstanden van zes uur.",
+      "descriptionEn": "Pieter plots three stations and adds the readings taken at six.",
+      "artifactId": "art-zwolle-chart-1961"
+    },
+    {
+      "id": "evt-birth-willem-van-der-meer",
+      "type": "Birth",
+      "date": "1962-11-30",
+      "year": 1962,
+      "place": "Haarlem",
+      "personIds": [
+        "willem-van-der-meer"
+      ],
+      "sourceIds": [
+        "src-nha-1928"
+      ],
+      "title": "Geboorte van Willem van der Meer",
+      "titleNl": "Geboorte van Willem van der Meer",
+      "titleEn": "Birth of Willem van der Meer",
+      "description": "Willem van der Meer wordt geboren in Haarlem.",
+      "descriptionNl": "Willem van der Meer wordt geboren in Haarlem.",
+      "descriptionEn": "Willem van der Meer is born in Haarlem."
+    },
+    {
+      "id": "evt-birth-marta-jansen",
+      "type": "Birth",
+      "date": "1964-01-27",
+      "year": 1964,
+      "place": "Delft",
+      "personIds": [
+        "marta-jansen"
+      ],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "title": "Geboorte van Marta Jansen",
+      "titleNl": "Geboorte van Marta Jansen",
+      "titleEn": "Birth of Marta Jansen",
+      "description": "Marta Jansen wordt geboren in Delft.",
+      "descriptionNl": "Marta Jansen wordt geboren in Delft.",
+      "descriptionEn": "Marta Jansen is born in Delft."
+    },
+    {
+      "id": "evt-delft-folio-1968",
+      "type": "Document",
+      "date": "1968-06-21",
+      "year": 1968,
+      "place": "Delft",
+      "personIds": [
+        "anna-jansen"
+      ],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "title": "De Schiester uit het Delftse plantenboek",
+      "titleNl": "De Schiester uit het Delftse plantenboek",
+      "titleEn": "The Schiester from the Delft botanical folio",
+      "description": "Anna voltooit blad 8 met de Schiester en drie kleurproeven.",
+      "descriptionNl": "Anna voltooit blad 8 met de Schiester en drie kleurproeven.",
+      "descriptionEn": "Anna completes leaf 8 with the Schiester and three colour tests.",
+      "artifactId": "art-delft-folio-1968"
+    },
+    {
+      "id": "evt-work-bram-bakker",
+      "type": "Occupation",
+      "date": "1985-09-18",
+      "year": 1985,
+      "place": "Zwolle",
+      "personIds": [
+        "bram-bakker"
+      ],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "title": "Boekbinder in Zwolle",
+      "titleNl": "Boekbinder in Zwolle",
+      "titleEn": "Master Bookbinder in Zwolle",
+      "description": "Bram bindt zijn eerste atlas met een linnen rug.",
+      "descriptionNl": "Bram bindt zijn eerste atlas met een linnen rug.",
+      "descriptionEn": "Bram binds his first atlas with a linen spine."
+    },
+    {
+      "id": "evt-marriage-1986",
+      "type": "Marriage",
+      "date": "1986-05-16",
+      "year": 1986,
+      "place": "Delft",
+      "personIds": [
+        "thomas-van-der-meer",
+        "sophie-de-vries"
+      ],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "title": "Huwelijk van Thomas en Sophie",
+      "titleNl": "Huwelijk van Thomas en Sophie",
+      "titleEn": "Marriage of Thomas and Sophie",
+      "description": "Thomas van der Meer en Sophie de Vries trouwen in Delft.",
+      "descriptionNl": "Thomas van der Meer en Sophie de Vries trouwen in Delft.",
+      "descriptionEn": "Thomas van der Meer and Sophie de Vries marry in Delft."
+    },
+    {
+      "id": "evt-birth-demo-root",
+      "type": "Birth",
+      "date": "1989-06-18",
+      "year": 1989,
+      "place": "Delft",
+      "personIds": [
+        "demo-root"
+      ],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "title": "Geboorte van Lucas van der Meer",
+      "titleNl": "Geboorte van Lucas van der Meer",
+      "titleEn": "Birth of Lucas van der Meer",
+      "description": "Lucas van der Meer wordt geboren in Delft.",
+      "descriptionNl": "Lucas van der Meer wordt geboren in Delft.",
+      "descriptionEn": "Lucas van der Meer is born in Delft."
+    },
+    {
+      "id": "evt-work-willem-van-der-meer",
+      "type": "Occupation",
+      "date": "1989-08-03",
+      "year": 1989,
+      "place": "Haarlem",
+      "personIds": [
+        "willem-van-der-meer"
+      ],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "title": "Maritiem fotograaf in Haarlem",
+      "titleNl": "Maritiem fotograaf in Haarlem",
+      "titleEn": "Maritime Photographer in Haarlem",
+      "description": "Willem begint zijn fotoserie over houten scheepsrompen.",
+      "descriptionNl": "Willem begint zijn fotoserie over houten scheepsrompen.",
+      "descriptionEn": "Willem begins a photographic series on wooden hulls."
+    },
+    {
+      "id": "evt-work-thomas-van-der-meer",
+      "type": "Occupation",
+      "date": "1991-04-02",
+      "year": 1991,
+      "place": "Haarlem",
+      "personIds": [
+        "thomas-van-der-meer"
+      ],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "title": "Bouwhistoricus in Haarlem",
+      "titleNl": "Bouwhistoricus in Haarlem",
+      "titleEn": "Architectural Historian in Haarlem",
+      "description": "Thomas begint een register van telmerken op kapspanten.",
+      "descriptionNl": "Thomas begint een register van telmerken op kapspanten.",
+      "descriptionEn": "Thomas starts a register of assembly marks on roof trusses."
+    },
+    {
+      "id": "evt-birth-demo-sibling",
+      "type": "Birth",
+      "date": "1992-03-09",
+      "year": 1992,
+      "place": "Haarlem",
+      "personIds": [
+        "demo-sibling"
+      ],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "title": "Geboorte van Eva van der Meer",
+      "titleNl": "Geboorte van Eva van der Meer",
+      "titleEn": "Birth of Eva van der Meer",
+      "description": "Eva van der Meer wordt geboren in Haarlem.",
+      "descriptionNl": "Eva van der Meer wordt geboren in Haarlem.",
+      "descriptionEn": "Eva van der Meer is born in Haarlem."
+    },
+    {
+      "id": "evt-work-sophie-de-vries",
+      "type": "Occupation",
+      "date": "1993-10-12",
+      "year": 1993,
+      "place": "Zwolle",
+      "personIds": [
+        "sophie-de-vries"
+      ],
+      "sourceIds": [
+        "src-co-1961"
+      ],
+      "title": "Papierrestaurator in Zwolle",
+      "titleNl": "Papierrestaurator in Zwolle",
+      "titleEn": "Paper Conservator in Zwolle",
+      "description": "Sophie verstevigt de vouw van veldkaart 6 met een strookje papier.",
+      "descriptionNl": "Sophie verstevigt de vouw van veldkaart 6 met een strookje papier.",
+      "descriptionEn": "Sophie reinforces the fold in field chart 6 with a strip of paper."
+    },
+    {
+      "id": "evt-divorce-1996",
+      "type": "Divorce",
+      "date": "1996-11-08",
+      "year": 1996,
+      "place": "Delft",
+      "personIds": [
+        "thomas-van-der-meer",
+        "sophie-de-vries"
+      ],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "title": "Scheiding van Thomas en Sophie",
+      "titleNl": "Scheiding van Thomas en Sophie",
+      "titleEn": "Thomas and Sophie divorce",
+      "description": "Thomas van der Meer en Sophie de Vries scheiden in 1996.",
+      "descriptionNl": "Thomas van der Meer en Sophie de Vries scheiden in 1996.",
+      "descriptionEn": "Thomas van der Meer and Sophie de Vries divorce in 1996."
+    },
+    {
+      "id": "evt-marriage-1999",
+      "type": "Marriage",
+      "date": "1999-09-03",
+      "year": 1999,
+      "place": "Delft",
+      "personIds": [
+        "thomas-van-der-meer",
+        "marta-jansen"
+      ],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "title": "Huwelijk van Thomas en Marta",
+      "titleNl": "Huwelijk van Thomas en Marta",
+      "titleEn": "Marriage of Thomas and Marta",
+      "description": "Thomas van der Meer en Marta Jansen trouwen in Delft.",
+      "descriptionNl": "Thomas van der Meer en Marta Jansen trouwen in Delft.",
+      "descriptionEn": "Thomas van der Meer and Marta Jansen marry in Delft."
+    },
+    {
+      "id": "evt-birth-demo-half-sibling",
+      "type": "Birth",
+      "date": "2001-08-23",
+      "year": 2001,
+      "place": "Delft",
+      "personIds": [
+        "demo-half-sibling"
+      ],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "title": "Geboorte van Nina van der Meer",
+      "titleNl": "Geboorte van Nina van der Meer",
+      "titleEn": "Birth of Nina van der Meer",
+      "description": "Nina van der Meer wordt geboren in Delft.",
+      "descriptionNl": "Nina van der Meer wordt geboren in Delft.",
+      "descriptionEn": "Nina van der Meer is born in Delft."
+    },
+    {
+      "id": "evt-marriage-2003",
+      "type": "Marriage",
+      "date": "2003-04-25",
+      "year": 2003,
+      "place": "Zwolle",
+      "personIds": [
+        "bram-bakker",
+        "sophie-de-vries"
+      ],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "title": "Huwelijk van Bram en Sophie",
+      "titleNl": "Huwelijk van Bram en Sophie",
+      "titleEn": "Marriage of Bram and Sophie",
+      "description": "Bram Bakker en Sophie de Vries trouwen in Zwolle.",
+      "descriptionNl": "Bram Bakker en Sophie de Vries trouwen in Zwolle.",
+      "descriptionEn": "Bram Bakker and Sophie de Vries marry in Zwolle."
+    },
+    {
+      "id": "evt-work-marta-jansen",
+      "type": "Occupation",
+      "date": "2008-05-15",
+      "year": 2008,
+      "place": "Delft",
+      "personIds": [
+        "marta-jansen"
+      ],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "title": "Keramist in Delft",
+      "titleNl": "Keramist in Delft",
+      "titleEn": "Ceramicist in Delft",
+      "description": "Marta probeert de kleuren van de Schiester uit op klei.",
+      "descriptionNl": "Marta probeert de kleuren van de Schiester uit op klei.",
+      "descriptionEn": "Marta tests the colours of the Schiester on clay."
+    },
+    {
+      "id": "evt-death-hendrik-van-der-meer",
+      "type": "Death",
+      "date": "2009-11-03",
+      "year": 2009,
+      "place": "Haarlem",
+      "personIds": [
+        "hendrik-van-der-meer"
+      ],
+      "sourceIds": [
+        "src-nha-1928"
+      ],
+      "title": "Overlijden van Hendrik van der Meer",
+      "titleNl": "Overlijden van Hendrik van der Meer",
+      "titleEn": "Death of Hendrik van der Meer",
+      "description": "Hendrik van der Meer overlijdt in Haarlem.",
+      "descriptionNl": "Hendrik van der Meer overlijdt in Haarlem.",
+      "descriptionEn": "Hendrik van der Meer dies in Haarlem."
+    },
+    {
+      "id": "evt-death-pieter-de-vries",
+      "type": "Death",
+      "date": "2014-08-29",
+      "year": 2014,
+      "place": "Zwolle",
+      "personIds": [
+        "pieter-de-vries"
+      ],
+      "sourceIds": [
+        "src-co-1932"
+      ],
+      "title": "Overlijden van Pieter de Vries",
+      "titleNl": "Overlijden van Pieter de Vries",
+      "titleEn": "Death of Pieter de Vries",
+      "description": "Pieter de Vries overlijdt in Zwolle.",
+      "descriptionNl": "Pieter de Vries overlijdt in Zwolle.",
+      "descriptionEn": "Pieter de Vries dies in Zwolle."
+    },
+    {
+      "id": "evt-death-clara-bakker",
+      "type": "Death",
+      "date": "2016-02-18",
+      "year": 2016,
+      "place": "Haarlem",
+      "personIds": [
+        "clara-bakker"
+      ],
+      "sourceIds": [
+        "src-nha-1928"
+      ],
+      "title": "Overlijden van Clara Bakker",
+      "titleNl": "Overlijden van Clara Bakker",
+      "titleEn": "Death of Clara Bakker",
+      "description": "Clara Bakker overlijdt in Haarlem.",
+      "descriptionNl": "Clara Bakker overlijdt in Haarlem.",
+      "descriptionEn": "Clara Bakker dies in Haarlem."
+    },
+    {
+      "id": "evt-work-demo-root",
+      "type": "Occupation",
+      "date": "2017-05-12",
+      "year": 2017,
+      "place": "Delft",
+      "personIds": [
+        "demo-root"
+      ],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "title": "Historisch cartograaf in Delft",
+      "titleNl": "Historisch cartograaf in Delft",
+      "titleEn": "Historical Cartographer in Delft",
+      "description": "Lucas tekent een reeks kaarten van de Schie.",
+      "descriptionNl": "Lucas tekent een reeks kaarten van de Schie.",
+      "descriptionEn": "Lucas draws a series of maps of the Schie."
+    },
+    {
+      "id": "evt-death-anna-jansen",
+      "type": "Death",
+      "date": "2021-05-11",
+      "year": 2021,
+      "place": "Zwolle",
+      "personIds": [
+        "anna-jansen"
+      ],
+      "sourceIds": [
+        "src-co-1932"
+      ],
+      "title": "Overlijden van Anna Jansen",
+      "titleNl": "Overlijden van Anna Jansen",
+      "titleEn": "Death of Anna Jansen",
+      "description": "Anna Jansen overlijdt in Zwolle.",
+      "descriptionNl": "Anna Jansen overlijdt in Zwolle.",
+      "descriptionEn": "Anna Jansen dies in Zwolle."
+    },
+    {
+      "id": "evt-work-demo-sibling",
+      "type": "Occupation",
+      "date": "2022-03-28",
+      "year": 2022,
+      "place": "Haarlem",
+      "personIds": [
+        "demo-sibling"
+      ],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "title": "Conservator in Haarlem",
+      "titleNl": "Conservator in Haarlem",
+      "titleEn": "Museum Curator in Haarlem",
+      "description": "Eva stelt een tentoonstelling over ambachtelijk gereedschap samen.",
+      "descriptionNl": "Eva stelt een tentoonstelling over ambachtelijk gereedschap samen.",
+      "descriptionEn": "Eva curates an exhibition on hand tools."
+    },
+    {
+      "id": "evt-work-demo-half-sibling",
+      "type": "Occupation",
+      "date": "2025-09-01",
+      "year": 2025,
+      "place": "Delft",
+      "personIds": [
+        "demo-half-sibling"
+      ],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "title": "Stedenbouwkundige in Delft",
+      "titleNl": "Stedenbouwkundige in Delft",
+      "titleEn": "Urban Designer in Delft",
+      "description": "Nina ontwerpt een wandelroute aan het water.",
+      "descriptionNl": "Nina ontwerpt een wandelroute aan het water.",
+      "descriptionEn": "Nina designs a waterside walking route."
+    },
+    {
+      "id": "evt-route-2026",
+      "type": "Document",
+      "date": "2026-06-21",
+      "year": 2026,
+      "place": "Delft",
+      "personIds": [
+        "demo-root",
+        "demo-sibling",
+        "demo-half-sibling"
+      ],
+      "sourceIds": [
+        "src-fam-1968"
+      ],
+      "title": "De familiekaart",
+      "titleNl": "De familiekaart",
+      "titleEn": "The family map",
+      "description": "Lucas, Eva en Nina voegen de route langs drie steden toe aan de familiekroniek.",
+      "descriptionNl": "Lucas, Eva en Nina voegen de route langs drie steden toe aan de familiekroniek.",
+      "descriptionEn": "Lucas, Eva and Nina add the three-city route to the family chronicle."
+    }
+  ],
+  "places": [
+    {
+      "id": "place-haarlem",
+      "name": "Haarlem",
+      "nameNl": "Haarlem",
+      "nameEn": "Haarlem",
+      "region": "Noord-Holland",
+      "regionNl": "Noord-Holland",
+      "regionEn": "North Holland",
+      "country": "Nederland",
+      "countryNl": "Nederland",
+      "countryEn": "Netherlands",
+      "lat": 52.3874,
+      "lng": 4.6462,
+      "primaryBranch": "van-der-meer",
+      "heroImageUrl": "/artifacts/demo-haarlem-shipyard-ledger-1954.svg",
+      "yearMin": 1928,
+      "yearMax": 2022,
+      "personIds": [
+        "hendrik-van-der-meer",
+        "clara-bakker",
+        "thomas-van-der-meer",
+        "willem-van-der-meer",
+        "demo-sibling"
+      ],
+      "eventIds": [
+        "evt-birth-hendrik-van-der-meer",
+        "evt-work-hendrik-van-der-meer",
+        "evt-marriage-1953",
+        "evt-work-clara-bakker",
+        "evt-haarlem-ledger-1954",
+        "evt-birth-thomas-van-der-meer",
+        "evt-birth-willem-van-der-meer",
+        "evt-work-willem-van-der-meer",
+        "evt-work-thomas-van-der-meer",
+        "evt-birth-demo-sibling",
+        "evt-death-hendrik-van-der-meer",
+        "evt-death-clara-bakker",
+        "evt-work-demo-sibling"
+      ],
+      "artifactIds": [
+        "art-haarlem-ledger-1954"
+      ],
+      "summary": "Aan het Spaarne hield Hendrik het houtboek bij en bewaarde Clara de stalen zeildoek.",
+      "summaryNl": "Aan het Spaarne hield Hendrik het houtboek bij en bewaarde Clara de stalen zeildoek.",
+      "summaryEn": "On the Spaarne Hendrik kept the timber ledger and Clara saved sailcloth samples."
+    },
+    {
+      "id": "place-zwolle",
+      "name": "Zwolle",
+      "nameNl": "Zwolle",
+      "nameEn": "Zwolle",
+      "region": "Overijssel",
+      "regionNl": "Overijssel",
+      "regionEn": "Overijssel",
+      "country": "Nederland",
+      "countryNl": "Nederland",
+      "countryEn": "Netherlands",
+      "lat": 52.5168,
+      "lng": 6.083,
+      "primaryBranch": "de-vries",
+      "heroImageUrl": "/artifacts/demo-zwolle-water-chart-1961.svg",
+      "yearMin": 1931,
+      "yearMax": 2021,
+      "personIds": [
+        "clara-bakker",
+        "pieter-de-vries",
+        "anna-jansen",
+        "sophie-de-vries",
+        "bram-bakker"
+      ],
+      "eventIds": [
+        "evt-birth-clara-bakker",
+        "evt-birth-pieter-de-vries",
+        "evt-work-pieter-de-vries",
+        "evt-marriage-1958",
+        "evt-birth-bram-bakker",
+        "evt-birth-sophie-de-vries",
+        "evt-zwolle-chart-1961",
+        "evt-work-bram-bakker",
+        "evt-work-sophie-de-vries",
+        "evt-marriage-2003",
+        "evt-death-pieter-de-vries",
+        "evt-death-anna-jansen"
+      ],
+      "artifactIds": [
+        "art-zwolle-chart-1961"
+      ],
+      "summary": "Langs de IJssel verbindt de rode dijklijn de drie meetpunten van Pieter.",
+      "summaryNl": "Langs de IJssel verbindt de rode dijklijn de drie meetpunten van Pieter.",
+      "summaryEn": "Along the IJssel a red dyke line links Pieter’s three stations."
+    },
+    {
+      "id": "place-delft",
+      "name": "Delft",
+      "nameNl": "Delft",
+      "nameEn": "Delft",
+      "region": "Zuid-Holland",
+      "regionNl": "Zuid-Holland",
+      "regionEn": "South Holland",
+      "country": "Nederland",
+      "countryNl": "Nederland",
+      "countryEn": "Netherlands",
+      "lat": 52.0116,
+      "lng": 4.3571,
+      "primaryBranch": "jansen",
+      "heroImageUrl": "/artifacts/demo-delft-botanical-folio-1968.svg",
+      "yearMin": 1935,
+      "yearMax": 2026,
+      "personIds": [
+        "anna-jansen",
+        "thomas-van-der-meer",
+        "sophie-de-vries",
+        "marta-jansen",
+        "demo-root",
+        "demo-sibling",
+        "demo-half-sibling"
+      ],
+      "eventIds": [
+        "evt-birth-anna-jansen",
+        "evt-work-anna-jansen",
+        "evt-birth-marta-jansen",
+        "evt-delft-folio-1968",
+        "evt-marriage-1986",
+        "evt-birth-demo-root",
+        "evt-divorce-1996",
+        "evt-marriage-1999",
+        "evt-birth-demo-half-sibling",
+        "evt-work-marta-jansen",
+        "evt-work-demo-root",
+        "evt-work-demo-half-sibling",
+        "evt-route-2026"
+      ],
+      "artifactIds": [
+        "art-delft-folio-1968"
+      ],
+      "summary": "In het atelier aan de Schie gaf Anna een zelfbedachte bloem zeven bloembladen.",
+      "summaryNl": "In het atelier aan de Schie gaf Anna een zelfbedachte bloem zeven bloembladen.",
+      "summaryEn": "In her studio by the Schie Anna gave her imaginary flower seven petals."
+    }
+  ],
+  "chapters": [
+    {
+      "id": "chapter-1",
+      "number": 1,
+      "branch": "van-der-meer",
+      "familyLabel": "Van der Meer & De Vries",
+      "familyLabelNl": "Van der Meer & De Vries",
+      "familyLabelEn": "Van der Meer & De Vries",
+      "years": "1928–1968",
+      "title": "Wat past er op één blad?",
+      "titleNl": "Wat past er op één blad?",
+      "titleEn": "What fits on one sheet?",
+      "paragraphs": [
+        "In Haarlem tekende Hendrik een heel schip boven vier regels hout. Wie de eerste regel hardop leest, komt op acht stukken eiken van 3,20 meter. Naast de tekening staat de lengte van het schip zelf. De getallen lijken elkaar tegen te spreken tot je de kromming van een spant volgt. [1]",
+        "In Zwolle had Pieter aan drie letters genoeg. A, B en C verbinden een wandeling over de winterdijk met een tabel rechtsonder op de kaart. Tussen de eerste en de laatste peilschaal scheelt het acht centimeter. [2]",
+        "In Delft hield Anna aan de rechterkant van haar papier een strook vrij. Daar zou ze het binnenste van een zaaddoos tekenen. Alle drie lieten ze op één blad zien wat je vanaf de kant nooit tegelijk kon zien."
+      ],
+      "paragraphsNl": [
+        "In Haarlem tekende Hendrik een heel schip boven vier regels hout. Wie de eerste regel hardop leest, komt op acht stukken eiken van 3,20 meter. Naast de tekening staat de lengte van het schip zelf. De getallen lijken elkaar tegen te spreken tot je de kromming van een spant volgt. [1]",
+        "In Zwolle had Pieter aan drie letters genoeg. A, B en C verbinden een wandeling over de winterdijk met een tabel rechtsonder op de kaart. Tussen de eerste en de laatste peilschaal scheelt het acht centimeter. [2]",
+        "In Delft hield Anna aan de rechterkant van haar papier een strook vrij. Daar zou ze het binnenste van een zaaddoos tekenen. Alle drie lieten ze op één blad zien wat je vanaf de kant nooit tegelijk kon zien."
+      ],
+      "paragraphsEn": [
+        "In Haarlem Hendrik drew a whole boat above four lines of timber. Read the first line aloud and you get eight pieces of oak measuring 3.20 metres each. Beside the drawing is the length of the boat itself. The numbers seem at odds until you follow the curve of a frame. [1]",
+        "In Zwolle Pieter needed just three letters. A, B and C connect a walk along the winter dyke to a table at the foot of the chart. Eight centimetres separate the first and last readings. [2]",
+        "In Delft Anna left a strip of paper free on the right. There she would draw the inside of a seed capsule. All three fitted onto one sheet what you could never see all at once from the bank."
+      ],
+      "pullQuote": "Tussen de eerste en de laatste peilschaal scheelt het acht centimeter.",
+      "pullQuoteNl": "Tussen de eerste en de laatste peilschaal scheelt het acht centimeter.",
+      "pullQuoteEn": "Eight centimetres separate the first and last readings.",
+      "routeMap": {
+        "stops": [
+          {
+            "name": "Haarlem",
+            "lat": 52.3874,
+            "lng": 4.6462,
+            "year": 1954,
+            "label": "De werf",
+            "labelNl": "De werf",
+            "labelEn": "The yard"
+          },
+          {
+            "name": "Zwolle",
+            "lat": 52.5168,
+            "lng": 6.083,
+            "year": 1961,
+            "label": "De winterdijk",
+            "labelNl": "De winterdijk",
+            "labelEn": "The winter dyke"
+          },
+          {
+            "name": "Delft",
+            "lat": 52.0116,
+            "lng": 4.3571,
+            "year": 1968,
+            "label": "Het atelier",
+            "labelNl": "Het atelier",
+            "labelEn": "The studio"
+          }
+        ]
+      },
+      "artifactId": "art-haarlem-ledger-1954",
+      "footnoteIds": [
+        "fn-1",
+        "fn-2"
+      ]
+    },
+    {
+      "id": "chapter-2",
+      "number": 2,
+      "branch": "jansen",
+      "familyLabel": "Bakker & Jansen",
+      "familyLabelNl": "Bakker & Jansen",
+      "familyLabelEn": "Bakker & Jansen",
+      "years": "1968–2026",
+      "title": "De bloem wordt een teken op de kaart",
+      "titleNl": "De bloem wordt een teken op de kaart",
+      "titleEn": "A flower becomes a map symbol",
+      "paragraphs": [
+        "De tweede tocht begint in Haarlem met een stukje linnen. Clara hechtte het aan een kaart, schreef het nummer van een werkboek achterop en borg het op tussen de andere stalen. Zo kon Thomas later de weg terugvinden naar een tekening van zijn vader.",
+        "In Zwolle legden Sophie en Bram de veldkaart vlak op tafel. Een vouw in een kaart heeft een geheugen. Zodra Bram zijn hand optilde, kwam de rand weer omhoog. Sophie koos voor de reparatie het dunste papier dat ze had.",
+        "In Delft nam Marta de kleuren van Anna over in klei. Lucas trok alleen de golvende omtrek van de bloem na. [3] Toen hij in 2026 de kaart voor Eva en Nina openvouwde, wees Nina meteen naar de Schiester. Daar aan de Schie eindigde hun wandeling. [4]"
+      ],
+      "paragraphsNl": [
+        "De tweede tocht begint in Haarlem met een stukje linnen. Clara hechtte het aan een kaart, schreef het nummer van een werkboek achterop en borg het op tussen de andere stalen. Zo kon Thomas later de weg terugvinden naar een tekening van zijn vader.",
+        "In Zwolle legden Sophie en Bram de veldkaart vlak op tafel. Een vouw in een kaart heeft een geheugen. Zodra Bram zijn hand optilde, kwam de rand weer omhoog. Sophie koos voor de reparatie het dunste papier dat ze had.",
+        "In Delft nam Marta de kleuren van Anna over in klei. Lucas trok alleen de golvende omtrek van de bloem na. [3] Toen hij in 2026 de kaart voor Eva en Nina openvouwde, wees Nina meteen naar de Schiester. Daar aan de Schie eindigde hun wandeling. [4]"
+      ],
+      "paragraphsEn": [
+        "The second journey starts in Haarlem with a piece of linen. Clara stitched it to a card, wrote a ledger number on the back and filed it among the other samples. Years later Thomas could find his way back to a drawing by his father.",
+        "In Zwolle Sophie and Bram laid the field chart flat on a table. A fold in a map has a memory. As soon as Bram lifted his hand the edge rose again. Sophie chose her thinnest paper for the repair.",
+        "In Delft Marta translated Anna’s colours into clay. Lucas traced only the scalloped outline of the flower. [3] When he unfolded the map for Eva and Nina in 2026, Nina pointed straight to the Schiester. There on the Schie their walk ended. [4]"
+      ],
+      "pullQuote": "Eerst oker, dan sienna.",
+      "pullQuoteNl": "Eerst oker, dan sienna.",
+      "pullQuoteEn": "Ochre first, then sienna.",
+      "routeMap": {
+        "stops": [
+          {
+            "name": "Haarlem",
+            "lat": 52.3874,
+            "lng": 4.6462,
+            "year": 1991,
+            "label": "Clara’s index",
+            "labelNl": "Clara’s index",
+            "labelEn": "Clara’s index"
+          },
+          {
+            "name": "Zwolle",
+            "lat": 52.5168,
+            "lng": 6.083,
+            "year": 1993,
+            "label": "De herstelde kaart",
+            "labelNl": "De herstelde kaart",
+            "labelEn": "The repaired chart"
+          },
+          {
+            "name": "Delft",
+            "lat": 52.0116,
+            "lng": 4.3571,
+            "year": 2026,
+            "label": "Het bloemsymbool",
+            "labelNl": "Het bloemsymbool",
+            "labelEn": "The flower symbol"
+          }
+        ]
+      },
+      "artifactId": "art-delft-folio-1968",
+      "footnoteIds": [
+        "fn-3",
+        "fn-4"
+      ]
+    }
+  ],
+  "footnotes": [
+    {
+      "id": "fn-1",
+      "number": 1,
+      "text": "Werkboek 4, blad 17 geeft de lengte per stuk. De acht stukken eiken meten samen 25,60 meter.",
+      "textNl": "Werkboek 4, blad 17 geeft de lengte per stuk. De acht stukken eiken meten samen 25,60 meter.",
+      "textEn": "Ledger 4, leaf 17 gives the length per piece. The eight pieces of oak total 25.60 metres.",
+      "sourceId": "src-nha-1954",
+      "url": "https://example.org/demo-archive/haarlem/houtboek-17"
+    },
+    {
+      "id": "fn-2",
+      "number": 2,
+      "text": "Veldkaart 6 gebruikt een lokaal nulpunt. De peilen zijn onderling vergelijkbaar.",
+      "textNl": "Veldkaart 6 gebruikt een lokaal nulpunt. De peilen zijn onderling vergelijkbaar.",
+      "textEn": "Field chart 6 uses a local datum. The three readings can be compared with each other.",
+      "sourceId": "src-co-1961",
+      "url": "https://example.org/demo-archive/zwolle/veldkaart-6"
+    },
+    {
+      "id": "fn-3",
+      "number": 3,
+      "text": "Op blad 8 staat de volgorde van de verflagen onder de drie proeven.",
+      "textNl": "Op blad 8 staat de volgorde van de verflagen onder de drie proeven.",
+      "textEn": "On leaf 8 the order of the washes appears below the three colour tests.",
+      "sourceId": "src-fam-1968",
+      "url": "https://example.org/demo-archive/delft/plantenboek-8"
+    },
+    {
+      "id": "fn-4",
+      "number": 4,
+      "text": "De aanvulling uit 2026 beschrijft de kaart van Lucas en de keuze van de stukken.",
+      "textNl": "De aanvulling uit 2026 beschrijft de kaart van Lucas en de keuze van de stukken.",
+      "textEn": "The 2026 supplement describes Lucas’s map and the selection of exhibits.",
+      "sourceId": "src-fam-1968",
+      "url": "https://example.org/demo-archive/delft/plantenboek-8"
+    }
+  ],
+  "sources": [
+    {
+      "id": "src-nha-1928",
+      "title": "Gezinsregister Van der Meer en Bakker, 1928–2016",
+      "repository": "Noorderlicht Huisarchief (demo)",
+      "reference": "NH 12 · kaart 28 met vervolgbladen",
+      "year": 1928,
+      "type": "primary_archive",
+      "url": "https://example.org/demo-archive/haarlem/gezinskaart-28"
+    },
+    {
+      "id": "src-nha-1954",
+      "title": "Houtboek en werkplaatsregister, mei 1954",
+      "repository": "Werfarchief De Kromme Dissel (demo)",
+      "reference": "KD 4 · blad 17 met stoffenindex",
+      "year": 1954,
+      "type": "primary_archive",
+      "url": "https://example.org/demo-archive/haarlem/houtboek-17",
+      "archivedCopyUrl": "/artifacts/demo-haarlem-shipyard-ledger-1954.svg"
+    },
+    {
+      "id": "src-co-1932",
+      "title": "Gezinsbladen De Vries en Jansen, 1932–2021",
+      "repository": "Collectie Oeverlicht (demo)",
+      "reference": "CO 2 · bladen 6 en 7",
+      "year": 1932,
+      "type": "primary_archive",
+      "url": "https://example.org/demo-archive/zwolle/gezinsbladen-6-7"
+    },
+    {
+      "id": "src-co-1961",
+      "title": "IJsselreeks, wintermetingen van 1961",
+      "repository": "Meetkring Rietboog (demo)",
+      "reference": "MR 61 · veldkaart 6 en restauratieblad",
+      "year": 1961,
+      "type": "primary_archive",
+      "url": "https://example.org/demo-archive/zwolle/veldkaart-6",
+      "archivedCopyUrl": "/artifacts/demo-zwolle-water-chart-1961.svg"
+    },
+    {
+      "id": "src-sad-1935",
+      "title": "Geboortebladen en makersregister, 1935–2021",
+      "repository": "Stichting Atelierdocumentatie Dauw (demo)",
+      "reference": "AD 3 · kaarten J en bijlagen",
+      "year": 1935,
+      "type": "primary_archive",
+      "url": "https://example.org/demo-archive/delft/makersregister-j"
+    },
+    {
+      "id": "src-fam-1968",
+      "title": "Plantenboek uit 1968 en familiekroniek tot 2026",
+      "repository": "Familiecollectie De Zaadkamer (demo)",
+      "reference": "ZK 8 · blad 8 en aanvullingen",
+      "year": 1968,
+      "type": "family_archive",
+      "url": "https://example.org/demo-archive/delft/plantenboek-8",
+      "archivedCopyUrl": "/artifacts/demo-delft-botanical-folio-1968.svg"
+    }
+  ],
+  "researchGaps": [
+    {
+      "id": "gap-1",
+      "branch": "van-der-meer",
+      "personId": "hendrik-van-der-meer",
+      "questionToUnlock": "Hoe heette het schip van blad 17?",
+      "questionToUnlockNl": "Hoe heette het schip van blad 17?",
+      "questionToUnlockEn": "What was the name of the boat on leaf 17?",
+      "nextStep": "Vergelijk de kielbalk van 9,60 meter met de tewaterlatingen in het volgende werkboek van De Kromme Dissel.",
+      "nextStepNl": "Vergelijk de kielbalk van 9,60 meter met de tewaterlatingen in het volgende werkboek van De Kromme Dissel.",
+      "nextStepEn": "Compare the 9.60-metre keel with the launches in the next De Kromme Dissel ledger."
+    },
+    {
+      "id": "gap-2",
+      "branch": "de-vries",
+      "personId": "pieter-de-vries",
+      "questionToUnlock": "Waar lag het lokale nulpunt van Meetkring Rietboog?",
+      "questionToUnlockNl": "Waar lag het lokale nulpunt van Meetkring Rietboog?",
+      "questionToUnlockEn": "Where was the Rietboog survey group’s local datum?",
+      "nextStep": "Zoek in het veldschrift bij kaart 6 naar een schets van de peilschaal bij B en een verwijzing naar een vast merk.",
+      "nextStepNl": "Zoek in het veldschrift bij kaart 6 naar een schets van de peilschaal bij B en een verwijzing naar een vast merk.",
+      "nextStepEn": "Check the notebook for chart 6 for a sketch of gauge B and a reference to a fixed benchmark."
+    }
+  ],
+  "curatedFilms": {
+    "branch-van-der-meer": {
+      "id": "branch-van-der-meer",
+      "kind": "branch",
+      "branch": "van-der-meer",
+      "title": "Het houtboek van Hendrik",
+      "titleNl": "Het houtboek van Hendrik",
+      "titleEn": "Hendrik’s timber ledger",
+      "scenes": [
+        {
+          "id": "scene-chapter-title",
+          "type": "chapter_title",
+          "kind": "chapter_title",
+          "duration": 7,
+          "title": "Het houtboek van Hendrik",
+          "titleNl": "Het houtboek van Hendrik",
+          "titleEn": "Hendrik’s timber ledger",
+          "narrationNl": "Haarlem, mei 1954. Een schip past op één blad van het houtboek.",
+          "narrationEn": "Haarlem, May 1954. A whole boat fits on a single ledger page.",
+          "year": 1954,
+          "branch": "van-der-meer"
+        },
+        {
+          "id": "scene-tree-climb",
+          "type": "tree_climb",
+          "kind": "tree_climb",
+          "duration": 10,
+          "title": "Drie generaties",
+          "titleNl": "Drie generaties",
+          "titleEn": "Three generations",
+          "narrationNl": "Lucas tekent kaarten. Zijn vader Thomas leest de sporen in hout. Zijn opa Hendrik koos het hout voor de spanten.",
+          "narrationEn": "Lucas draws maps. His father Thomas reads the marks in timber. His grandfather Hendrik chose the wood for the frames.",
+          "personIds": [
+            "demo-root",
+            "thomas-van-der-meer",
+            "hendrik-van-der-meer"
+          ]
+        },
+        {
+          "id": "scene-journey-map",
+          "type": "journey_map",
+          "kind": "journey_map",
+          "duration": 11,
+          "title": "Van werf naar tekentafel",
+          "titleNl": "Van werf naar tekentafel",
+          "titleEn": "From yard to drawing board",
+          "narrationNl": "Op de familiekaart van Lucas loopt een lijn van de werf in Haarlem via de IJssel bij Zwolle naar de Schie in Delft.",
+          "narrationEn": "On Lucas’s family map a line leads from the yard in Haarlem via the IJssel at Zwolle to the Schie in Delft.",
+          "stops": [
+            {
+              "name": "Haarlem",
+              "lat": 52.3874,
+              "lng": 4.6462,
+              "year": 1954
+            },
+            {
+              "name": "Zwolle",
+              "lat": 52.5168,
+              "lng": 6.083,
+              "year": 1961
+            },
+            {
+              "name": "Delft",
+              "lat": 52.0116,
+              "lng": 4.3571,
+              "year": 1968
+            }
+          ]
+        },
+        {
+          "id": "scene-archival-zoom",
+          "type": "archival_zoom",
+          "kind": "archival_zoom",
+          "duration": 12,
+          "title": "Blad 17",
+          "titleNl": "Blad 17",
+          "titleEn": "Leaf 17",
+          "narrationNl": "Terug naar de eerste regel. Acht stukken eiken voor de spanten, elk 3,20 meter lang. Onder aan het blad staat de naam van Hendrik.",
+          "narrationEn": "Back to the first line. Eight lengths of oak for the frames, each 3.20 metres long. Hendrik’s name appears at the foot of the page.",
+          "artifactId": "art-haarlem-ledger-1954",
+          "imageUrl": "/artifacts/demo-haarlem-shipyard-ledger-1954.svg",
+          "callouts": [
+            {
+              "label": "Eiken voor de spanten",
+              "labelNl": "Eiken voor de spanten",
+              "labelEn": "Oak for the frames",
+              "description": "Op 12 mei kwamen acht stukken van elk 3,20 meter binnen.",
+              "descriptionNl": "Op 12 mei kwamen acht stukken van elk 3,20 meter binnen.",
+              "descriptionEn": "Eight pieces arrived on 12 May, each 3.20 metres long.",
+              "box": {
+                "x": 5.65,
+                "y": 56,
+                "w": 88.7,
+                "h": 6.3
+              }
+            },
+            {
+              "label": "De keuring",
+              "labelNl": "De keuring",
+              "labelEn": "The approval",
+              "description": "Onder de laatste regel staat bij ‘Gekeurd’ de naam H. van der Meer.",
+              "descriptionNl": "Onder de laatste regel staat bij ‘Gekeurd’ de naam H. van der Meer.",
+              "descriptionEn": "Below the last line, the approval bears the name H. van der Meer.",
+              "box": {
+                "x": 52,
+                "y": 81,
+                "w": 41,
+                "h": 6.5
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "filmAudioManifest": {}
+}

@@ -1,0 +1,19 @@
+{
+  "/artifacts/demo-delft-botanical-folio-1968.svg": [
+    "bakker",
+    "de-vries",
+    "jansen",
+    "van-der-meer"
+  ],
+  "/artifacts/demo-haarlem-shipyard-ledger-1954.svg": [
+    "bakker",
+    "de-vries",
+    "jansen",
+    "van-der-meer"
+  ],
+  "/artifacts/demo-zwolle-water-chart-1961.svg": [
+    "bakker",
+    "de-vries",
+    "jansen"
+  ]
+}

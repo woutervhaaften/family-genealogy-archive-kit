@@ -1,0 +1,1428 @@
+/// <reference types="vite/client" />
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import {
+  ChevronDown,
+  Search,
+  Plus,
+  Layers,
+  Eye,
+  Info,
+  Minus,
+  Maximize2,
+  Minimize2,
+  LogOut,
+  MoveHorizontal,
+  MoveVertical,
+  Shield,
+  Loader2,
+  Film,
+  Play,
+  BookOpen,
+} from 'lucide-react';
+import { Artifact, FamilyArchiveDataset, LineageBranch } from './types/genealogy';
+import { FanChartView } from './components/FanChartView';
+import { PersonDrawer } from './components/PersonDrawer';
+import { PersonFullPage } from './components/PersonFullPage';
+import { ArtifactsView } from './components/ArtifactsView';
+import { ArtifactLightbox } from './components/ArtifactLightbox';
+import { StoriesView } from './components/StoriesView';
+import { TimelineView } from './components/TimelineView';
+import { PlacesView } from './components/PlacesView';
+import { SummaryView } from './components/SummaryView';
+import { CommandSearch } from './components/CommandSearch';
+import { AboutModal } from './components/AboutModal';
+import { AccessManagerModal, TreeScopeId, TreeScopeInfo } from './components/AccessManagerModal';
+import { ArchivistWidget } from './components/ArchivistWidget';
+import { StoryFilmPlayer } from './components/StoryFilmPlayer';
+import {
+  BRANCH_FILM_CATALOG,
+  composeBranchFilm,
+  composePersonFilm,
+} from './utils/filmComposer';
+import { findAllAncestralPaths, findDescendantPath, TreeOrientation } from './utils/treeLayout';
+import { BRANCH_PALETTE, pickLang, useLanguage } from './utils/i18n';
+
+type TabKey = 'tree' | 'stories' | 'artifacts' | 'timeline' | 'places' | 'summary';
+type TreeViewMode = 'fan' | 'pedigree' | 'descendants';
+
+const VALID_TABS: readonly TabKey[] = ['tree', 'stories', 'artifacts', 'timeline', 'places', 'summary'];
+
+interface AppHistoryState {
+  __stamboom: true;
+  activeTab: TabKey;
+  selectedPersonId: string | null;
+  personFullPageOpen: boolean;
+  activeArtifactId: string | null;
+}
+
+function buildAppUrl(
+  state: Omit<AppHistoryState, '__stamboom'>,
+  preservedLang: string | null,
+  preservedStory: string | null
+): string {
+  const params = new URLSearchParams();
+  if (state.activeTab !== 'tree') params.set('tab', state.activeTab);
+  if (state.selectedPersonId && state.personFullPageOpen) params.set('view', 'page');
+  if (state.activeArtifactId) params.set('artifact', state.activeArtifactId);
+  if (state.activeTab === 'stories' && !state.selectedPersonId && preservedStory) {
+    params.set('story', preservedStory);
+  }
+  if (preservedLang === 'nl' || preservedLang === 'en') params.set('lang', preservedLang);
+  const pathname = state.selectedPersonId
+    ? `/persoon/${encodeURIComponent(state.selectedPersonId)}`
+    : '/';
+  const qs = params.toString();
+  return qs ? `${pathname}?${qs}` : pathname;
+}
+
+interface ViewerIdentity {
+  email: string;
+  name: string;
+  greeting?: string;
+  relation?: string;
+  role: 'admin' | 'member';
+  allowedTrees: TreeScopeId[];
+  defaultRootId?: string | null;
+  avatarUrl?: string | null;
+  treeScopesMeta?: TreeScopeInfo[];
+}
+
+/** A few archive records arrive with source-style fields; fill in what the artifact views rely on. */
+function normalizeArtifact(raw: Artifact): Artifact {
+  const a = raw as Partial<Artifact> & {
+    repository?: string;
+    description?: string;
+    descriptionNl?: string;
+    descriptionEn?: string;
+  };
+  return {
+    ...raw,
+    archiveSource: a.archiveSource ?? a.repository ?? '',
+    summary: a.summary ?? a.description ?? '',
+    summaryNl: a.summaryNl ?? a.descriptionNl,
+    summaryEn: a.summaryEn ?? a.descriptionEn,
+    parsedTextNl: a.parsedTextNl ?? '',
+    parsedTextEn: a.parsedTextEn ?? '',
+    callouts: a.callouts ?? [],
+    compareIds: a.compareIds ?? [],
+    linkedPersonIds: a.linkedPersonIds ?? [],
+  };
+}
+
+function getUserInitials(name: string, email: string): string {
+  const parts = (name || email).trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return (parts[0]![0]! + parts[parts.length - 1]![0]!).toUpperCase();
+  return (parts[0] || '?').slice(0, 2).toUpperCase();
+}
+
+export function App() {
+  const { lang, setLang, t } = useLanguage();
+  const initParams = useMemo(() => new URLSearchParams(window.location.search), []);
+  const initialTab = (['tree', 'stories', 'artifacts', 'timeline', 'places', 'summary'].includes(
+    initParams.get('tab') || ''
+  )
+    ? initParams.get('tab')
+    : 'tree') as TabKey;
+  const initialMode = (['fan', 'pedigree', 'descendants'].includes(initParams.get('mode') || '')
+    ? initParams.get('mode')
+    : 'fan') as TreeViewMode;
+  const initialOrientation: TreeOrientation =
+    initParams.get('layout') === 'horizontal' ? 'horizontal' : 'vertical';
+  const initialFilmParam = initParams.get('film');
+  const initialFilmTarget = useMemo<
+    { kind: 'person'; personId: string } | { kind: 'branch'; branch: LineageBranch } | null
+  >(() => {
+    if (!initialFilmParam) return null;
+    if (initialFilmParam.startsWith('person:')) {
+      return { kind: 'person', personId: initialFilmParam.slice(7) };
+    }
+    if (initialFilmParam.startsWith('branch:')) {
+      return { kind: 'branch', branch: initialFilmParam.slice(7) as LineageBranch };
+    }
+    return null;
+  }, [initialFilmParam]);
+
+  const initialPathPersonId = useMemo<string | null>(() => {
+    const m = window.location.pathname.match(/^\/(?:persoon|person)\/([^/?#]+)/i);
+    if (!m?.[1]) return null;
+    try {
+      return decodeURIComponent(m[1]);
+    } catch {
+      return m[1];
+    }
+  }, []);
+
+  const [archive, setArchive] = useState<FamilyArchiveDataset | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [viewer, setViewer] = useState<ViewerIdentity | null>(null);
+
+  const [activeTab, setActiveTab] = useState<TabKey>(initialTab);
+  const [rootId, setRootId] = useState<string>('');
+  const [treeViewMode, setTreeViewMode] = useState<TreeViewMode>(initialMode);
+  const [treeOrientation, setTreeOrientation] = useState<TreeOrientation>(initialOrientation);
+  const [maxGenerations, setMaxGenerations] = useState<number>(16);
+  const [pedigreeGenerations, setPedigreeGenerations] = useState<number>(4);
+  const [selectedPersonId, setSelectedPersonId] = useState<string | null>(
+    initialPathPersonId || initParams.get('person')
+  );
+  const [personFullPageOpen, setPersonFullPageOpen] = useState<boolean>(
+    Boolean(initialPathPersonId) || initParams.get('view') === 'page' || initParams.get('full') === '1'
+  );
+  const [activeArtifactId, setActiveArtifactId] = useState<string | null>(
+    initParams.get('artifact')
+  );
+  const [artifactContextList, setArtifactContextList] = useState<Artifact[] | null>(null);
+  const [focusTrigger, setFocusTrigger] = useState<{ personId: string; ts: number } | null>(null);
+  const [activeFilm, setActiveFilm] = useState<
+    { kind: 'person'; personId: string } | { kind: 'branch'; branch: LineageBranch } | null
+  >(initialFilmTarget);
+  const [filmMenuOpen, setFilmMenuOpen] = useState(false);
+  const [placeDrawerOpen, setPlaceDrawerOpen] = useState(false);
+  const [storyReaderOpen, setStoryReaderOpen] = useState(false);
+
+  const [zoomPercent, setZoomPercent] = useState<number>(62);
+  const [treeZoomCommand, setTreeZoomCommand] = useState<{ factor: number } | null>(null);
+  const [rootMenuOpen, setRootMenuOpen] = useState(false);
+  const [genMenuOpen, setGenMenuOpen] = useState(false);
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(initParams.get('about') === '1');
+  const [accessOpen, setAccessOpen] = useState(initParams.get('admin') === '1');
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  const historyInitializedRef = useRef(false);
+  const lastHistoryKeyRef = useRef<string>('');
+  const restoringHistoryKeyRef = useRef<string | null>(null);
+
+  // Use the Worker when available. Only Vite development can load the bundled demo.
+  useEffect(() => {
+    let cancelled = false;
+    async function boot() {
+      try {
+        const dev = import.meta.env.DEV;
+        const request = (path: string) =>
+          fetch(path, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+            .catch((error: unknown) => {
+              if (dev) return null;
+              throw error;
+            });
+        const [meRes, archRes] = await Promise.all([request('/api/auth/me'), request('/api/archive')]);
+        if (cancelled) return;
+        if (archRes?.status === 401 || meRes?.status === 401) {
+          window.location.href = '/login';
+          return;
+        }
+
+        // A missing Vite route can return the HTML app shell with a 200 status.
+        const hasData = (res: Response) =>
+          res.ok && !res.headers.get('content-type')?.includes('text/html');
+        let archData: FamilyArchiveDataset;
+        let meData: ViewerIdentity | null = null;
+        if (archRes && hasData(archRes)) {
+          archData = await archRes.json();
+          if (meRes && hasData(meRes)) meData = await meRes.json();
+        } else if (dev && (!archRes || archRes.status === 404 || archRes.ok)) {
+          archData = (await import('./data/familyArchive')).familyArchive;
+        } else {
+          throw new Error('Kon de stamboomgegevens niet laden.');
+        }
+
+        if (cancelled) return;
+        setArchive({ ...archData, artifacts: archData.artifacts.map(normalizeArtifact) });
+        if (meData && typeof meData.email === 'string') setViewer(meData);
+        const resolvedRoot = [initParams.get('root'), archData.meta.defaultRootId, 'demo-root']
+          .find((id) => id && archData.people.some((p) => p.id === id));
+        setRootId(resolvedRoot || archData.people[0]?.id || 'demo-root');
+        setMaxGenerations(Math.min(17, Math.max(8, archData.meta.stats.maxGenerations || 16)));
+      } catch (err: unknown) {
+        if (!cancelled) {
+          setLoadError(err instanceof Error ? err.message : 'Laden mislukt.');
+        }
+      }
+    }
+    boot();
+    return () => {
+      cancelled = true;
+    };
+  }, [initParams]);
+
+  const peopleById = useMemo(
+    () => new Map((archive?.people || []).map((p) => [p.id, p])),
+    [archive]
+  );
+  const artifactsById = useMemo(
+    () => new Map((archive?.artifacts || []).map((a) => [a.id, a])),
+    [archive]
+  );
+  const sourcesById = useMemo(
+    () => new Map((archive?.sources || []).map((s) => [s.id, s])),
+    [archive]
+  );
+  const eventsById = useMemo(
+    () => new Map((archive?.events || []).map((e) => [e.id, e])),
+    [archive]
+  );
+
+  // Global Cmd+K / Ctrl+K shortcut for search
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(!!document.fullscreenElement);
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  }, []);
+
+  const selectedPerson = selectedPersonId ? peopleById.get(selectedPersonId) || null : null;
+  // Scans opened from the source register may exist only in the context list, not in the archive itself.
+  const activeArtifact = activeArtifactId
+    ? artifactsById.get(activeArtifactId) ||
+      artifactContextList?.find((a) => a.id === activeArtifactId) ||
+      null
+    : null;
+
+  // Close open header/toolbar dropdowns on outside pointerdown or Escape
+  useEffect(() => {
+    if (!rootMenuOpen && !filmMenuOpen && !profileMenuOpen && !genMenuOpen && !viewMenuOpen) {
+      return;
+    }
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inside = target?.closest('[data-dropdown-root]')?.getAttribute('data-dropdown-root');
+      if (inside !== 'root') setRootMenuOpen(false);
+      if (inside !== 'film') setFilmMenuOpen(false);
+      if (inside !== 'profile') setProfileMenuOpen(false);
+      if (inside !== 'gen') setGenMenuOpen(false);
+      if (inside !== 'view') setViewMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setRootMenuOpen(false);
+      setFilmMenuOpen(false);
+      setProfileMenuOpen(false);
+      setGenMenuOpen(false);
+      setViewMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [rootMenuOpen, filmMenuOpen, profileMenuOpen, genMenuOpen, viewMenuOpen]);
+
+  // Dismiss any open header/toolbar dropdown whenever the active tab changes
+  useEffect(() => {
+    setFilmMenuOpen(false);
+    setRootMenuOpen(false);
+    setProfileMenuOpen(false);
+    setGenMenuOpen(false);
+    setViewMenuOpen(false);
+    if (activeTab !== 'places') setPlaceDrawerOpen(false);
+  }, [activeTab]);
+
+  // PersonDrawer and the Place Detail Sheet share the same right-hand slot (430px wide, 16px inset)
+  const rightDrawerOpen =
+    (Boolean(selectedPerson) && !personFullPageOpen) || (activeTab === 'places' && placeDrawerOpen);
+
+  // Restore view/person/fullpage/artifact cleanly on browser Back / Forward (popstate)
+  useEffect(() => {
+    const onPopState = (e: PopStateEvent) => {
+      const st = e.state as Partial<AppHistoryState> | null;
+      let nextTab: TabKey = 'tree';
+      let nextPersonId: string | null = null;
+      let nextFullPage = false;
+      let nextArtifactId: string | null = null;
+
+      if (st && st.__stamboom) {
+        nextTab = VALID_TABS.includes(st.activeTab as TabKey) ? (st.activeTab as TabKey) : 'tree';
+        nextPersonId = typeof st.selectedPersonId === 'string' ? st.selectedPersonId : null;
+        nextFullPage = Boolean(st.personFullPageOpen && nextPersonId);
+        nextArtifactId = typeof st.activeArtifactId === 'string' ? st.activeArtifactId : null;
+      } else {
+        const params = new URLSearchParams(window.location.search);
+        const tabParam = params.get('tab') || '';
+        nextTab = (VALID_TABS.includes(tabParam as TabKey) ? tabParam : 'tree') as TabKey;
+        const pathMatch = window.location.pathname.match(/^\/(?:persoon|person)\/([^/?#]+)/i);
+        if (pathMatch?.[1]) {
+          try {
+            nextPersonId = decodeURIComponent(pathMatch[1]);
+          } catch {
+            nextPersonId = pathMatch[1];
+          }
+        } else {
+          nextPersonId = params.get('person');
+        }
+        nextFullPage =
+          Boolean(nextPersonId) &&
+          (Boolean(pathMatch?.[1]) || params.get('view') === 'page' || params.get('full') === '1');
+        nextArtifactId = params.get('artifact');
+      }
+
+      const restoredKey = JSON.stringify([nextTab, nextPersonId, nextFullPage, nextArtifactId]);
+      restoringHistoryKeyRef.current = restoredKey;
+      lastHistoryKeyRef.current = restoredKey;
+      setActiveTab(nextTab);
+      setSelectedPersonId(nextPersonId);
+      setPersonFullPageOpen(nextFullPage);
+      setActiveArtifactId(nextArtifactId);
+      if (!nextArtifactId) setArtifactContextList(null);
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Synchronize URL, tab title, and real browser history (pushState) across tabs, people, full page & artifacts
+  useEffect(() => {
+    if (!archive) return;
+    const baseTitle = archive.meta?.title || 'Stamboom Van der Meer & De Vries (Demo)';
+    document.title = selectedPerson ? `${selectedPerson.displayName} — ${baseTitle}` : baseTitle;
+
+    const resolvedPersonId = selectedPerson ? selectedPerson.id : null;
+    const resolvedFullPage = Boolean(selectedPerson && personFullPageOpen);
+    const resolvedArtifactId = activeArtifact ? activeArtifact.id : null;
+    const nextState: AppHistoryState = {
+      __stamboom: true,
+      activeTab,
+      selectedPersonId: resolvedPersonId,
+      personFullPageOpen: resolvedFullPage,
+      activeArtifactId: resolvedArtifactId,
+    };
+    const stateKey = JSON.stringify([
+      nextState.activeTab,
+      nextState.selectedPersonId,
+      nextState.personFullPageOpen,
+      nextState.activeArtifactId,
+    ]);
+
+    if (restoringHistoryKeyRef.current !== null && restoringHistoryKeyRef.current === stateKey) {
+      restoringHistoryKeyRef.current = null;
+      lastHistoryKeyRef.current = stateKey;
+      return;
+    }
+
+    const currentParams = new URLSearchParams(window.location.search);
+    const targetUrl = buildAppUrl(
+      nextState,
+      currentParams.get('lang'),
+      !historyInitializedRef.current ? currentParams.get('story') : null
+    );
+
+    if (!historyInitializedRef.current) {
+      historyInitializedRef.current = true;
+      lastHistoryKeyRef.current = stateKey;
+      window.history.replaceState(nextState, '', targetUrl);
+      return;
+    }
+
+    if (stateKey !== lastHistoryKeyRef.current) {
+      restoringHistoryKeyRef.current = null;
+      lastHistoryKeyRef.current = stateKey;
+      window.history.pushState(nextState, '', targetUrl);
+    }
+  }, [archive, activeTab, selectedPerson, personFullPageOpen, activeArtifact]);
+
+  const handleSelectPerson = useCallback((id: string) => {
+    setSelectedPersonId(id);
+  }, []);
+
+  // `list` is the filtered set the artifact was opened from, so the lightbox steps through that set.
+  const handleOpenArtifact = useCallback((id: string, list?: Artifact[]) => {
+    setActiveArtifactId(id);
+    setArtifactContextList(list && list.length > 0 ? list : null);
+  }, []);
+
+  const handleShowInTree = useCallback(
+    (id: string) => {
+      setActiveTab('tree');
+      const isDescendant = id !== rootId && findDescendantPath(rootId, id, peopleById).length > 0;
+      const isAncestor = findAllAncestralPaths(rootId, id, peopleById).length > 0;
+      setTreeViewMode((mode) =>
+        isDescendant ? 'descendants' : isAncestor && mode === 'descendants' ? 'fan' : mode
+      );
+      setSelectedPersonId(id);
+      setFocusTrigger({ personId: id, ts: Date.now() });
+    },
+    [rootId, peopleById]
+  );
+
+  const handleSetAsRoot = useCallback((id: string) => {
+    setRootId(id);
+    setActiveTab('tree');
+    setSelectedPersonId(id);
+  }, []);
+
+  const handlePresetPick = (preset: FamilyArchiveDataset['meta']['rootPresets'][number]) => {
+    setRootId(preset.personId);
+    setTreeViewMode((cur) => (preset.mode === 'descendants' ? 'descendants' : cur === 'descendants' ? 'fan' : cur));
+    setActiveTab('tree');
+    setRootMenuOpen(false);
+  };
+
+  const handlePlayPersonFilm = useCallback((personId: string) => {
+    setFilmMenuOpen(false);
+    setActiveFilm({ kind: 'person', personId });
+  }, []);
+
+  const handlePlayBranchFilm = useCallback((branch: LineageBranch) => {
+    setFilmMenuOpen(false);
+    setActiveFilm({ kind: 'branch', branch });
+  }, []);
+
+  const availableBranchFilms = useMemo(() => {
+    if (!archive) return [];
+    const presentBranches = new Set(archive.people.map((p) => p.branch));
+    return BRANCH_FILM_CATALOG.filter((b) => presentBranches.has(b.branch));
+  }, [archive]);
+
+  const activeFilmScript = useMemo(() => {
+    if (!archive || !activeFilm) return null;
+    if (activeFilm.kind === 'person') {
+      const p = peopleById.get(activeFilm.personId);
+      if (!p) return null;
+      return composePersonFilm(p, archive, peopleById, sourcesById, artifactsById, rootId, lang);
+    }
+    return composeBranchFilm(activeFilm.branch, archive, lang);
+  }, [archive, activeFilm, peopleById, sourcesById, artifactsById, rootId, lang]);
+
+  const stepZoom = (delta: number) => {
+    if (activeTab === 'places') {
+      setZoomPercent((z) => Math.max(40, Math.min(3500, Math.round(z * (delta > 0 ? 1.35 : 0.74)))));
+    } else if (activeTab === 'tree') {
+      setTreeZoomCommand({ factor: delta > 0 ? 1.3 : 1 / 1.3 });
+    } else {
+      setZoomPercent((z) => Math.max(15, Math.min(350, z + delta)));
+    }
+  };
+
+  const handleLogout = () => {
+    try {
+      const toRemove: string[] = [];
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const k = window.localStorage.key(i);
+        if (k && (k.startsWith('archivist_history_') || k.startsWith('archivist_model_prefs_'))) {
+          toRemove.push(k);
+        }
+      }
+      for (const k of toRemove) window.localStorage.removeItem(k);
+    } catch {
+      // ignore storage errors
+    }
+    fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).finally(() => {
+      window.location.href = '/login';
+    });
+  };
+
+  if (loadError) {
+    return (
+      <div className="flex h-screen w-screen flex-col items-center justify-center bg-[#F9F8F4] px-6 text-center text-[#1C1A17]">
+        <h1 className="font-serif-editorial text-2xl italic">Stamboom niet beschikbaar</h1>
+        <p className="mt-2 max-w-md text-xs text-[#6B665D]">{loadError}</p>
+        <button
+          onClick={() => window.location.reload()}
+          className="mt-4 rounded-full bg-[#1C1A17] px-4 py-2 text-xs font-medium text-[#FAF9F5]"
+        >
+          Opnieuw proberen
+        </button>
+      </div>
+    );
+  }
+
+  if (!archive || !rootId) {
+    return (
+      <div className="flex h-screen w-screen items-center justify-center bg-[#F9F8F4] text-xs text-[#7B756A]">
+        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+        Stamboom laden…
+      </div>
+    );
+  }
+
+  const isPedigree = treeViewMode === 'pedigree';
+  const shownGenerations = isPedigree ? pedigreeGenerations : maxGenerations;
+  const currentRootPerson = peopleById.get(rootId);
+  const scopeLabelById = new Map(
+    (viewer?.treeScopesMeta || []).map((s) => [s.id, s.shortLabel]),
+  );
+
+  return (
+    <div className="relative h-screen w-screen overflow-hidden bg-[#F9F8F4] text-[#1C1A17]">
+      {/* TOP-LEFT FLOATING PILL: "Stamboom v" */}
+      <div className="fixed top-3 left-3 z-30 flex items-center gap-1.5 sm:top-4 sm:left-4 sm:gap-2">
+        <div className="relative" data-dropdown-root="root">
+          <button
+            onClick={() => {
+              setRootMenuOpen((v) => !v);
+              setFilmMenuOpen(false);
+              setGenMenuOpen(false);
+              setViewMenuOpen(false);
+              setProfileMenuOpen(false);
+            }}
+            aria-expanded={rootMenuOpen}
+            className="pill-shadow inline-flex items-center gap-2 rounded-full bg-white/95 px-3 py-1.5 whitespace-nowrap backdrop-blur-md transition hover:bg-white sm:px-4 sm:py-2"
+          >
+            <span className="font-serif-editorial text-[15px] italic tracking-tight text-[#1C1A17] sm:text-[17px]">
+              {t('Stamboom', 'Family Tree')}
+            </span>
+            <ChevronDown className="h-3.5 w-3.5 text-[#7B756A]" />
+          </button>
+
+          {rootMenuOpen && (
+            <div className="pill-shadow absolute top-12 left-0 w-72 overflow-hidden rounded-2xl bg-white py-2">
+              <div className="px-4 py-1.5 text-[10px] font-semibold tracking-wider text-[#8C867B] uppercase">
+                {t('Wissel van perspectief', 'Switch perspective')}
+              </div>
+              {archive.meta.rootPresets.map((preset) => {
+                const active = preset.personId === rootId;
+                return (
+                  <button
+                    key={preset.id || preset.personId}
+                    onClick={() => handlePresetPick(preset)}
+                    className={`flex w-full flex-col px-4 py-2 text-left transition ${
+                      active ? 'bg-[#F4F2EC]' : 'hover:bg-[#FAF9F5]'
+                    }`}
+                  >
+                    <span className="text-xs font-medium text-[#1C1A17]">
+                      {pickLang(lang, preset.labelNl, preset.labelEn, preset.label)}
+                    </span>
+                    <span className="text-[11px] text-[#7B756A]">
+                      {pickLang(lang, preset.subtitleNl, preset.subtitleEn, preset.subtitle)}
+                    </span>
+                  </button>
+                );
+              })}
+              {currentRootPerson && (
+                <div className="mt-1 border-t border-[#ECE8DF] px-4 pt-2 pb-1 text-[11px] text-[#8C867B]">
+                  {t('Huidige persoon:', 'Current root:')}{' '}
+                  <strong className="text-[#4C4840]">{currentRootPerson.displayName}</strong>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Branch Motion-Design Documentary Films Dropdown */}
+        {availableBranchFilms.length > 0 && (
+          <div className="relative" data-dropdown-root="film">
+            <button
+              onClick={() => {
+                setFilmMenuOpen((v) => !v);
+                setRootMenuOpen(false);
+                setGenMenuOpen(false);
+                setViewMenuOpen(false);
+                setProfileMenuOpen(false);
+              }}
+              aria-expanded={filmMenuOpen}
+              className="pill-shadow inline-flex min-h-9 items-center gap-1.5 rounded-full bg-[#265D5A] px-3 py-1.5 text-xs font-medium whitespace-nowrap text-white backdrop-blur-md transition hover:bg-[#1E4C49] sm:px-3.5 sm:py-2"
+              aria-label={t('Bekijk takfilms', 'Watch branch films')}
+            >
+              <Film className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden xs:inline sm:inline">{t('Takfilms', 'Films')}</span>
+              <ChevronDown className="h-3 w-3 opacity-80" />
+            </button>
+
+            {filmMenuOpen && (
+              <div className="pill-shadow absolute top-12 left-0 w-[min(340px,calc(100vw-24px))] overflow-hidden rounded-2xl bg-white py-2">
+                <div className="px-4 py-1.5 text-[10px] font-semibold tracking-wider text-[#8C867B] uppercase">
+                  {t('Korte documentaires per familietak', 'Documentary films by family branch')}
+                </div>
+                <div className="max-h-[65vh] overflow-y-auto">
+                  {availableBranchFilms.map((bf) => (
+                    <button
+                      key={bf.branch}
+                      onClick={() => handlePlayBranchFilm(bf.branch)}
+                      className="flex w-full items-start gap-3 px-4 py-2.5 text-left transition hover:bg-[#FAF9F5]"
+                    >
+                      <span
+                        className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
+                        style={{ backgroundColor: bf.tintHex, color: bf.accentHex }}
+                      >
+                        <Play className="ml-0.5 h-3 w-3 fill-current" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-xs font-semibold text-[#1C1A17]">
+                            {lang === 'nl' ? bf.titleNl : bf.titleEn}
+                          </span>
+                          <span className="shrink-0 text-[10px] font-medium text-[#8C867B]">
+                            {bf.eraLabel}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-[#6B665D]">
+                          {lang === 'nl' ? bf.subtitleNl : bf.subtitleEn}
+                        </p>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* TOP-RIGHT FLOATING CONTROLS: NL|EN Toggle, Search, About (+), and Profile & Admin Pill */}
+      {/* With a right-hand drawer open it moves clear of the drawer in compact form; between sm and lg there is
+          no room left of the drawer, so it steps aside. Two views have a pill of their own in that top row:
+          the pedigree's side-branch toggle (bar takes the row below until xl) and the archive switcher in the
+          center (bar sits left of it until there is room between the switcher and the drawer). */}
+      <div
+        className={`fixed top-3 right-3 z-30 flex items-center gap-1.5 transition-[right] duration-200 sm:top-4 sm:gap-2 ${
+          rightDrawerOpen
+            ? `sm:right-4 sm:max-lg:invisible lg:right-[462px] ${
+                activeTab === 'artifacts'
+                  ? 'xl:max-[87.5rem]:invisible min-[87.5rem]:max-[110rem]:right-[calc(50vw+172px)]'
+                  : activeTab === 'tree' && treeViewMode !== 'fan'
+                  ? 'lg:max-xl:top-[62px]'
+                  : ''
+              }`
+            : 'sm:right-4'
+        }`}
+      >
+        {/* Instant NL | EN Language Switcher (single toggle below md, segmented pill from md up) */}
+        <button
+          onClick={() => setLang(lang === 'nl' ? 'en' : 'nl')}
+          aria-label={t('Taal: Nederlands. Wissel naar Engels', 'Language: English. Switch to Dutch')}
+          className="pill-shadow inline-flex h-9 items-center rounded-full bg-white/95 px-2.5 text-[11px] font-semibold text-[#1C1A17] backdrop-blur-md transition hover:bg-white md:hidden"
+        >
+          {lang === 'nl' ? 'NL' : 'EN'}
+        </button>
+        <div
+          role="group"
+          aria-label={t('Taalkeuze', 'Language')}
+          className="pill-shadow hidden items-center rounded-full bg-white/95 p-0.5 text-[11px] font-semibold backdrop-blur-md md:inline-flex"
+        >
+          <button
+            onClick={() => setLang('nl')}
+            aria-pressed={lang === 'nl'}
+            className={`rounded-full px-2.5 py-1.5 transition ${
+              lang === 'nl' ? 'bg-[#1C1A17] text-[#FAF9F5]' : 'text-[#6B665D] hover:text-[#1C1A17]'
+            }`}
+          >
+            NL
+          </button>
+          <button
+            onClick={() => setLang('en')}
+            aria-pressed={lang === 'en'}
+            className={`rounded-full px-2.5 py-1.5 transition ${
+              lang === 'en' ? 'bg-[#1C1A17] text-[#FAF9F5]' : 'text-[#6B665D] hover:text-[#1C1A17]'
+            }`}
+          >
+            EN
+          </button>
+        </div>
+
+        <button
+          onClick={() => setSearchOpen(true)}
+          aria-label={t('Zoeken', 'Search')}
+          className={`pill-shadow inline-flex h-9 w-9 items-center justify-center gap-2.5 rounded-full bg-white/95 text-xs text-[#5C5850] backdrop-blur-md transition hover:bg-white hover:text-[#1C1A17] ${
+            rightDrawerOpen ? '' : 'lg:w-auto lg:px-3.5'
+          }`}
+        >
+          <Search className="h-3.5 w-3.5" />
+          {!rightDrawerOpen && (
+            <>
+              <span className="hidden lg:inline">{t('Zoeken', 'Search')}</span>
+              <kbd className="hidden rounded bg-[#F2F0E9] px-1.5 py-0.5 font-sans text-[10px] text-[#6B665D] min-[85rem]:inline">
+                ⌘K
+              </kbd>
+            </>
+          )}
+        </button>
+
+        {/* Below md this lives in the profile menu; it stays visible when there is no profile pill */}
+        <button
+          onClick={() => setAboutOpen(true)}
+          className={`pill-shadow h-9 w-9 items-center justify-center rounded-full bg-white/95 text-[#5C5850] backdrop-blur-md transition hover:bg-white hover:text-[#1C1A17] ${
+            viewer ? 'hidden md:flex' : 'flex'
+          }`}
+          title={t('Over deze stamboom, validatie & bronnen', 'About this archive, validation & sources')}
+          aria-label={t('Over stamboom', 'About archive')}
+        >
+          <Plus className="h-4 w-4" />
+        </button>
+
+        {/* Account Pill (Google Avatar + Name + Email + Admin Rights Menu) */}
+        {viewer && (
+          <div className="relative" data-dropdown-root="profile">
+            <button
+              onClick={() => {
+                setProfileMenuOpen((v) => !v);
+                setRootMenuOpen(false);
+                setFilmMenuOpen(false);
+                setGenMenuOpen(false);
+                setViewMenuOpen(false);
+              }}
+              className={`pill-shadow flex items-center gap-1.5 rounded-full bg-[#F3F2EE]/95 py-1 pr-2 pl-1 text-left backdrop-blur-md transition hover:bg-white sm:pl-1.5 ${
+                rightDrawerOpen ? 'sm:pr-2.5' : 'sm:pr-2.5 lg:gap-2.5 lg:pr-3.5'
+              }`}
+              aria-label="Account & rechten"
+            >
+              {viewer.avatarUrl ? (
+                <img
+                  src={viewer.avatarUrl}
+                  alt={viewer.name}
+                  referrerPolicy="no-referrer"
+                  className="h-7 w-7 rounded-full border border-[#DFDAD0] object-cover"
+                />
+              ) : (
+                <div className="flex h-7 w-7 items-center justify-center rounded-full border border-[#DFDAD0] bg-white text-[11px] font-semibold text-[#3D3A34]">
+                  {getUserInitials(viewer.name, viewer.email)}
+                </div>
+              )}
+              <div className={`hidden leading-tight ${rightDrawerOpen ? '' : 'lg:block'}`}>
+                <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[#1C1A17]">
+                  <span className="max-w-[145px] truncate">{viewer.name}</span>
+                  {viewer.role === 'admin' && (
+                    <Shield className="h-3 w-3 shrink-0 text-[#2E6254]" aria-label="Beheerder" />
+                  )}
+                </div>
+                <div className="max-w-[175px] truncate text-[10.5px] text-[#6B665D]">
+                  {viewer.email}
+                </div>
+              </div>
+              <ChevronDown className="h-3 w-3 text-[#8C867B]" />
+            </button>
+
+            {profileMenuOpen && (
+              <div className="pill-shadow absolute top-12 right-0 w-72 overflow-hidden rounded-2xl bg-white py-2">
+                <div className="border-b border-[#F0ECE3] px-4 py-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#1C1A17]">{viewer.name}</span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        viewer.role === 'admin'
+                          ? 'bg-[#1C1A17] text-[#FAF9F5]'
+                          : 'bg-[#F2F0E9] text-[#5C5850]'
+                      }`}
+                    >
+                      {viewer.role === 'admin' ? 'Beheerder' : viewer.relation || 'Familie'}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 truncate text-[11px] text-[#6B665D]">{viewer.email}</div>
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {viewer.allowedTrees.map((scope) => (
+                      <span
+                        key={scope}
+                        style={{ backgroundColor: BRANCH_PALETTE[scope].tint, color: BRANCH_PALETTE[scope].accent }}
+                        className="rounded-full px-2 py-0.5 text-[10px] font-medium"
+                      >
+                        {scopeLabelById.get(scope) || BRANCH_PALETTE[scope].labelNl}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                {viewer.role === 'admin' && (
+                  <button
+                    onClick={() => {
+                      setProfileMenuOpen(false);
+                      setAccessOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-xs font-medium text-[#1C1A17] transition hover:bg-[#FAF9F5]"
+                  >
+                    <Shield className="h-3.5 w-3.5 text-[#2E6254]" />
+                    {t('Rechten & familie beheren', 'Manage access & family')}
+                  </button>
+                )}
+
+                <button
+                  onClick={() => {
+                    setProfileMenuOpen(false);
+                    setAboutOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-xs text-[#6B665D] transition hover:bg-[#FAF9F5] hover:text-[#1C1A17]"
+                >
+                  <Info className="h-3.5 w-3.5" />
+                  {t('Over deze stamboom & validatie', 'About this archive & validation')}
+                </button>
+
+                <button
+                  onClick={handleLogout}
+                  className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-xs text-[#6B665D] transition hover:bg-[#FAF9F5] hover:text-[#1C1A17]"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  {t('Uitloggen', 'Sign out')}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* ACTIVE VIEWPORT */}
+      <main className="h-full w-full">
+        {activeTab === 'tree' && (
+          <FanChartView
+            rootId={rootId}
+            peopleById={peopleById}
+            sourcesById={sourcesById}
+            artifactsById={artifactsById}
+            maxGenerations={shownGenerations}
+            viewMode={treeViewMode}
+            orientation={treeOrientation}
+            selectedPersonId={selectedPersonId}
+            onSelectPerson={handleSelectPerson}
+            onPlayPersonFilm={handlePlayPersonFilm}
+            onViewFrom={setRootId}
+            onZoomChange={setZoomPercent}
+            zoomCommand={treeZoomCommand}
+            focusTrigger={focusTrigger}
+          />
+        )}
+
+        {activeTab === 'stories' && (
+          <StoriesView
+            stories={archive.stories}
+            places={archive.places}
+            peopleById={peopleById}
+            artifactsById={artifactsById}
+            onSelectPerson={handleSelectPerson}
+            onOpenArtifact={handleOpenArtifact}
+            initialStoryId={initParams.get('story')}
+            selectedPersonId={selectedPersonId}
+            onReaderOpenChange={setStoryReaderOpen}
+          />
+        )}
+
+        {activeTab === 'artifacts' && (
+          <ArtifactsView
+            artifacts={archive.artifacts}
+            pdfDossiers={archive.pdfDossiers}
+            sources={archive.sources}
+            peopleById={peopleById}
+            onOpenArtifact={handleOpenArtifact}
+            onSelectPerson={handleSelectPerson}
+            zoomPercent={zoomPercent}
+          />
+        )}
+
+        {activeTab === 'timeline' && (
+          <TimelineView
+            stories={archive.stories}
+            allEvents={archive.events}
+            places={archive.places}
+            peopleById={peopleById}
+            artifactsById={artifactsById}
+            onSelectPerson={handleSelectPerson}
+            onOpenArtifact={handleOpenArtifact}
+            rightDrawerOpen={rightDrawerOpen}
+          />
+        )}
+
+        {activeTab === 'places' && (
+          <PlacesView
+            places={archive.places}
+            peopleById={peopleById}
+            eventsById={eventsById}
+            artifactsById={artifactsById}
+            stories={archive.stories}
+            rootId={rootId}
+            onSelectPerson={handleSelectPerson}
+            onDismissPerson={() => setSelectedPersonId(null)}
+            onOpenArtifact={handleOpenArtifact}
+            zoomPercent={zoomPercent}
+            onZoomChange={setZoomPercent}
+            onPlaceSelectionChange={setPlaceDrawerOpen}
+          />
+        )}
+
+        {activeTab === 'summary' && (
+          <SummaryView
+            dataset={archive}
+            artifactsById={artifactsById}
+            onOpenArtifact={handleOpenArtifact}
+          />
+        )}
+      </main>
+
+      {/* BOTTOM-LEFT 6-TAB NAV PILL: Tree | Stories | Artifacts | Timeline | Places | Summary */}
+      <nav
+        aria-label="Primary views"
+        className="fixed bottom-3 left-1/2 z-20 -translate-x-1/2 sm:bottom-5 sm:left-5 sm:translate-x-0"
+      >
+        <div className="pill-shadow no-scrollbar flex w-max max-w-[calc(100vw-16px)] items-center overflow-x-auto rounded-full bg-white/95 p-1 backdrop-blur-md">
+          {([
+            ['tree', t('Stamboom', 'Tree')],
+            ['stories', t('Verhalen', 'Stories')],
+            ['artifacts', t('Archiefstukken', 'Artifacts')],
+            ['timeline', t('Tijdlijn', 'Timeline')],
+            ['places', t('Kaart', 'Places')],
+            ['summary', t('Kroniek', 'Summary')],
+          ] as [TabKey, string][]).map(([key, label]) => (
+            <button
+              key={key}
+              onClick={() => {
+                setActiveTab(key);
+                setSelectedPersonId(null);
+                setTreeZoomCommand(null);
+                setGenMenuOpen(false);
+                setViewMenuOpen(false);
+                if (key === 'artifacts' || key === 'timeline') setZoomPercent(100);
+              }}
+              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-2 text-[11px] font-medium whitespace-nowrap transition sm:gap-1.5 sm:px-3.5 sm:py-1.5 sm:text-xs ${
+                activeTab === key
+                  ? 'bg-[#EFECE4] text-[#1C1A17]'
+                  : 'text-[#6B665D] hover:text-[#1C1A17]'
+              }`}
+            >
+              {key === 'stories' && <BookOpen className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />}
+              {key === 'artifacts' && lang === 'nl' ? (
+                <>
+                  <span className="sm:hidden">Archief</span>
+                  <span className="hidden sm:inline">{label}</span>
+                </>
+              ) : (
+                label
+              )}
+            </button>
+          ))}
+        </div>
+      </nav>
+
+      {/* MOBILE TREE CONTROLS: view mode, orientation, generations, zoom */}
+      {activeTab === 'tree' && !selectedPerson && !activeArtifact && (
+        <>
+          {(viewMenuOpen || genMenuOpen) && (
+            <div
+              className="fixed inset-0 z-10 sm:hidden"
+              onClick={() => {
+                setViewMenuOpen(false);
+                setGenMenuOpen(false);
+              }}
+            />
+          )}
+          <div className="fixed bottom-[3.9rem] left-1/2 z-20 flex w-max -translate-x-1/2 items-center gap-1.5 text-[11px] font-medium whitespace-nowrap text-[#2A2722] sm:hidden">
+            <div className="relative">
+              <button
+                onClick={() => {
+                  setViewMenuOpen((v) => !v);
+                  setGenMenuOpen(false);
+                  setRootMenuOpen(false);
+                  setProfileMenuOpen(false);
+                }}
+                aria-expanded={viewMenuOpen}
+                aria-label={t('Weergave', 'View mode')}
+                className="pill-shadow inline-flex h-9 items-center gap-1.5 rounded-full bg-white/95 px-3 backdrop-blur-md"
+              >
+                <span>
+                  {treeViewMode === 'fan'
+                    ? t('Waaier', 'Fan')
+                    : treeViewMode === 'pedigree'
+                    ? t('Kwartier', 'Pedigree')
+                    : t('Nazaten', 'Descendants')}
+                </span>
+                <ChevronDown className="h-3 w-3 text-[#8C867B]" />
+              </button>
+              {viewMenuOpen && (
+                <div className="pill-shadow absolute bottom-11 left-0 w-44 overflow-hidden rounded-2xl bg-white py-1.5">
+                  {([
+                    ['fan', t('Waaierdiagram', 'Fan chart')],
+                    ['pedigree', t('Kwartierstaat', 'Pedigree tree')],
+                    ['descendants', t('Nazaten', 'Descendant view')],
+                  ] as const).map(([m, label]) => (
+                    <button
+                      key={m}
+                      onClick={() => {
+                        setTreeViewMode(m);
+                        setViewMenuOpen(false);
+                      }}
+                      className={`flex w-full px-4 py-2.5 text-left text-xs ${
+                        treeViewMode === m
+                          ? 'bg-[#F4F2EC] font-semibold text-[#1C1A17]'
+                          : 'text-[#5C5850] hover:bg-[#FAF9F5]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {treeViewMode !== 'fan' && (
+              <button
+                onClick={() =>
+                  setTreeOrientation((o) => (o === 'horizontal' ? 'vertical' : 'horizontal'))
+                }
+                aria-label={
+                  treeOrientation === 'horizontal'
+                    ? t('Richting: horizontaal. Wissel naar verticaal', 'Orientation: horizontal. Switch to vertical')
+                    : t('Richting: verticaal. Wissel naar horizontaal', 'Orientation: vertical. Switch to horizontal')
+                }
+                className="pill-shadow flex h-9 w-9 items-center justify-center rounded-full bg-white/95 text-[#5C5850] backdrop-blur-md"
+              >
+                {treeOrientation === 'horizontal' ? (
+                  <MoveHorizontal className="h-3.5 w-3.5" />
+                ) : (
+                  <MoveVertical className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
+
+            <div className="relative">
+              <button
+                onClick={() => {
+                  setGenMenuOpen((v) => !v);
+                  setViewMenuOpen(false);
+                  setRootMenuOpen(false);
+                  setProfileMenuOpen(false);
+                }}
+                aria-expanded={genMenuOpen}
+                aria-label={`${shownGenerations} ${t('generaties', 'generations')}`}
+                className="pill-shadow inline-flex h-9 items-center gap-1.5 rounded-full bg-white/95 px-3 backdrop-blur-md"
+              >
+                <Layers className="h-3.5 w-3.5 text-[#7B756A]" />
+                <span>{shownGenerations}</span>
+                <ChevronDown className="h-3 w-3 text-[#8C867B]" />
+              </button>
+              {genMenuOpen && (
+                <div className="pill-shadow absolute bottom-11 left-1/2 w-36 -translate-x-1/2 overflow-hidden rounded-2xl bg-white py-1.5">
+                  {(isPedigree ? [3, 4, 6, 8, 10, 12, 16] : [4, 6, 8, 10, 12, 16]).map((n) => (
+                    <button
+                      key={n}
+                      onClick={() => {
+                        (isPedigree ? setPedigreeGenerations : setMaxGenerations)(n);
+                        setGenMenuOpen(false);
+                      }}
+                      className={`flex w-full px-4 py-2 text-left text-xs ${
+                        shownGenerations === n
+                          ? 'bg-[#F4F2EC] font-semibold text-[#1C1A17]'
+                          : 'text-[#5C5850] hover:bg-[#FAF9F5]'
+                      }`}
+                    >
+                      {n} {t('generaties', 'generations')}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="pill-shadow inline-flex h-9 items-center rounded-full bg-white/95 px-1 text-[#5C5850] backdrop-blur-md">
+              <button
+                onClick={() => stepZoom(-20)}
+                className="flex h-8 w-8 items-center justify-center rounded-full active:bg-[#F2F0E9]"
+                aria-label={t('Uitzoomen', 'Zoom out')}
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={() => stepZoom(20)}
+                className="flex h-8 w-8 items-center justify-center rounded-full active:bg-[#F2F0E9]"
+                aria-label={t('Inzoomen', 'Zoom in')}
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* BOTTOM-RIGHT CONTEXTUAL CONTROLS */}
+      {/* Beside the nav pill where that fits, otherwise in the row above it. The archivist launcher and the map
+          controls are positioned around these offsets, so change them together. */}
+      {activeTab !== 'summary' && activeTab !== 'stories' && (
+        <div
+          className={`fixed z-20 items-center gap-2 transition-[right,bottom] duration-200 ${
+            rightDrawerOpen
+              ? 'right-[462px] bottom-[4.25rem] hidden lg:flex min-[1540px]:bottom-5'
+              : activeTab !== 'tree'
+              ? 'right-5 bottom-[7.75rem] hidden sm:flex md:bottom-5'
+              : treeViewMode === 'fan'
+              ? 'right-5 bottom-[4.25rem] hidden sm:flex md:bottom-[7.25rem] lg:bottom-5'
+              : 'right-5 bottom-[4.25rem] hidden sm:flex lg:bottom-5'
+          }`}
+        >
+          {activeTab === 'tree' && (
+            <>
+              <div className="relative" data-dropdown-root="gen">
+                <button
+                  onClick={() => {
+                    setGenMenuOpen((v) => !v);
+                    setViewMenuOpen(false);
+                    setRootMenuOpen(false);
+                    setFilmMenuOpen(false);
+                    setProfileMenuOpen(false);
+                  }}
+                  className="pill-shadow inline-flex items-center gap-1.5 rounded-full bg-white/95 px-3.5 py-2 text-xs font-medium text-[#2A2722] backdrop-blur-md hover:bg-white"
+                >
+                  <Layers className="h-3.5 w-3.5 text-[#7B756A]" />
+                  <span>{shownGenerations} {t('generaties', 'generations')}</span>
+                  <ChevronDown className="h-3 w-3 text-[#8C867B]" />
+                </button>
+                {genMenuOpen && (
+                  <div className="pill-shadow absolute right-0 bottom-12 w-40 overflow-hidden rounded-2xl bg-white py-1.5">
+                    {(isPedigree ? [3, 4, 5, 6, 8, 10, 14, 17] : [4, 6, 8, 10, 12, 14, 16, 17]).map((n) => (
+                      <button
+                        key={n}
+                        onClick={() => {
+                          (isPedigree ? setPedigreeGenerations : setMaxGenerations)(n);
+                          setGenMenuOpen(false);
+                        }}
+                        className={`flex w-full items-center justify-between px-4 py-1.5 text-xs ${
+                          shownGenerations === n
+                            ? 'bg-[#F4F2EC] font-semibold text-[#1C1A17]'
+                            : 'text-[#5C5850] hover:bg-[#FAF9F5]'
+                        }`}
+                      >
+                        <span>{n} {t('generaties', 'generations')}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {treeViewMode !== 'fan' && (
+                <div
+                  role="group"
+                  aria-label={t('Richting', 'Tree orientation')}
+                  className="pill-shadow inline-flex items-center rounded-full bg-white/95 p-1 backdrop-blur-md"
+                >
+                  {([
+                    ['horizontal', t('Horizontaal', 'Horizontal'), MoveHorizontal],
+                    ['vertical', t('Verticaal', 'Vertical'), MoveVertical],
+                  ] as const).map(([key, label, Icon]) => (
+                    <button
+                      key={key}
+                      onClick={() => setTreeOrientation(key)}
+                      aria-pressed={treeOrientation === key}
+                      aria-label={label}
+                      title={label}
+                      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition ${
+                        treeOrientation === key
+                          ? 'bg-[#EFECE4] text-[#1C1A17]'
+                          : 'text-[#6B665D] hover:text-[#1C1A17]'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      <span className={`hidden ${rightDrawerOpen ? '' : 'xl:inline'}`}>{label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="relative" data-dropdown-root="view">
+                <button
+                  onClick={() => {
+                    setViewMenuOpen((v) => !v);
+                    setGenMenuOpen(false);
+                    setRootMenuOpen(false);
+                    setFilmMenuOpen(false);
+                    setProfileMenuOpen(false);
+                  }}
+                  className="pill-shadow inline-flex items-center gap-1.5 rounded-full bg-white/95 px-3.5 py-2 text-xs font-medium text-[#2A2722] backdrop-blur-md hover:bg-white"
+                >
+                  <Eye className="h-3.5 w-3.5 text-[#7B756A]" />
+                  <span>
+                    {treeViewMode === 'fan'
+                      ? t('Waaier', 'Fan chart')
+                      : treeViewMode === 'pedigree'
+                      ? t('Kwartierstaat', 'Pedigree')
+                      : t('Nazaten', 'Descendants')}
+                  </span>
+                  <ChevronDown className="h-3 w-3 text-[#8C867B]" />
+                </button>
+                {viewMenuOpen && (
+                  <div className="pill-shadow absolute right-0 bottom-12 w-44 overflow-hidden rounded-2xl bg-white py-1.5">
+                    {([
+                      ['fan', t('Waaierdiagram', 'Fan chart')],
+                      ['pedigree', t('Kwartierstaat', 'Pedigree tree')],
+                      ['descendants', t('Nazaten', 'Descendant view')],
+                    ] as const).map(([m, label]) => (
+                      <button
+                        key={m}
+                        onClick={() => {
+                          setTreeViewMode(m);
+                          setViewMenuOpen(false);
+                        }}
+                        className={`flex w-full px-4 py-2 text-left text-xs ${
+                          treeViewMode === m
+                            ? 'bg-[#F4F2EC] font-semibold text-[#1C1A17]'
+                            : 'text-[#5C5850] hover:bg-[#FAF9F5]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
+          <div className="pill-shadow inline-flex items-center gap-1 rounded-full bg-white/95 px-2.5 py-1.5 text-xs text-[#2A2722] backdrop-blur-md">
+            <button
+              onClick={() => stepZoom(-20)}
+              className="rounded-full p-1 text-[#6B665D] hover:bg-[#F2F0E9] hover:text-[#1C1A17]"
+              aria-label="Zoom out"
+            >
+              <Minus className="h-3.5 w-3.5" />
+            </button>
+            <span className="min-w-[42px] text-center font-mono text-[11px] text-[#4C4840]">
+              {zoomPercent}%
+            </span>
+            <button
+              onClick={() => stepZoom(20)}
+              className="rounded-full p-1 text-[#6B665D] hover:bg-[#F2F0E9] hover:text-[#1C1A17]"
+              aria-label="Zoom in"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <button
+            onClick={toggleFullscreen}
+            className="pill-shadow flex h-9 w-9 items-center justify-center rounded-full bg-white/95 text-[#5C5850] backdrop-blur-md hover:bg-white hover:text-[#1C1A17]"
+            aria-label="Toggle fullscreen"
+          >
+            {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+          </button>
+        </div>
+      )}
+
+      {/* PERSON DETAIL DRAWER OR FULL-PAGE BIOGRAPHY */}
+      {selectedPerson && personFullPageOpen && (
+        <PersonFullPage
+          person={selectedPerson}
+          rootId={rootId}
+          peopleById={peopleById}
+          artifactsById={artifactsById}
+          sourcesById={sourcesById}
+          stories={archive.stories}
+          events={archive.events}
+          onClose={() => {
+            setPersonFullPageOpen(false);
+            setSelectedPersonId(null);
+          }}
+          onCollapseToDrawer={() => setPersonFullPageOpen(false)}
+          onSelectPerson={handleSelectPerson}
+          onShowInTree={handleShowInTree}
+          onSetAsRoot={handleSetAsRoot}
+          onPlayFilm={handlePlayPersonFilm}
+          onOpenArtifact={handleOpenArtifact}
+        />
+      )}
+
+      {selectedPerson && !personFullPageOpen && (
+        <PersonDrawer
+          person={selectedPerson}
+          rootId={rootId}
+          peopleById={peopleById}
+          artifactsById={artifactsById}
+          sourcesById={sourcesById}
+          events={archive.events}
+          onClose={() => setSelectedPersonId(null)}
+          onExpandFullPage={() => setPersonFullPageOpen(true)}
+          onSelectPerson={handleSelectPerson}
+          onShowInTree={handleShowInTree}
+          onSetAsRoot={handleSetAsRoot}
+          onPlayFilm={handlePlayPersonFilm}
+          onOpenArtifact={handleOpenArtifact}
+        />
+      )}
+
+      {/* MOTION-DESIGN DOCUMENTARY FILM PLAYER (PER PERSON & PER BRANCH) */}
+      {activeFilmScript && (
+        <StoryFilmPlayer
+          script={activeFilmScript}
+          onClose={() => setActiveFilm(null)}
+          onOpenPerson={(pid) => setSelectedPersonId(pid)}
+          onPlayPersonFilm={handlePlayPersonFilm}
+        />
+      )}
+
+      {/* FULL-SCREEN DARK ARTIFACT LIGHTBOX */}
+      {activeArtifact && (
+        <ArtifactLightbox
+          artifact={activeArtifact}
+          allArtifacts={
+            artifactContextList && artifactContextList.some((a) => a.id === activeArtifact.id)
+              ? artifactContextList
+              : archive.artifacts
+          }
+          archiveArtifacts={archive.artifacts}
+          peopleById={peopleById}
+          onClose={() => {
+            setActiveArtifactId(null);
+            setArtifactContextList(null);
+          }}
+          onSelectArtifact={setActiveArtifactId}
+          onSelectPerson={handleSelectPerson}
+        />
+      )}
+
+      {/* COMMAND-K SEARCH */}
+      {searchOpen && (
+        <CommandSearch
+          dataset={archive}
+          onClose={() => setSearchOpen(false)}
+          onSelectPerson={handleSelectPerson}
+          onOpenArtifact={handleOpenArtifact}
+          onJumpToTab={setActiveTab}
+        />
+      )}
+
+      {/* ABOUT & OPEN RESEARCH MODAL */}
+      {aboutOpen && <AboutModal dataset={archive} onClose={() => setAboutOpen(false)} />}
+
+      {/* ADMIN ACCESS & PERMISSIONS MODAL */}
+      {accessOpen && viewer?.role === 'admin' && (
+        <AccessManagerModal
+          currentUserEmail={viewer.email}
+          onClose={() => setAccessOpen(false)}
+        />
+      )}
+
+      {/* AI FAMILY ARCHIVIST FLOATING ASSISTANT (bottom-right) */}
+      {!activeFilmScript && !activeArtifact && (
+        <ArchivistWidget
+          viewerEmail={viewer?.email}
+          viewerName={viewer?.name}
+          allowedTrees={viewer?.allowedTrees}
+          activePersonId={selectedPerson?.id ?? null}
+          activePersonName={selectedPerson?.displayName ?? null}
+          compactBottom={
+            (personFullPageOpen && Boolean(selectedPerson)) || (activeTab === 'stories' && storyReaderOpen)
+          }
+          rightDrawerOpen={rightDrawerOpen}
+          mobileTreeBarActive={activeTab === 'tree' && !selectedPerson && !activeArtifact}
+          peopleById={peopleById}
+          artifactsById={artifactsById}
+          sourcesById={sourcesById}
+          pdfDossiers={archive.pdfDossiers}
+          onOpenPerson={(pid) => {
+            if (peopleById.has(pid)) {
+              setSelectedPersonId(pid);
+            }
+          }}
+          onOpenArtifact={(aid) => {
+            if (artifactsById.has(aid)) {
+              setActiveArtifactId(aid);
+            }
+          }}
+          onPlayBranchFilm={handlePlayBranchFilm}
+          onPlayPersonFilm={handlePlayPersonFilm}
+        />
+      )}
+    </div>
+  );
+}
+
+export default App;

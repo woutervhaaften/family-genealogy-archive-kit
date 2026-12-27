@@ -1626,14 +1626,14 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
           : 'sm:[&_.maplibregl-ctrl-bottom-right]:right-[182px]! sm:max-xl:[&_.maplibregl-ctrl-bottom-right]:bottom-[108px]!'
       } ${mapStyle === 'archival' ? 'maplibregl-canvas-warm' : ''}`}
     >
-      {/* Top-Center Region + Uniform FilterDropdown Bar: below the global header until xl, hidden behind the
+      {/* Top-Center Region + Uniform FilterDropdown Bar: below the global header until 2xl, hidden behind the
           Place Drawer below lg. From lg up it shifts clear of the drawer and stays on its own row,
           because the header controls move into the centre while the drawer is open */}
       <div
         className={`fixed top-[58px] left-1/2 z-20 flex w-max max-w-[calc(100vw-24px)] -translate-x-1/2 flex-wrap items-center justify-center gap-2 transition-transform duration-200 ${
           selectedPlace
             ? 'hidden lg:top-16 lg:flex lg:max-w-[calc(100vw-526px)] lg:-translate-x-[calc(50%+223px)]'
-            : 'xl:top-4'
+            : '2xl:top-4'
         }`}
       >
         <div className="pill-shadow inline-flex items-center rounded-full bg-white/95 p-1 backdrop-blur-md">

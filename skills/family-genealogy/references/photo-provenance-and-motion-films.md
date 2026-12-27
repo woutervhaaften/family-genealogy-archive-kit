@@ -36,6 +36,12 @@ Before deploying any batch of portraits:
 2. **Verify book-plate OCR directly:** For digitized books (e.g. KB/Delpher `:ocr` endpoints), fetch and read the live OCR text for every single plate page to guarantee two portraits on a double-portrait spread were never swapped.
 3. **Audit quarantine visibility:** Confirm every quarantined vintage print appears in the Artifact Gallery with its visible uncertainty note and zero link to `person.portrait`.
 
+### Offline Visual Forensics & Portrait Recovery (Zero Network Cost)
+Before launching external portrait hunts, mine what is already archived locally:
+1. **Disk-Orphan Portrait Reconciliation Audit:** Cross-check `public/portraits/` and album crop directories against compiled `familyArchive.json` records where `portrait == null` (and multi-age album crops not yet linked to `person.gallery`). Routinely recovers already-verified portraits sitting unlinked on disk at zero network cost.
+2. **19th-Century Photographer Atelier Backmark Dating:** Read studio imprints, branch addresses, and decorative reverses on *cartes de visite* and cabinet cards. Matching studio operating periods narrows undated portraits to exact decades and bridges migration links between cities when a studio operated dual branches.
+3. **Monograph & Album Plate Cropping:** Zoom-extract wedding, ceremonial, and architectural plates embedded inside family monographs and PDFs — always recording the exact source PDF/page number and transcribing handwritten verso inscriptions verbatim into provenance metadata.
+
 ---
 
 ## Part 2 — Bridging the Tree to Story Films

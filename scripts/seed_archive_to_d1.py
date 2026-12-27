@@ -7,14 +7,14 @@ Reads:
   - src/data/familyArchive.json (automatically enriching sources with original-source
     manifests and attaching optional curatedFilms + filmAudioManifest)
   - config/archive-config.json or config/archive-config.example.json
-  - public/data/asset-scopes.json (or recomputes scopes from archive links)
+  - Fresh asset scopes from archive links (existing manifest is opt-in only)
 
 Outputs:
-  - Chunked SQL files under /tmp/d1-archive-seed/ (keeps the Git repo 100% clean)
+  - Chunked SQL files in a private temporary directory (keeps the Git repo 100% clean)
     - Batched multi-row `INSERT OR REPLACE` statements (up to 100 rows/batch)
     - Every individual SQL statement strictly < 80 KB (well under D1's 100 KB SQL statement cap)
     - Rows exceeding 65 KB (e.g. heavily documented people or film script maps) are seeded
-      losslessly via `INSERT OR REPLACE` + chunked `UPDATE ... SET col = col || '...'`
+      via retry-safe staging so readers never see partial JSON
     - Every SQL file strictly < 1.2 MB (well under D1's remote upload cap)
 
 Usage:
@@ -27,6 +27,10 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import http.client
+import os
+import tempfile
+import time
 import json
 import re
 import sqlite3
@@ -47,7 +51,6 @@ MANIFEST_V19_PATH = REPO / "research/19-original-sources-manifest.json"
 CURATED_FILMS_PATH = REPO / "research/film-scripts-v4/curatedFilms.json"
 AUDIO_MANIFEST_PATH = REPO / "research/film-scripts-v4/filmAudioManifest.json"
 
-DEFAULT_OUT_DIR = Path("/tmp/d1-archive-seed")
 MAX_BATCH_ROWS = 100
 MAX_STMT_BYTES = 75_000    # Stay safely under D1's 100 KB per-statement limit
 CHUNK_STR_BYTES = 55_000   # Safe chunk size for oversized JSON column appends
@@ -112,7 +115,7 @@ class ArchiveScopes:
 
         If an event involves participants from 2+ distinct non-core scopes, no single-branch viewer
         can satisfy every(pid in allowedPeopleIds), so emit an empty scope set (fail-closed 403 for
-        partial viewers; admins retain full access).
+        any viewer relying on the asset ACL).
         """
         ids = row.get("personIds") or []
         if not ids:
@@ -326,9 +329,7 @@ class SqlChunkWriter:
     ) -> int:
         """
         Batches normal rows into multi-row `INSERT OR REPLACE INTO table (cols) VALUES (...), (...);`.
-        Any oversized row whose single statement would exceed MAX_STMT_BYTES is emitted cleanly
-        as an initial `INSERT OR REPLACE` with the first JSON chunk followed by deterministic
-        `UPDATE table SET json_col = json_col || '...' WHERE pk_col = '...';` statements.
+        Oversized JSON is assembled off the live row before a single replacement.
         """
         col_list = ", ".join(columns)
         prefix = f"INSERT OR REPLACE INTO {table} ({col_list}) VALUES "
@@ -352,19 +353,25 @@ class SqlChunkWriter:
             tuple_bytes = len(tuple_sql.encode("utf-8"))
 
             if prefix_bytes + tuple_bytes + 2 > MAX_STMT_BYTES:
-                # Flush current batch and emit oversized row via chunked concatenation
+                # A retried REST request must never append a chunk twice or expose partial JSON.
                 flush_batch()
-                raw_json = row["raw_json"]
-                chunks = split_utf8_chunks(raw_json, CHUNK_STR_BYTES)
-                first_vals = dict(row["sql_values"])
-                first_vals[json_column] = sql_str(chunks[0])
-                first_tuple = "(" + ", ".join(first_vals[c] for c in columns) + ")"
-                self.add_statement(f"{prefix}{first_tuple};")
-                pk_sql = row["sql_values"][pk_column]
-                for chunk in chunks[1:]:
+                chunks = split_utf8_chunks(row["raw_json"])
+                key = hashlib.sha256(row["raw_json"].encode()).hexdigest()
+                self.add_statement(
+                    "CREATE TABLE IF NOT EXISTS archive_seed_chunks ("
+                    "digest TEXT, part INTEGER, data TEXT NOT NULL, PRIMARY KEY (digest, part));"
+                )
+                for idx, chunk in enumerate(chunks):
                     self.add_statement(
-                        f"UPDATE {table} SET {json_column} = {json_column} || {sql_str(chunk)} WHERE {pk_column} = {pk_sql};"
+                        f"INSERT OR REPLACE INTO archive_seed_chunks VALUES ('{key}', {idx}, {sql_str(chunk)});"
                     )
+                values = dict(row["sql_values"])
+                values[json_column] = (
+                    f"(SELECT group_concat(data, '') FROM (SELECT data FROM archive_seed_chunks "
+                    f"WHERE digest = '{key}' ORDER BY part) HAVING COUNT(*) = {len(chunks)})"
+                )
+                self.add_statement(f"{prefix}({', '.join(values[c] for c in columns)});")
+                self.add_statement(f"DELETE FROM archive_seed_chunks WHERE digest = '{key}';")
                 continue
 
             if batch_tuples and (len(batch_tuples) >= MAX_BATCH_ROWS or batch_bytes + tuple_bytes + 1 > MAX_STMT_BYTES):
@@ -392,9 +399,29 @@ def build_seed_sql(
     use_existing_scopes: bool = False,
     archive_path: Path = ARCHIVE_JSON_PATH,
     config_path: Path = CONFIG_JSON_PATH,
+    allow_empty_tables: bool = False,
 ) -> tuple[list[Path], dict[str, int], str, dict[str, Any]]:
     archive, orig_manifest = load_enriched_archive(archive_path)
     config = json.loads(config_path.read_text(encoding="utf-8"))
+
+    # Guard against partial/truncated archive or config payloads wiping production D1 tables.
+    if not isinstance(config, dict):
+        raise ValueError("Archive config JSON must be an object.")
+    for req_key in ("site", "branches", "tree_scopes"):
+        val = config.get(req_key)
+        if not val or not isinstance(val, (dict, list)):
+            raise ValueError(
+                f"Mandatory archive config key '{req_key}' is missing or empty; aborting D1 seed."
+            )
+    if not allow_empty_tables:
+        for req_coll in ("people", "sources"):
+            items = archive.get(req_coll)
+            if not isinstance(items, list) or len(items) == 0:
+                raise ValueError(
+                    f"Mandatory archive collection '{req_coll}' is missing or empty; "
+                    "aborting destructive D1 seed (pass --allow-empty-tables to override explicitly)."
+                )
+
     scopes = ArchiveScopes(config, archive)
     asset_scopes = compute_asset_scopes(
         archive, orig_manifest, scopes,
@@ -411,35 +438,20 @@ def build_seed_sql(
     digest.update(json.dumps(asset_scopes, sort_keys=True).encode("utf-8"))
     now_tag = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d%H%M%S%f")
     archive_version = f"v{now_tag}-{digest.hexdigest()[:8]}"
-    now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
     out_dir.mkdir(parents=True, exist_ok=True)
 
     writer = SqlChunkWriter(out_dir)
     expected_counts: dict[str, int] = {}
 
-    # Clear stale rows from previous seeds so deleted IDs never linger in D1
-    for tbl in (
-        "archive_config",
-        "archive_meta",
-        "archive_people",
-        "archive_stories",
-        "archive_artifacts",
-        "archive_places",
-        "archive_events",
-        "archive_chronicle",
-        "archive_sources",
-        "archive_asset_scopes",
-    ):
-        writer.add_statement(f"DELETE FROM {tbl};")
-
+    # Upsert first, prune stale rows only after all tables succeed, publish the version last.
     # 1. archive_config
     config_entries = {
         "site": config.get("site", {}),
         "branches": config["branches"],
         "tree_scopes": config["tree_scopes"],
         "perspectives": config.get("perspectives", []),
-        "archive_version": archive_version,
     }
     config_rows = []
     for k, v in config_entries.items():
@@ -467,7 +479,10 @@ def build_seed_sql(
     branch_films = {k: v for k, v in curated_films.items() if k.startswith("branch-")}
     person_films = {k: v for k, v in curated_films.items() if not k.startswith("branch-")}
     meta_entries: dict[str, Any] = {
-        "meta": archive.get("meta") or {},
+        "meta": {
+            **(archive.get("meta") or {}),
+            "stats": {**((archive.get("meta") or {}).get("stats") or {}), "totalSources": len(archive.get("sources", []))},
+        },
         "books": archive.get("books") or [],
         "pdfDossiers": archive.get("pdfDossiers") or [],
         "audioInterviews": archive.get("audioInterviews") or [],
@@ -579,7 +594,7 @@ def build_seed_sql(
     )
 
     # 6. archive_places
-    events_by_id = {e["id"]: scopes.linked(e) for e in archive.get("events", [])}
+    events_by_id = {e["id"]: scopes.event_scopes(e) for e in archive.get("events", [])}
     artifacts_by_id = {a["id"]: scopes.linked(a) for a in archive.get("artifacts", [])}
     place_rows = []
     for pl in archive.get("places", []):
@@ -710,6 +725,18 @@ def build_seed_sql(
         scope_rows,
     )
 
+    # Keep the previous archive_version available while pruning (including archive_config).
+    # Never emit a destructive prune DELETE for a table with 0 upserted rows unless explicitly opted in.
+    for table, row_count in expected_counts.items():
+        if row_count == 0 and not allow_empty_tables:
+            continue
+        keep_version = " AND key <> 'archive_version'" if table == "archive_config" else ""
+        writer.add_statement(f"DELETE FROM {table} WHERE updated_at <> {sql_str(now_iso)}{keep_version};")
+    writer.add_statement(
+        "INSERT OR REPLACE INTO archive_config (key, value_json, updated_at) "
+        f"VALUES ('archive_version', {sql_str(json.dumps(archive_version))}, {sql_str(now_iso)});"
+    )
+    expected_counts["archive_config"] += 1
     writer.flush()
     stats = {
         "files": len(writer.files),
@@ -757,6 +784,57 @@ def validate_sql_locally(sql_files: list[Path], expected_counts: dict[str, int])
         conn.close()
 
 
+class DirectD1:
+    """Sequential D1 REST writes and count readback against the same explicit database."""
+
+    def __init__(self, account_id: str, database_id: str, token: str):
+        if not all(re.fullmatch(r"[a-zA-Z0-9-]+", value) for value in (account_id, database_id)):
+            raise ValueError("Invalid account or database ID")
+        self.path = f"/client/v4/accounts/{account_id}/d1/database/{database_id}/query"
+        self.headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        self.conn = http.client.HTTPSConnection("api.cloudflare.com", timeout=60)
+
+    def query(self, statement: str) -> list[dict[str, Any]]:
+        body = json.dumps({"sql": statement}, ensure_ascii=False).encode()
+        for attempt in range(6):
+            delay = min(20, 2 ** attempt)
+            try:
+                self.conn.request("POST", self.path, body, self.headers)
+                response = self.conn.getresponse()
+                raw = response.read()
+                if response.status == 200:
+                    payload = json.loads(raw)
+                    result = payload.get("result") or []
+                    if not payload.get("success") or not result or not all(item.get("success") for item in result):
+                        raise RuntimeError("D1 rejected statement")
+                    return result[0].get("results") or []
+                if response.status not in (429, 500, 502, 503, 504):
+                    raise RuntimeError(f"D1 query failed (HTTP {response.status})")
+                retry_after = response.getheader("Retry-After") or ""
+                if retry_after.isdigit():
+                    delay = int(retry_after)
+            except (OSError, http.client.HTTPException):
+                pass
+            self.conn.close()
+            if attempt < 5:
+                time.sleep(delay)
+        raise RuntimeError("D1 query failed after six attempts")
+
+    def execute_d1_sql_direct(self, files: list[Path]) -> None:
+        for index, path in enumerate(files, 1):
+            print(f"  [D1 direct {index}/{len(files)}] {path.name}", flush=True)
+            statement = ""
+            # Preserve literal newlines, Unicode separators, and semicolons inside SQL strings.
+            with path.open(encoding="utf-8", newline="") as stream:
+                for line in stream:
+                    statement += line
+                    if sqlite3.complete_statement(statement):
+                        self.query(statement)
+                        statement = ""
+            if statement.strip():
+                raise RuntimeError(f"Incomplete SQL in {path.name}")
+
+
 def run_wrangler_d1_file(sql_file: Path, db: str) -> None:
     cmd = [
         "npx",
@@ -774,10 +852,7 @@ def run_wrangler_d1_file(sql_file: Path, db: str) -> None:
         raise RuntimeError(f"wrangler d1 execute failed for {sql_file} (exit {res.returncode})")
 
 
-def readback_remote_counts(expected_counts: dict[str, int], db: str) -> dict[str, int]:
-    # Scalar subqueries avoid D1's compound SELECT (`UNION ALL`) term cap
-    cols = ", ".join(f"(SELECT COUNT(*) FROM {tbl}) AS {tbl}" for tbl in expected_counts)
-    count_sql = f"SELECT {cols};"
+def wrangler_counts(count_sql: str, db: str) -> list[dict[str, Any]]:
     cmd = [
         "npx",
         "wrangler",
@@ -794,7 +869,14 @@ def readback_remote_counts(expected_counts: dict[str, int], db: str) -> dict[str
         raise RuntimeError(f"Remote readback count check failed (exit {res.returncode})")
 
     payload = json.loads(res.stdout)
-    results = payload[0]["results"] if isinstance(payload, list) and payload else []
+    return payload[0]["results"] if isinstance(payload, list) and payload else []
+
+
+def readback_remote_counts(expected_counts: dict[str, int], db: str, direct: DirectD1 | None = None) -> dict[str, int]:
+    # Scalar subqueries avoid D1's compound SELECT (`UNION ALL`) term cap
+    cols = ", ".join(f"(SELECT COUNT(*) FROM {tbl}) AS {tbl}" for tbl in expected_counts)
+    count_sql = f"SELECT {cols};"
+    results = direct.query(count_sql) if direct else wrangler_counts(count_sql, db)
     row = results[0] if results else {}
     got = {tbl: int(row[tbl]) for tbl in expected_counts if tbl in row}
     mismatches = [
@@ -815,18 +897,26 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="Emit SQL & validate locally in SQLite without writing to remote D1.")
     parser.add_argument("--remote", action="store_true", help="Execute emitted SQL chunks against remote D1 and run count readback.")
     parser.add_argument("--verify-only", action="store_true", help="Only run remote D1 count readback against expected local archive counts.")
-    parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR, help="Directory for chunked SQL files (default: /tmp/d1-archive-seed).")
+    parser.add_argument("--out-dir", type=Path, help="SQL output directory (default: fresh d1-archive-seed-* directory).")
+    parser.add_argument("--account-id", default=os.getenv("CLOUDFLARE_ACCOUNT_ID"), help="Cloudflare account ID.")
+    parser.add_argument("--database-id", default=os.getenv("D1_DATABASE_ID") or os.getenv("CLOUDFLARE_D1_DATABASE_ID"),
+                        help="D1_DATABASE_ID for direct REST mode with CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN.")
+    parser.add_argument("--use-wrangler", action="store_true", help="Force Wrangler by database name instead of direct REST.")
     parser.add_argument("--use-existing-scopes", action="store_true", help="Opt-in: reuse public/data/asset-scopes.json instead of recomputing fresh from the master archive.")
+    parser.add_argument("--allow-empty-tables", action="store_true", help="Opt-in: permit seeding/pruning tables with 0 rows (disabled by default to prevent destructive wipes on truncated archives).")
     args = parser.parse_args()
 
-    if not args.dry_run and not args.remote and not args.verify_only:
+    if sum((args.dry_run, args.remote, args.verify_only)) != 1:
         parser.error("Specify --dry-run, --remote, or --verify-only.")
 
+    if args.out_dir is None:
+        args.out_dir = Path(tempfile.mkdtemp(prefix="d1-archive-seed-"))
     sql_files, expected_counts, archive_version, stats = build_seed_sql(
         out_dir=args.out_dir.resolve(),
         archive_path=args.archive.resolve(),
         config_path=args.config.resolve(),
         use_existing_scopes=args.use_existing_scopes,
+        allow_empty_tables=args.allow_empty_tables,
     )
     validate_sql_locally(sql_files, expected_counts)
 
@@ -842,13 +932,28 @@ def main() -> None:
         print(f"DRY_RUN_SQLITE_VALIDATED_OK: {args.out_dir}")
         return
 
-    if not args.verify_only:
-        print(f"Applying {len(sql_files)} SQL files to remote D1 `{args.db}`...")
-        for idx, fp in enumerate(sql_files, start=1):
-            print(f"  [{idx}/{len(sql_files)}] {fp.name} ({fp.stat().st_size/1024:.1f} KB)...", flush=True)
-            run_wrangler_d1_file(fp, args.db)
+    direct = None
+    if args.database_id and not args.use_wrangler:
+        token = os.getenv("CLOUDFLARE_API_TOKEN")
+        if not args.account_id or not token:
+            parser.error("Direct D1 needs --account-id or CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN.")
+        direct = DirectD1(args.account_id, args.database_id, token)
+    elif args.account_id:
+        os.environ["CLOUDFLARE_ACCOUNT_ID"] = args.account_id
 
-    remote_counts = readback_remote_counts(expected_counts, args.db)
+    try:
+        if not args.verify_only:
+            if direct:
+                direct.execute_d1_sql_direct(sql_files)
+            else:
+                print(f"Applying {len(sql_files)} SQL files to remote D1 `{args.db}` via Wrangler...")
+                for idx, fp in enumerate(sql_files, start=1):
+                    print(f"  [{idx}/{len(sql_files)}] {fp.name} ({fp.stat().st_size/1024:.1f} KB)...", flush=True)
+                    run_wrangler_d1_file(fp, args.db)
+        remote_counts = readback_remote_counts(expected_counts, args.db, direct)
+    finally:
+        if direct:
+            direct.conn.close()
     print("REMOTE_D1_READBACK_VERIFIED_OK:")
     for tbl, cnt in remote_counts.items():
         print(f"  {tbl:22s}: {cnt:6d} rows (MATCH)")

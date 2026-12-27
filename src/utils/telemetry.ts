@@ -156,6 +156,17 @@ export function initTelemetry(
             autocapture: false,
             capture_pageview: false,
             capture_pageleave: false,
+            disable_session_recording: true,
+            property_denylist: [
+              '$current_url',
+              '$pathname',
+              '$referrer',
+              '$referring_domain',
+              '$initial_current_url',
+              '$initial_referrer',
+              '$initial_referring_domain',
+              '$host',
+            ],
           });
           posthogActive = true;
         }

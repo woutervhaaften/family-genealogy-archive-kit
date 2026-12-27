@@ -424,13 +424,13 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
   );
 
   return (
-    <div className="relative h-full w-full overflow-y-auto bg-[#F9F8F4] pt-[116px] pb-32 xl:pt-24">
+    <div className="relative h-full w-full overflow-y-auto bg-[#F9F8F4] pt-[116px] pb-32 2xl:pt-24">
       {/* Top-Center Stories | All events Switcher */}
       <div
         className={`fixed top-[58px] left-1/2 z-20 w-max transition-transform duration-200 ${
           rightDrawerOpen
             ? '-translate-x-1/2 lg:-translate-x-[calc(50%+223px)] min-[1400px]:top-4'
-            : '-translate-x-1/2 xl:top-4'
+            : '-translate-x-1/2 2xl:top-4'
         }`}
       >
         <div className="pill-shadow inline-flex items-center rounded-full bg-white/95 p-1 backdrop-blur-md">

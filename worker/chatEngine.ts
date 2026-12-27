@@ -414,7 +414,7 @@ async function runAnthropicLoop(
       attSummaryLines.push(
         `- Uploaded file: "${att.filename}" (${att.mimeType}, ${Math.round(att.byteSize / 1024)} KB, attachment_id=${att.attachmentId}, tree_scope=${att.treeScope})${att.textPreview ? `\n  Text preview:\n${att.textPreview.slice(0, 3000)}` : ''}`,
       );
-      if (att.isImage) {
+      if (att.isImage && att.dataBase64) {
         blocks.push({
           type: 'image',
           source: {
@@ -759,7 +759,7 @@ async function runGeminiLoop(
       attLines.push(
         `- Uploaded file: "${att.filename}" (${att.mimeType}, ${Math.round(att.byteSize / 1024)} KB, attachment_id=${att.attachmentId}, tree_scope=${att.treeScope})${att.textPreview ? `\n  Text preview:\n${att.textPreview.slice(0, 3000)}` : ''}`,
       );
-      if (att.isImage || att.mimeType === 'application/pdf') {
+      if (att.dataBase64 && (att.isImage || att.mimeType === 'application/pdf')) {
         parts.push({
           inlineData: {
             mimeType: att.mimeType,
@@ -1027,7 +1027,7 @@ export async function runAgenticChat(params: EngineParams): Promise<ChatDonePayl
       ? rawHist.slice(0, -1)
       : rawHist;
 
-  const verifiedAttachments = await loadVerifiedChatAttachments(env.DB, viewer, body.attachments);
+  const verifiedAttachments = await loadVerifiedChatAttachments(env.DB, viewer, body.attachments, env.MEDIA_BUCKET);
 
   const citationsRegistry = new CitationRegistry();
   const toolCtx: ToolExecutionContext = {

@@ -823,14 +823,14 @@ const ChapterBlock: React.FC<{
         <figure className="my-10 flex flex-col items-center">
           <button
             onClick={() => onOpenArtifact(artifact.id)}
-            className="card-shadow max-w-full overflow-hidden rounded-sm bg-white p-2 transition hover:-translate-y-0.5 hover:shadow-xl"
+            className="card-shadow flex h-60 w-full max-w-md items-center justify-center overflow-hidden rounded-sm bg-white p-2 transition hover:-translate-y-0.5 hover:shadow-xl sm:h-72"
           >
             <img
               src={artifact.imageUrl}
               alt={pickLang(lang, artifact.titleNl, artifact.titleEn, artifact.title)}
               loading="lazy"
               decoding="async"
-              className="max-h-72 w-auto object-contain"
+              className="h-full w-full object-contain"
             />
           </button>
           <figcaption className="mt-3 text-center font-serif-editorial text-sm italic text-[#6B665D]">

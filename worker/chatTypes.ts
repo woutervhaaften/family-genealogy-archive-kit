@@ -340,6 +340,7 @@ export interface VectorIndexLoaded {
 
 export interface ChatWorkerEnv {
   ASSETS: Fetcher;
+  MEDIA_BUCKET?: R2Bucket;
   DB: D1Database;
   ANTHROPIC_API_KEY?: string;
   GEMINI_API_KEY?: string;

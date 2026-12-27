@@ -26,12 +26,21 @@
   }
 }
 
-.font-serif-display {
-  font-family: 'Cormorant Garamond', Georgia, serif;
+/* Metric-adjusted fallback matching Newsreader (opsz 16, ascent 91.8%, descent 25%, xHeight 46.9%) to Georgia (xHeight 48.1%) */
+@font-face {
+  font-family: 'Newsreader Fallback';
+  src: local('Georgia');
+  font-style: normal;
+  font-weight: 300 600;
+  size-adjust: 97.4%;
+  ascent-override: 94.2%;
+  descent-override: 25.7%;
+  line-gap-override: 0%;
 }
 
+.font-serif-display,
 .font-serif-editorial {
-  font-family: 'Newsreader', Georgia, serif;
+  font-family: 'Newsreader', 'Newsreader Fallback', Georgia, serif;
 }
 
 /* Subtle archival scrollbars */

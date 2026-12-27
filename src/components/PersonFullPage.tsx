@@ -364,10 +364,10 @@ const COUNTRY = /^(the )?(netherlands|nederland|england|engeland|spain|spanje|fr
 function mainPlaces(entries: LifeEntry[], lang: Lang, max = 8): string[] {
   const count = new Map<string, number>();
   for (const { place } of entries) {
-    // Skips routes ("Haarlem - Delft") and combined places ("Haarlem en Zwolle").
+    // Skip routes and combined place names.
     if (!place || /\s[-–/]\s|\/|\s(en|and)\s\p{Lu}/u.test(place)) continue;
     const parts = place.replace(/\s*\(.*\)/, '').split(',').map((x) => x.trim());
-    // "Kerkstraat 12, Haarlem" is an address: the town comes second.
+    // For a street address, use the town after the first comma.
     const raw = /\d/.test(parts[0]) && parts[1] ? parts[1] : parts[0];
     const town = localizePlace(raw, lang);
     if (town && !COUNTRY.test(town)) count.set(town, (count.get(town) ?? 0) + 1);
@@ -434,7 +434,7 @@ const StoryCard: React.FC<{
           loading="lazy"
           decoding="async"
           onError={() => setImageFailed(true)}
-          className="h-44 w-full shrink-0 bg-[#F1ECE0] object-cover object-top sm:h-auto sm:max-h-72 sm:w-44"
+          className="aspect-[4/3] w-full shrink-0 bg-[#F1ECE0] object-cover object-top sm:min-h-44 sm:max-h-72 sm:w-44"
         />
       )}
       <div className="min-w-0 flex-1 p-5 sm:p-6">
@@ -1031,7 +1031,7 @@ const PersonArticle: React.FC<PersonFullPageProps> = ({
                       loading="lazy"
                       decoding="async"
                       onError={() => markFailed(ph.url)}
-                      className="w-full rounded-md bg-[#F1ECE0] transition group-hover:brightness-95"
+                      className="aspect-[4/3] w-full rounded-md bg-[#F1ECE0] object-cover transition group-hover:brightness-95"
                     />
                     <span className="mt-1.5 block text-[13px] leading-snug text-[#3D3A34]">{photoCaption(ph, lang)}</span>
                     {ph.year && <span className="block text-[13px] text-[#6B665D] tabular-nums">{photoYear(ph.year, lang)}</span>}

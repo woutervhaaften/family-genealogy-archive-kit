@@ -7,11 +7,12 @@
  *
  * SECURITY INVARIANTS:
  *   - Every upload & submission strictly enforces `treeScope IN viewer.allowedTrees` (fail-closed 403).
- *   - Attachments are capped at 1.8 MB decoded bytes and restricted to an explicit MIME allowlist.
+ *   - Attachments are capped at 15 MB in R2 or 1.8 MB in D1 and restricted to an explicit MIME allowlist.
  *   - Attachments are served with `X-Content-Type-Options: nosniff` + `Content-Security-Policy: sandbox`
  *     and accessible ONLY to admins or the original `uploaded_by_email`.
  */
 
+import { etagMatches } from './mediaR2';
 import type { TreeScope } from './treeFilter';
 import { logActivity } from './telemetry';
 import { applyContributionPatchToDb, type ContributionPatchResult } from './archiveDb';
@@ -25,7 +26,9 @@ export const ALLOWED_ATTACHMENT_MIMES = new Set([
   'text/markdown',
 ]);
 
-export const MAX_ATTACHMENT_BYTES = 1_800_000;
+export const MAX_ATTACHMENT_BYTES_D1 = 1_800_000;
+export const MAX_ATTACHMENT_BYTES_R2 = 15_000_000;
+export const MAX_ATTACHMENT_BYTES = MAX_ATTACHMENT_BYTES_R2;
 
 const ALLOWED_CATEGORIES = new Set([
   'correction',
@@ -77,33 +80,53 @@ function base64ToBytes(b64: string): Uint8Array {
 }
 
 async function sha256BytesHex(bytes: Uint8Array): Promise<string> {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', copy.buffer));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>));
   return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 function sanitizeFilename(raw: string): string {
   return raw
+    .replace(/[\x00-\x1f\x7f]/g, '_')
     .replace(/[/\\?%*:|"<>]/g, '_')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 140) || 'bijlage';
+    .slice(0, 140)
+    .replace(/^\.+$/, '_') || 'bijlage';
+}
+
+function inferAllowedMime(rawMime: string, filename: string): string {
+  const clean = (rawMime || '').split(';')[0]!.trim().toLowerCase();
+  if (clean && clean !== 'application/octet-stream') return clean;
+  const low = filename.toLowerCase();
+  if (low.endsWith('.jpg') || low.endsWith('.jpeg')) return 'image/jpeg';
+  if (low.endsWith('.png')) return 'image/png';
+  if (low.endsWith('.webp')) return 'image/webp';
+  if (low.endsWith('.pdf')) return 'application/pdf';
+  if (low.endsWith('.md') || low.endsWith('.markdown')) return 'text/markdown';
+  if (low.endsWith('.txt')) return 'text/plain';
+  return clean;
 }
 
 export async function handleContributionUpload(
   db: D1Database,
   request: Request,
   viewer: { email: string; allowedTrees: TreeScope[] },
+  mediaBucket?: R2Bucket,
 ): Promise<Response> {
   const allowedSet = new Set<string>(viewer.allowedTrees);
   const ct = (request.headers.get('content-type') || '').toLowerCase();
+  const maxAllowedBytes = mediaBucket ? MAX_ATTACHMENT_BYTES_R2 : MAX_ATTACHMENT_BYTES_D1;
 
   let filename = '';
   let mimeType = '';
   let treeScope = '';
   let bytes: Uint8Array;
-  let dataBase64 = '';
+  const tooLarge = () => jsonResp({
+    error: `Bestand is te groot (maximaal ${mediaBucket ? '15 MB' : '1,8 MB'}).`,
+  }, 413);
+  // Reject oversized envelopes before buffering multipart or base64 JSON.
+  const maxEnvelope = ct.includes('multipart/form-data') ? maxAllowedBytes : Math.ceil(maxAllowedBytes / 3) * 4;
+  if (Number(request.headers.get('content-length')) > maxEnvelope + 65536) return tooLarge();
 
   try {
     if (ct.includes('multipart/form-data')) {
@@ -114,9 +137,9 @@ export async function handleContributionUpload(
         return jsonResp({ error: 'Geen bestand ontvangen.' }, 400);
       }
       filename = sanitizeFilename(file.name);
-      mimeType = (file.type || 'application/octet-stream').split(';')[0]!.trim().toLowerCase();
+      mimeType = inferAllowedMime(file.type || '', filename);
+      if (file.size > maxAllowedBytes) return tooLarge();
       bytes = new Uint8Array(await file.arrayBuffer());
-      dataBase64 = bytesToBase64(bytes);
     } else {
       const body = (await request.json()) as {
         filename?: string;
@@ -125,14 +148,13 @@ export async function handleContributionUpload(
         treeScope?: string;
       };
       filename = sanitizeFilename(String(body.filename || 'bijlage'));
-      mimeType = String(body.mimeType || '').split(';')[0]!.trim().toLowerCase();
+      mimeType = inferAllowedMime(String(body.mimeType || ''), filename);
       treeScope = String(body.treeScope || viewer.allowedTrees[0] || '').trim();
       const rawB64 = String(body.dataBase64 || '').trim();
       if (!rawB64) {
         return jsonResp({ error: 'Lege bijlage ontvangen.' }, 400);
       }
       bytes = base64ToBytes(rawB64);
-      dataBase64 = rawB64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
     }
   } catch {
     return jsonResp({ error: 'Kon het bestand niet verwerken.' }, 400);
@@ -150,33 +172,38 @@ export async function handleContributionUpload(
     );
   }
 
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_ATTACHMENT_BYTES) {
-    return jsonResp(
-      { error: 'Bestand is te groot (maximaal 1,8 MB).' },
-      413,
-    );
+  if (bytes.byteLength === 0 || bytes.byteLength > maxAllowedBytes) {
+    return tooLarge();
   }
 
   const attachmentId = randomId('att');
   const sha256 = await sha256BytesHex(bytes);
-
-  await db
-    .prepare(
-      `INSERT INTO contribution_attachments
-       (id, uploaded_by_email, tree_scope, filename, mime_type, byte_size, sha256, data_base64)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
-      attachmentId,
-      viewer.email.toLowerCase(),
-      treeScope,
-      filename,
-      mimeType,
-      bytes.byteLength,
-      sha256,
-      dataBase64,
-    )
-    .run();
+  const fields = [attachmentId, viewer.email.toLowerCase(), treeScope, filename, mimeType, bytes.byteLength, sha256];
+  const insert = `INSERT INTO contribution_attachments
+    (id, uploaded_by_email, tree_scope, filename, mime_type, byte_size, sha256, data_base64`;
+  if (mediaBucket) {
+    const r2Key = `contributions/${attachmentId}/${filename}`;
+    const stored = await mediaBucket.put(r2Key, bytes, {
+      httpMetadata: { contentType: mimeType },
+      customMetadata: { attachmentId, sha256 },
+    });
+    if (stored === null) return jsonResp({ error: 'Upload failed' }, 503);
+    try {
+      const result = await db.prepare(`${insert}, r2_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .bind(...fields, '', r2Key).run();
+      if (!result.success) throw new Error('Failed to store attachment metadata');
+    } catch (error) {
+      await mediaBucket.delete(r2Key).catch((rollbackErr) => {
+        console.error('Failed to roll back R2 attachment:', r2Key, rollbackErr);
+      });
+      throw error;
+    }
+  } else {
+    // Also compatible with databases that have not yet applied migration 0007.
+    const result = await db.prepare(`${insert}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(...fields, bytesToBase64(bytes)).run();
+    if (!result.success) return jsonResp({ error: 'Upload failed' }, 503);
+  }
 
   return jsonResp({
     ok: true,
@@ -184,6 +211,7 @@ export async function handleContributionUpload(
     filename,
     mimeType,
     byteSize: bytes.byteLength,
+    storage: mediaBucket ? 'r2' : 'd1',
   });
 }
 
@@ -225,7 +253,7 @@ export async function createContributionRecord(
       .prepare('SELECT id, uploaded_by_email, tree_scope FROM contribution_attachments WHERE id = ? LIMIT 1')
       .bind(attachmentId)
       .first<{ id: string; uploaded_by_email: string; tree_scope: string }>();
-    if (!att || att.uploaded_by_email.toLowerCase() !== viewer.email.toLowerCase() || !allowedSet.has(att.tree_scope)) {
+    if (!att || att.uploaded_by_email.toLowerCase() !== viewer.email.toLowerCase() || att.tree_scope !== treeScope) {
       attachmentId = '';
     }
   }
@@ -239,10 +267,7 @@ export async function createContributionRecord(
       .bind(personId)
       .first<{ id: string; tree_scope: string }>();
     if (!personRow) {
-      const cntRow = await db.prepare('SELECT COUNT(*) AS cnt FROM archive_people').first<{ cnt: number }>();
-      if ((cntRow?.cnt ?? 0) > 0) {
-        return { ok: false, status: 404, error: 'Persoon niet gevonden in dit archief.' };
-      }
+      return { ok: false, status: 404, error: 'Persoon niet gevonden in dit archief.' };
     } else if (personRow.tree_scope !== treeScope && personRow.tree_scope !== 'core') {
       return { ok: false, status: 403, error: 'Persoon behoort niet tot de opgegeven familietak.' };
     }
@@ -460,41 +485,64 @@ export async function handleAdminListContributions(db: D1Database, url: URL): Pr
   });
 }
 
+interface AttachmentRow {
+  id: string;
+  uploaded_by_email: string;
+  tree_scope: string;
+  filename: string;
+  mime_type: string;
+  byte_size: number;
+  data_base64: string;
+  r2_key?: string | null;
+}
+
+function readAttachment(db: D1Database, id: string) {
+  // SELECT * keeps pre-0007 databases readable without retrying failed D1 operations.
+  return db.prepare('SELECT * FROM contribution_attachments WHERE id = ? LIMIT 1')
+    .bind(id).first<AttachmentRow>();
+}
+
 export async function handleGetContributionAttachment(
   db: D1Database,
   attachmentId: string,
   viewer: { email: string; role: string },
+  mediaBucket?: R2Bucket,
+  request?: Request,
 ): Promise<Response> {
-  const row = await db
-    .prepare(
-      'SELECT id, uploaded_by_email, filename, mime_type, data_base64 FROM contribution_attachments WHERE id = ? LIMIT 1',
-    )
-    .bind(attachmentId)
-    .first<{
-      id: string;
-      uploaded_by_email: string;
-      filename: string;
-      mime_type: string;
-      data_base64: string;
-    }>();
-
+  const row = await readAttachment(db, attachmentId);
   if (!row) return jsonResp({ error: 'Not found' }, 404);
   if (viewer.role !== 'admin' && row.uploaded_by_email.toLowerCase() !== viewer.email.toLowerCase()) {
     return jsonResp({ error: 'Forbidden' }, 403);
   }
 
-  const bytes = base64ToBytes(row.data_base64);
-  return new Response(bytes.buffer as ArrayBuffer, {
-    status: 200,
-    headers: {
-      'Content-Type': ALLOWED_ATTACHMENT_MIMES.has(row.mime_type) ? row.mime_type : 'application/octet-stream',
-      'Content-Disposition': `inline; filename="${row.filename.replace(/"/g, '')}"`,
-      'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': 'sandbox',
-      'Cache-Control': 'private, no-store',
-      'X-Robots-Tag': 'noindex, nofollow',
-    },
+  const filename = sanitizeFilename(row.filename).replace(/[^ -~]/g, '_');
+  const headers = new Headers({
+    'Content-Type': ALLOWED_ATTACHMENT_MIMES.has(row.mime_type) ? row.mime_type : 'application/octet-stream',
+    'Content-Disposition': `inline; filename="${filename}"`,
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': 'sandbox',
+    'Cache-Control': 'private, no-store',
+    'X-Robots-Tag': 'noindex, nofollow',
+    Vary: 'Cookie',
   });
+  if (row.r2_key && mediaBucket) {
+    try {
+      const obj = await mediaBucket.get(row.r2_key);
+      if (obj) {
+        headers.set('ETag', obj.httpEtag);
+        if (etagMatches(request?.headers.get('if-none-match') ?? null, obj.httpEtag)) {
+          await obj.body?.cancel?.();
+          return new Response(null, { status: 304, headers });
+        }
+        headers.set('Content-Length', String(obj.size));
+        return new Response(obj.body, { headers });
+      }
+    } catch {
+      if (!row.data_base64) return jsonResp({ error: 'Storage unavailable' }, 503);
+    }
+  }
+  if (!row.data_base64) return jsonResp({ error: 'Not found' }, 404);
+  return new Response(base64ToBytes(row.data_base64).buffer as ArrayBuffer, { headers });
 }
 
 export async function handleAdminReviewContribution(
@@ -556,7 +604,7 @@ export async function handleAdminReviewContribution(
       proposedChanges,
       summary: existing.summary,
       title: existing.title,
-    });
+    }).catch(() => ({ applied: false, detail: 'Kon het archief niet bijwerken.' }));
     if (!appliedResult.applied && requestedStatus === 'applied') {
       return jsonResp(
         {
@@ -632,43 +680,46 @@ export async function loadVerifiedChatAttachments(
   db: D1Database,
   viewer: { email: string; allowedTrees: TreeScope[] },
   rawAttachments: unknown,
+  mediaBucket?: R2Bucket,
 ): Promise<VerifiedChatAttachment[]> {
   if (!Array.isArray(rawAttachments) || rawAttachments.length === 0) return [];
   const allowedSet = new Set<string>(viewer.allowedTrees);
   const out: VerifiedChatAttachment[] = [];
 
+  // Bound total inline data across the four files. Extra files remain available by ID.
+  let inlineRemaining = MAX_ATTACHMENT_BYTES_R2;
   for (const item of rawAttachments.slice(0, 4)) {
     if (!item || typeof item !== 'object') continue;
     const aid = String((item as { attachmentId?: unknown }).attachmentId || '').trim();
     if (!aid || aid.length > 80) continue;
 
-    const row = await db
-      .prepare(
-        `SELECT id, uploaded_by_email, tree_scope, filename, mime_type, byte_size, data_base64
-         FROM contribution_attachments WHERE id = ? LIMIT 1`,
-      )
-      .bind(aid)
-      .first<{
-        id: string;
-        uploaded_by_email: string;
-        tree_scope: string;
-        filename: string;
-        mime_type: string;
-        byte_size: number;
-        data_base64: string;
-      }>();
+    const row = await readAttachment(db, aid);
+    if (!row || row.uploaded_by_email.toLowerCase() !== viewer.email.toLowerCase()) continue;
+    if (!allowedSet.has(row.tree_scope) || !ALLOWED_ATTACHMENT_MIMES.has(row.mime_type)) continue;
 
-    if (!row) continue;
-    if (row.uploaded_by_email.toLowerCase() !== viewer.email.toLowerCase()) continue;
-    if (!allowedSet.has(row.tree_scope)) continue;
-
-    const isImage =
-      row.mime_type === 'image/jpeg' || row.mime_type === 'image/png' || row.mime_type === 'image/webp';
+    const isImage = row.mime_type.startsWith('image/');
+    const isText = row.mime_type === 'text/plain' || row.mime_type === 'text/markdown';
+    let dataBase64 = '';
     let textPreview: string | undefined;
-    if (row.mime_type === 'text/plain' || row.mime_type === 'text/markdown') {
-      try {
-        textPreview = new TextDecoder().decode(base64ToBytes(row.data_base64)).slice(0, 6000);
-      } catch {}
+    if (isText || row.byte_size <= inlineRemaining) {
+      let bytes: Uint8Array | undefined;
+      if (row.r2_key && mediaBucket) {
+        try {
+          const obj = await mediaBucket.get(row.r2_key, isText ? { range: { offset: 0, length: 24000 } } : {});
+          if (obj && (isText || obj.size <= inlineRemaining)) bytes = new Uint8Array(await obj.arrayBuffer());
+        } catch {
+          // A legacy copy may still exist in D1.
+        }
+      }
+      if (isText) {
+        try {
+          if (!bytes && row.data_base64) bytes = base64ToBytes(row.data_base64);
+          if (bytes) textPreview = new TextDecoder().decode(bytes).slice(0, 6000);
+        } catch {}
+      } else {
+        dataBase64 = bytes ? bytesToBase64(bytes) : row.data_base64 || '';
+        if (dataBase64) inlineRemaining -= row.byte_size;
+      }
     }
 
     out.push({
@@ -677,7 +728,7 @@ export async function loadVerifiedChatAttachments(
       mimeType: row.mime_type,
       byteSize: row.byte_size,
       treeScope: row.tree_scope,
-      dataBase64: row.data_base64,
+      dataBase64,
       isImage,
       textPreview,
     });

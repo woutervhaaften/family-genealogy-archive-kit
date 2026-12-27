@@ -20,7 +20,7 @@ import {
   MessageSquarePlus,
   Smartphone,
 } from 'lucide-react';
-import { Artifact, FamilyArchiveDataset, LineageBranch } from './types/genealogy';
+import { Artifact, LineageBranch, SourceRecord } from './types/genealogy';
 import { FanChartView } from './components/FanChartView';
 import { PersonDrawer } from './components/PersonDrawer';
 import type {
@@ -39,33 +39,72 @@ import {
   useArchiveConfig,
 } from './utils/archiveConfig';
 import { clearSwCaches, registerServiceWorker, usePwaInstall } from './utils/pwa';
+import {
+  hydrateArchiveDataset,
+  type CompactWireArchive,
+  type FilmPayloadBundle,
+  type HydratedArchiveDataset,
+} from './utils/archiveHydrate';
+
+// Shared memoized lazy-import factories so hover/idle prefetch reuses the exact React.lazy chunks
+// and clears failed promises so retries work cleanly.
+function makeCachedLoader<T>(factory: () => Promise<T>): () => Promise<T> {
+  let pending: Promise<T> | null = null;
+  return () => {
+    if (!pending) {
+      pending = factory().catch((err) => {
+        pending = null;
+        throw err;
+      });
+    }
+    return pending;
+  };
+}
+
+function canPrefetch(requireFast = false): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  if (!navigator.onLine) return false;
+  if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return false;
+  const conn = (navigator as Navigator & {
+    connection?: { saveData?: boolean; effectiveType?: string };
+  }).connection;
+  if (conn?.saveData) return false;
+  if (conn?.effectiveType === 'slow-2g' || conn?.effectiveType === '2g') return false;
+  if (requireFast && conn?.effectiveType !== '4g') return false;
+  return true;
+}
 
 // Lazy-loaded secondary tabs, modals, film engine & chat workspace
 const PwaInstallBanner = lazy(() => import('./components/PwaInstallBanner'));
-const PersonFullPage = lazy(() =>
+const loadPersonFullPage = makeCachedLoader(() =>
   import('./components/PersonFullPage').then((m) => ({ default: m.PersonFullPage }))
 );
-const ArtifactsView = lazy(() =>
+const PersonFullPage = lazy(loadPersonFullPage);
+const loadArtifactsView = makeCachedLoader(() =>
   import('./components/ArtifactsView').then((m) => ({ default: m.ArtifactsView }))
 );
+const ArtifactsView = lazy(loadArtifactsView);
 const ArtifactLightbox = lazy(() =>
   import('./components/ArtifactLightbox').then((m) => ({ default: m.ArtifactLightbox }))
 );
-const StoriesView = lazy(() =>
+const loadStoriesView = makeCachedLoader(() =>
   import('./components/StoriesView').then((m) => ({ default: m.StoriesView }))
 );
-const TimelineView = lazy(() =>
+const StoriesView = lazy(loadStoriesView);
+const loadTimelineView = makeCachedLoader(() =>
   import('./components/TimelineView').then((m) => ({ default: m.TimelineView }))
 );
+const TimelineView = lazy(loadTimelineView);
 const PlacesView = lazy(() =>
   import('./components/PlacesView').then((m) => ({ default: m.PlacesView }))
 );
 const SummaryView = lazy(() =>
   import('./components/SummaryView').then((m) => ({ default: m.SummaryView }))
 );
-const CommandSearch = lazy(() =>
+const loadCommandSearch = makeCachedLoader(() =>
   import('./components/CommandSearch').then((m) => ({ default: m.CommandSearch }))
 );
+const CommandSearch = lazy(loadCommandSearch);
 const AboutModal = lazy(() =>
   import('./components/AboutModal').then((m) => ({ default: m.AboutModal }))
 );
@@ -78,8 +117,9 @@ const ContributionModal = lazy(() =>
 const InviteClaimView = lazy(() =>
   import('./components/InviteClaimView').then((m) => ({ default: m.InviteClaimView }))
 );
-const loadArchivistWidget = () =>
-  import('./components/ArchivistWidget').then((m) => ({ default: m.ArchivistWidget }));
+const loadArchivistWidget = makeCachedLoader(() =>
+  import('./components/ArchivistWidget').then((m) => ({ default: m.ArchivistWidget }))
+);
 const ArchivistWidget = lazy(loadArchivistWidget);
 const FilmPlayerModal = lazy(() =>
   import('./components/FilmPlayerModal').then((m) => ({ default: m.FilmPlayerModal }))
@@ -105,12 +145,6 @@ function OverlayLoadingFallback() {
   );
 }
 
-type ArchiveDatasetWithConfig = FamilyArchiveDataset & {
-  config?: Partial<ArchiveSiteConfig> | null;
-  curatedFilms?: unknown;
-  filmAudioManifest?: unknown;
-};
-
 type TabKey = 'tree' | 'stories' | 'artifacts' | 'timeline' | 'places' | 'summary';
 type TreeViewMode = 'fan' | 'pedigree' | 'descendants';
 
@@ -127,7 +161,8 @@ interface AppHistoryState {
 function buildAppUrl(
   state: Omit<AppHistoryState, '__stamboom'>,
   preservedLang: string | null,
-  preservedStory: string | null
+  preservedStory: string | null,
+  preservedPlace: string | null
 ): string {
   const params = new URLSearchParams();
   if (state.activeTab !== 'tree') params.set('tab', state.activeTab);
@@ -135,6 +170,9 @@ function buildAppUrl(
   if (state.activeArtifactId) params.set('artifact', state.activeArtifactId);
   if (state.activeTab === 'stories' && !state.selectedPersonId && preservedStory) {
     params.set('story', preservedStory);
+  }
+  if (state.activeTab === 'places' && !state.selectedPersonId && preservedPlace) {
+    params.set('place', preservedPlace);
   }
   if (preservedLang === 'nl' || preservedLang === 'en') params.set('lang', preservedLang);
   const pathname = state.selectedPersonId
@@ -155,28 +193,6 @@ interface ViewerIdentity {
   avatarUrl?: string | null;
   treeScopesMeta?: TreeScopeInfo[];
   analytics?: AnalyticsConfig | null;
-}
-
-/** A few archive records arrive with source-style fields; fill in what the artifact views rely on. */
-function normalizeArtifact(raw: Artifact): Artifact {
-  const a = raw as Partial<Artifact> & {
-    repository?: string;
-    description?: string;
-    descriptionNl?: string;
-    descriptionEn?: string;
-  };
-  return {
-    ...raw,
-    archiveSource: a.archiveSource ?? a.repository ?? '',
-    summary: a.summary ?? a.description ?? '',
-    summaryNl: a.summaryNl ?? a.descriptionNl,
-    summaryEn: a.summaryEn ?? a.descriptionEn,
-    parsedTextNl: a.parsedTextNl ?? '',
-    parsedTextEn: a.parsedTextEn ?? '',
-    callouts: a.callouts ?? [],
-    compareIds: a.compareIds ?? [],
-    linkedPersonIds: a.linkedPersonIds ?? [],
-  };
 }
 
 function getUserInitials(name: string, email: string): string {
@@ -212,13 +228,13 @@ export function App() {
 
 function ArchiveApp() {
   const initParams = useMemo(() => new URLSearchParams(window.location.search), []);
-  const [archive, setArchive] = useState<ArchiveDatasetWithConfig | null>(null);
+  const [archive, setArchive] = useState<HydratedArchiveDataset | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [viewer, setViewer] = useState<ViewerIdentity | null>(null);
   const [initialRootId, setInitialRootId] = useState<string>('');
   const [initialMaxGenerations, setInitialMaxGenerations] = useState<number>(16);
 
-  // Load viewer identity and server-filtered archive strictly via authenticated API
+  // Only the Vite development build can fall back to the bundled demo.
   useEffect(() => {
     let cancelled = false;
     async function boot() {
@@ -230,7 +246,7 @@ function ArchiveApp() {
               if (dev) return null;
               throw error;
             });
-        const [meRes, archRes] = await Promise.all([request('/api/auth/me'), request('/api/archive')]);
+        const [meRes, archRes] = await Promise.all([request('/api/auth/me'), request('/api/archive?mode=core')]);
         if (cancelled) return;
         if (archRes?.status === 401 || meRes?.status === 401) {
           window.location.href = '/login';
@@ -240,10 +256,10 @@ function ArchiveApp() {
         // A missing Vite route can return the HTML app shell with a 200 status.
         const hasData = (res: Response) =>
           res.ok && !res.headers.get('content-type')?.includes('text/html');
-        let archData: ArchiveDatasetWithConfig;
+        let rawData: CompactWireArchive;
         let meData: ViewerIdentity | null = null;
         if (archRes && hasData(archRes)) {
-          archData = await archRes.json();
+          rawData = await archRes.json();
           if (meRes && hasData(meRes)) meData = await meRes.json();
         } else if (import.meta.env.DEV && (!archRes || archRes.status === 404 || archRes.ok)) {
           const [{ familyArchive }, { default: demo }, { default: films }, { default: audio }] = await Promise.all([
@@ -252,7 +268,7 @@ function ArchiveApp() {
             import('./data/curatedFilms.json'),
             import('./data/filmAudioManifest.json'),
           ]);
-          archData = {
+          rawData = {
             ...familyArchive,
             curatedFilms: films.films,
             filmAudioManifest: audio.clips,
@@ -268,7 +284,8 @@ function ArchiveApp() {
         }
 
         if (cancelled) return;
-        setArchive({ ...archData, artifacts: archData.artifacts.map(normalizeArtifact) });
+        const archData = hydrateArchiveDataset(rawData);
+        setArchive(archData);
         if (meData && typeof meData.email === 'string') {
           setViewer(meData);
           initTelemetry(meData, meData.analytics);
@@ -298,15 +315,65 @@ function ArchiveApp() {
     };
   }, [initParams]);
 
+  // The people array is stable across partial updates, and replaced on archive refresh.
+  // Keep requests scoped to that snapshot so a late reply cannot repopulate a new scope.
+  const people = archive?.people;
+  const deferSources = archive?.deferred?.sources;
+  const sourceRequests = useRef(new Set<string>());
+  const [sourceStatus, setSourceStatus] = useState<'idle' | 'loading' | 'error'>('idle');
+
+  const loadSources = useCallback(async (personId?: string) => {
+    const requests = sourceRequests.current;
+    const key = personId ?? '';
+    if (!deferSources || requests.has(key)) return;
+    requests.add(key);
+    if (!personId) setSourceStatus('loading');
+    try {
+      const url = personId
+        ? `/api/archive/sources?personId=${encodeURIComponent(personId)}`
+        : '/api/archive/sources';
+      const response = await fetch(url, { credentials: 'same-origin' });
+      if (!response.ok) throw new Error('Source request failed');
+      const { sources }: { sources: SourceRecord[] } = await response.json();
+      if (requests !== sourceRequests.current) return;
+      if (!Array.isArray(sources)) throw new Error('Missing sources');
+      setArchive((current) => {
+        if (!current?.deferred?.sources || current.people !== people) return current;
+        if (!personId) {
+          return { ...current, sources, deferred: { ...current.deferred, sources: false } };
+        }
+        if (!sources.length) return current;
+        const merged = new Map(current.sources.map((source) => [source.id, source]));
+        for (const source of sources) merged.set(source.id, source);
+        return { ...current, sources: Array.from(merged.values()) };
+      });
+      if (!personId) setSourceStatus('idle');
+    } catch {
+      if (requests !== sourceRequests.current) return;
+      requests.delete(key);
+      if (!personId) setSourceStatus('error');
+    }
+  }, [deferSources, people]);
+
+  const ensureAllSources = useCallback(() => { void loadSources(); }, [loadSources]);
+  const handleFilmsLoaded = useCallback(({ curatedFilms, filmAudioManifest }: FilmPayloadBundle) => {
+    setArchive((current) => current && current.people === people
+      ? { ...current, curatedFilms, filmAudioManifest, deferred: { ...current.deferred, films: false } }
+      : current
+    );
+  }, [people]);
+
   const refreshArchive = useCallback(async () => {
     try {
-      const archRes = await fetch('/api/archive', {
+      const archRes = await fetch('/api/archive?mode=core', {
         credentials: 'same-origin',
         cache: 'no-cache',
       });
       if (!archRes.ok) return;
-      const archData = (await archRes.json()) as ArchiveDatasetWithConfig;
-      setArchive({ ...archData, artifacts: archData.artifacts.map(normalizeArtifact) });
+      const refreshed = hydrateArchiveDataset(await archRes.json());
+      sourceRequests.current = new Set();
+      setArchive(refreshed);
+      setSourceStatus('idle');
     } catch {
       // Ignore transient refresh errors; user can still continue seamlessly.
     }
@@ -344,6 +411,10 @@ function ArchiveApp() {
         initParams={initParams}
         initialRootId={initialRootId}
         initialMaxGenerations={initialMaxGenerations}
+        sourceStatus={sourceStatus}
+        onEnsurePersonSources={loadSources}
+        onEnsureAllSources={ensureAllSources}
+        onFilmsLoaded={handleFilmsLoaded}
         onRefreshArchive={refreshArchive}
       />
     </ArchiveConfigProvider>
@@ -351,11 +422,15 @@ function ArchiveApp() {
 }
 
 interface ArchiveShellProps {
-  archive: ArchiveDatasetWithConfig;
+  archive: HydratedArchiveDataset;
   viewer: ViewerIdentity | null;
   initParams: URLSearchParams;
   initialRootId: string;
   initialMaxGenerations: number;
+  sourceStatus: 'idle' | 'loading' | 'error';
+  onEnsurePersonSources: (id: string) => void;
+  onEnsureAllSources: () => void;
+  onFilmsLoaded: (bundle: FilmPayloadBundle) => void;
   onRefreshArchive: () => Promise<void>;
 }
 
@@ -365,6 +440,10 @@ function ArchiveShell({
   initParams,
   initialRootId,
   initialMaxGenerations,
+  sourceStatus,
+  onEnsurePersonSources,
+  onEnsureAllSources,
+  onFilmsLoaded,
   onRefreshArchive,
 }: ArchiveShellProps) {
   const { lang, setLang, t } = useLanguage();
@@ -608,10 +687,8 @@ function ArchiveShell({
     setGenMenuOpen(false);
     setViewMenuOpen(false);
     if (activeTab !== 'places') setPlaceDrawerOpen(false);
-    if (archive) {
-      trackEvent('tab_view', { targetType: 'tab', targetId: activeTab, targetLabel: activeTab });
-    }
-  }, [activeTab, archive]);
+    trackEvent('tab_view', { targetType: 'tab', targetId: activeTab, targetLabel: activeTab });
+  }, [activeTab]);
 
   // Track person views when the selected person changes
   const lastTrackedPersonRef = useRef<string | null>(null);
@@ -715,7 +792,8 @@ function ArchiveShell({
     const targetUrl = buildAppUrl(
       nextState,
       currentParams.get('lang'),
-      !historyInitializedRef.current ? currentParams.get('story') : null
+      !historyInitializedRef.current ? currentParams.get('story') : null,
+      !historyInitializedRef.current ? currentParams.get('place') : null
     );
 
     if (!historyInitializedRef.current) {
@@ -810,6 +888,60 @@ function ArchiveShell({
   }, [archive.people, configBranches]);
 
   const [archivistMounted, setArchivistMounted] = useState(false);
+
+  useEffect(() => {
+    if (selectedPerson && archive.deferred?.sources) onEnsurePersonSources(selectedPerson.id);
+  }, [selectedPerson, personFullPageOpen, archive.deferred?.sources, onEnsurePersonSources]);
+
+  useEffect(() => {
+    if (archivistMounted && archive.deferred?.sources) onEnsureAllSources();
+  }, [archivistMounted, archive.deferred?.sources, onEnsureAllSources]);
+
+  // Idle downloads are restricted to these two small chunks on confirmed 4g.
+  useEffect(() => {
+    if (!canPrefetch(true) || typeof window.requestIdleCallback !== 'function') return;
+    let cancelled = false;
+    const id = window.requestIdleCallback(async () => {
+      if (cancelled || !canPrefetch(true)) return;
+      await loadCommandSearch().catch(() => {});
+      if (!cancelled && canPrefetch(true)) void loadTimelineView().catch(() => {});
+    }, { timeout: 3000 });
+    return () => {
+      cancelled = true;
+      window.cancelIdleCallback?.(id);
+    };
+  }, []);
+
+  const hoverTimer = useRef<number | null>(null);
+  const cancelHoverPrefetch = useCallback(() => {
+    if (hoverTimer.current !== null) window.clearTimeout(hoverTimer.current);
+    hoverTimer.current = null;
+  }, []);
+  useEffect(() => cancelHoverPrefetch, [cancelHoverPrefetch]);
+
+  function intentProps(loader?: () => Promise<unknown>) {
+    if (!loader) return {};
+    const prefetch = () => {
+      cancelHoverPrefetch();
+      if (canPrefetch()) void loader().catch(() => {});
+    };
+    return {
+      onMouseEnter: () => {
+        cancelHoverPrefetch();
+        if (canPrefetch()) hoverTimer.current = window.setTimeout(prefetch, 100);
+      },
+      onMouseLeave: cancelHoverPrefetch,
+      onFocus: prefetch,
+      onPointerDown: prefetch,
+    };
+  }
+
+  // Places and Summary carry the map and geographic data. Load only on navigation.
+  const tabLoaders: Partial<Record<TabKey, () => Promise<unknown>>> = {
+    stories: loadStoriesView,
+    artifacts: loadArtifactsView,
+    timeline: loadTimelineView,
+  };
 
   const hasValidActiveFilm = useMemo(() => {
     if (!archive || !activeFilm) return false;
@@ -1030,6 +1162,7 @@ function ArchiveShell({
             setSearchOpen(true);
             trackEvent('search', { targetType: 'modal', targetLabel: 'command_search' });
           }}
+          {...intentProps(loadCommandSearch)}
           aria-label={t('Zoeken', 'Search')}
           className={`pill-shadow inline-flex h-9 w-9 items-center justify-center gap-2.5 rounded-full bg-white/95 text-xs text-[#5C5850] backdrop-blur-md transition hover:bg-white hover:text-[#1C1A17] ${
             rightDrawerOpen ? '' : 'lg:w-auto lg:px-3.5'
@@ -1282,6 +1415,9 @@ function ArchiveShell({
               artifacts={archive.artifacts}
               pdfDossiers={archive.pdfDossiers}
               sources={archive.sources}
+              totalSources={archive.meta.stats.totalSources}
+              sourceStatus={sourceStatus}
+              onEnsureAllSources={onEnsureAllSources}
               peopleById={peopleById}
               onOpenArtifact={handleOpenArtifact}
               onSelectPerson={handleSelectPerson}
@@ -1356,6 +1492,7 @@ function ArchiveShell({
           ] as [TabKey, string][]).map(([key, label]) => (
             <button
               key={key}
+              {...intentProps(tabLoaders[key])}
               onClick={() => {
                 setActiveTab(key);
                 setSelectedPersonId(null);
@@ -1710,21 +1847,23 @@ function ArchiveShell({
       )}
 
       {selectedPerson && !personFullPageOpen && (
-        <PersonDrawer
-          person={selectedPerson}
-          rootId={rootId}
-          peopleById={peopleById}
-          artifactsById={artifactsById}
-          sourcesById={sourcesById}
-          events={archive.events}
-          onClose={() => setSelectedPersonId(null)}
-          onExpandFullPage={() => setPersonFullPageOpen(true)}
-          onSelectPerson={handleSelectPerson}
-          onShowInTree={handleShowInTree}
-          onSetAsRoot={handleSetAsRoot}
-          onPlayFilm={handlePlayPersonFilm}
-          onOpenArtifact={handleOpenArtifact}
-        />
+        <div className="contents" {...intentProps(loadPersonFullPage)}>
+          <PersonDrawer
+            person={selectedPerson}
+            rootId={rootId}
+            peopleById={peopleById}
+            artifactsById={artifactsById}
+            sourcesById={sourcesById}
+            events={archive.events}
+            onClose={() => setSelectedPersonId(null)}
+            onExpandFullPage={() => setPersonFullPageOpen(true)}
+            onSelectPerson={handleSelectPerson}
+            onShowInTree={handleShowInTree}
+            onSetAsRoot={handleSetAsRoot}
+            onPlayFilm={handlePlayPersonFilm}
+            onOpenArtifact={handleOpenArtifact}
+          />
+        </div>
       )}
 
       {/* MOTION-DESIGN DOCUMENTARY FILM PLAYER (PER PERSON & PER BRANCH) */}
@@ -1738,6 +1877,7 @@ function ArchiveShell({
             artifactsById={artifactsById}
             rootId={rootId}
             lang={lang}
+            onFilmsLoaded={onFilmsLoaded}
             onClose={() => setActiveFilm(null)}
             onOpenPerson={(pid) => setSelectedPersonId(pid)}
             onPlayPersonFilm={handlePlayPersonFilm}
@@ -1869,12 +2009,11 @@ function ArchiveShell({
             <button
               type="button"
               onClick={() => setArchivistMounted(true)}
-              onMouseEnter={() => { void loadArchivistWidget(); }}
-              onFocus={() => { void loadArchivistWidget(); }}
+              {...intentProps(loadArchivistWidget)}
               aria-expanded={false}
               aria-label={lang === 'nl' ? `Vraag ${archivistName}` : `Ask ${archivistName}`}
               title={lang === 'nl' ? `Vraag ${archivistName}` : `Ask ${archivistName}`}
-              className={`fixed z-40 ${launcherPosition} group flex h-11 w-11 items-center justify-center gap-2.5 sm:h-auto sm:w-auto sm:justify-start sm:pl-1.5 sm:pr-4 sm:py-1.5 rounded-full bg-[#1B1917] text-[#FAF8F3] shadow-[0_10px_28px_rgba(27,25,23,0.34)] hover:bg-[#272421] hover:shadow-[0_14px_34px_rgba(27,25,23,0.42)] active:scale-[0.98] transition-all duration-200 border border-white/10`}
+              className={`fixed z-40 ${launcherPosition} group flex h-11 w-11 items-center justify-center gap-2.5 sm:h-auto sm:w-auto sm:justify-start sm:pl-1.5 sm:pr-4 sm:py-1.5 rounded-full bg-[#1B1917] text-[#FAF8F3] shadow-[0_10px_28px_rgba(27,25,23,0.34)] hover:bg-[#272421] hover:shadow-[0_14px_34px_rgba(27,25,23,0.42)] active:scale-[0.98] transition-[background-color,box-shadow,transform] duration-200 border border-white/10`}
             >
               <span className="relative flex shrink-0">
                 <img
@@ -1902,6 +2041,7 @@ function ArchiveShell({
           suppressed={Boolean(
             hasValidActiveFilm ||
               activeArtifact ||
+              storyReaderOpen ||
               accessOpen ||
               contributionOpen ||
               searchOpen ||

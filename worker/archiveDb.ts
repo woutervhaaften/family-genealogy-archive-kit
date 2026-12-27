@@ -20,6 +20,7 @@
 
 import demo from '../config/archive-config.example.json';
 import {
+  branchToTreeScope,
   scopeIds,
   filterArchiveForTrees,
   normalizeTreeScopes,
@@ -121,6 +122,8 @@ export interface ArchiveSiteConfig {
   perspectives: ArchivePerspectiveConfig[];
 }
 
+export type ArchivePayloadMode = 'full' | 'core';
+
 export interface ScopedArchiveResult {
   dataset: FilteredArchive & {
     meta?: Record<string, unknown>;
@@ -132,6 +135,10 @@ export interface ScopedArchiveResult {
     curatedFilms?: Record<string, unknown>;
     filmAudioManifest?: Record<string, unknown>;
     config: ArchiveSiteConfig;
+    wireFormat?: 'core-v1';
+    deferred?: { sources: boolean; films: boolean };
+    verificationSummaries?: Record<string, { summaryNl: string; summaryEn: string }>;
+    personEventsDict?: Record<string, Record<string, unknown>>;
   };
   json: string;
   etag: string;
@@ -289,13 +296,14 @@ function buildScopedCacheKey(
   allowedTrees: string[],
   role: string,
   preferredRootId?: string | null,
+  mode: ArchivePayloadMode | 'sources' | 'films' = 'full',
 ): { sortedScopes: TreeScope[]; cacheKey: string } {
   const sortedScopes = [...normalizeTreeScopes(allowedTrees, config)].sort();
   const safeRole = role === 'admin' ? 'admin' : 'member';
   const rootKey = preferredRootId ? preferredRootId.trim() : '';
   return {
     sortedScopes,
-    cacheKey: JSON.stringify([version, sortedScopes, safeRole, rootKey]),
+    cacheKey: JSON.stringify([version, sortedScopes, safeRole, rootKey, mode]),
   };
 }
 
@@ -332,17 +340,15 @@ export async function checkScopedArchiveEtag(
   role: string,
   ifNoneMatchHeader: string | null,
   preferredRootId?: string | null,
+  mode: ArchivePayloadMode = 'full',
 ): Promise<{ matched: boolean; etag: string | null; version: string }> {
   const version = await getArchiveVersion(db);
   if (version === '0' || !ifNoneMatchHeader) return { matched: false, etag: null, version };
   const config = await getArchiveConfig(db, version);
-  const { cacheKey } = buildScopedCacheKey(config, version, allowedTrees, role, preferredRootId);
+  const { cacheKey } = buildScopedCacheKey(config, version, allowedTrees, role, preferredRootId, mode);
   const expectedEtag = await computeScopedEtag(version, cacheKey);
 
-  const candidates = ifNoneMatchHeader
-    .split(',')
-    .map((part) => part.trim().replace(/^W\//, ''));
-  const matched = candidates.includes(expectedEtag) || candidates.includes('*');
+  const matched = matchesArchiveEtag(ifNoneMatchHeader, expectedEtag);
   return { matched, etag: expectedEtag, version };
 }
 
@@ -456,8 +462,10 @@ async function fetchChronicleRows<T>(
   return out;
 }
 
-async function fetchArchiveMetaMap(db: D1Database): Promise<Map<string, unknown>> {
-  const res = await db.prepare('SELECT key, value_json FROM archive_meta').all<{
+async function fetchArchiveMetaMap(db: D1Database, mode: ArchivePayloadMode | 'films'): Promise<Map<string, unknown>> {
+  const filmKeys = "('branchFilmScripts', 'personFilmScripts', 'filmAudioManifest')";
+  const where = mode === 'full' ? '' : ` WHERE key ${mode === 'core' ? 'NOT IN' : 'IN'} ${filmKeys}`;
+  const res = await db.prepare('SELECT key, value_json FROM archive_meta' + where).all<{
     key: string;
     value_json: string;
   }>();
@@ -643,6 +651,194 @@ export async function getArchiveConfig(db: D1Database, knownVersion?: string): P
   return resolved;
 }
 
+const WIRE_BILINGUAL_TRIPLES: ReadonlyArray<readonly [string, string, string]> = [
+  ['bio', 'bioNl', 'bioEn'],
+  ['title', 'titleNl', 'titleEn'],
+  ['summary', 'summaryNl', 'summaryEn'],
+  ['body', 'bodyNl', 'bodyEn'],
+  ['description', 'descriptionNl', 'descriptionEn'],
+  ['name', 'nameNl', 'nameEn'],
+  ['occupation', 'occupationNl', 'occupationEn'],
+];
+
+function stripRedundantBilingualBase(row: Record<string, unknown>): Record<string, unknown> {
+  let copy: Record<string, unknown> | null = null;
+  for (let i = 0; i < WIRE_BILINGUAL_TRIPLES.length; i += 1) {
+    const [base, nl, en] = WIRE_BILINGUAL_TRIPLES[i]!;
+    const bv = row[base];
+    if (typeof bv !== 'string' || bv.length === 0) continue;
+    const ev = row[en];
+    const nv = row[nl];
+    // Omit `base` ONLY when rehydration (`en ?? nl`) reproduces `base` identically!
+    const matchesEn = typeof ev === 'string' && ev === bv;
+    const matchesNlOnly = ev === undefined && typeof nv === 'string' && nv === bv;
+    if (matchesEn || matchesNlOnly) {
+      if (!copy) copy = { ...row };
+      delete copy[base];
+    }
+  }
+  return copy ?? row;
+}
+
+function isEventStrictSubset(
+  personEv: Record<string, unknown>,
+  topEv: Record<string, unknown>,
+): boolean {
+  for (const [key, val] of Object.entries(personEv)) {
+    if (val === undefined) continue;
+    const topVal = topEv[key];
+    if (Array.isArray(val)) {
+      if (!Array.isArray(topVal) || val.length !== topVal.length) return false;
+      for (let i = 0; i < val.length; i += 1) {
+        if (val[i] !== topVal[i]) return false;
+      }
+    } else if (topVal !== val) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Lossless wire compaction for `GET /api/archive?mode=core`:
+ * 1. Replaces duplicated `people[].events` entries that are strict subsets of top-level `events[]`
+ *    with their string IDs, and factors repeated person-only event objects (seen >= 2 times) into
+ *    `personEventsDict` while preserving all unique person-only events inline.
+ * 2. Strips unambiguous `base === en` (or `base === nl` when `en` absent) duplicate strings.
+ * 3. Factors repeated `verificationDetails.{summaryNl,summaryEn}` tier templates into
+ *    `verificationSummaries`.
+ * 4. Clears deferred `sources`, `curatedFilms`, and `filmAudioManifest` (served by scoped
+ *    on-demand endpoints `/api/archive/sources` and `/api/archive/films`).
+ */
+function compactArchiveForCoreWire(
+  filtered: ScopedArchiveResult['dataset'],
+): ScopedArchiveResult['dataset'] {
+  const rawEvents = (filtered.events ?? []) as unknown as Record<string, unknown>[];
+  const topEventsById = new Map<string, Record<string, unknown>>();
+  for (let i = 0; i < rawEvents.length; i += 1) {
+    const ev = rawEvents[i]!;
+    if (typeof ev.id === 'string' && ev.id) topEventsById.set(ev.id, ev);
+  }
+
+  // Pass 1: count identical person-only event objects shared across >= 2 people so we factor them once
+  const rawPeople = (filtered.people ?? []) as unknown as Record<string, unknown>[];
+  const personOnlyCount = new Map<string, { sig: string; count: number; ev: Record<string, unknown>; conflict: boolean }>();
+  for (let i = 0; i < rawPeople.length; i += 1) {
+    const pevs = rawPeople[i]!.events;
+    if (!Array.isArray(pevs)) continue;
+    for (let j = 0; j < pevs.length; j += 1) {
+      const ev = pevs[j];
+      if (!ev || typeof ev !== 'object') continue;
+      const evObj = ev as Record<string, unknown>;
+      const id = typeof evObj.id === 'string' ? evObj.id : '';
+      if (!id || topEventsById.has(id)) continue;
+      const sig = JSON.stringify(evObj);
+      const existing = personOnlyCount.get(id);
+      if (!existing) {
+        personOnlyCount.set(id, { sig, count: 1, ev: evObj, conflict: false });
+      } else if (existing.sig === sig) {
+        existing.count += 1;
+      } else {
+        existing.conflict = true;
+      }
+    }
+  }
+
+  const personEventsDict: Record<string, Record<string, unknown>> = Object.create(null);
+  for (const [id, info] of personOnlyCount.entries()) {
+    if (!info.conflict && info.count >= 2) {
+      personEventsDict[id] = stripRedundantBilingualBase(info.ev);
+    }
+  }
+
+  const verificationSummaries: Record<string, { summaryNl: string; summaryEn: string }> = Object.create(null);
+
+  const compactPeople = rawPeople.map((rawPerson) => {
+    const p = { ...stripRedundantBilingualBase(rawPerson) };
+
+    // Factor repeated verificationDetails tier summaries
+    const vd = p.verificationDetails as Record<string, unknown> | undefined;
+    if (vd && typeof vd === 'object' && typeof vd.tier === 'string' && vd.tier) {
+      const tier = vd.tier;
+      const sNl = typeof vd.summaryNl === 'string' ? vd.summaryNl : '';
+      const sEn = typeof vd.summaryEn === 'string' ? vd.summaryEn : '';
+      if (sNl && sEn) {
+        let tmpl = verificationSummaries[tier];
+        if (!tmpl) {
+          tmpl = { summaryNl: sNl, summaryEn: sEn };
+          verificationSummaries[tier] = tmpl;
+        }
+        if (tmpl.summaryNl === sNl && tmpl.summaryEn === sEn) {
+          const compactVd = { ...vd };
+          delete compactVd.summaryNl;
+          delete compactVd.summaryEn;
+          p.verificationDetails = compactVd;
+        }
+      }
+    }
+
+    // Compact people[].events losslessly
+    if (Array.isArray(p.events) && p.events.length > 0) {
+      p.events = (p.events as unknown[]).map((item) => {
+        if (typeof item === 'string') return item;
+        if (!item || typeof item !== 'object') return item;
+        const evObj = item as Record<string, unknown>;
+        const id = typeof evObj.id === 'string' ? evObj.id : '';
+        if (id) {
+          const topEv = topEventsById.get(id);
+          if (topEv && isEventStrictSubset(evObj, topEv)) {
+            return id;
+          }
+          if (personEventsDict[id]) {
+            return id;
+          }
+        }
+        return stripRedundantBilingualBase(evObj);
+      });
+    }
+    return p;
+  });
+
+  const compactEvents = rawEvents.map(stripRedundantBilingualBase);
+  const compactArtifacts = ((filtered.artifacts ?? []) as unknown as Record<string, unknown>[]).map(
+    stripRedundantBilingualBase,
+  );
+  const compactStories = ((filtered.stories ?? []) as unknown as Record<string, unknown>[]).map(
+    stripRedundantBilingualBase,
+  );
+  const compactPlaces = ((filtered.places ?? []) as unknown as Record<string, unknown>[]).map(
+    stripRedundantBilingualBase,
+  );
+
+  return {
+    ...filtered,
+    people: compactPeople as unknown as ScopedArchiveResult['dataset']['people'],
+    events: compactEvents as unknown as ScopedArchiveResult['dataset']['events'],
+    artifacts: compactArtifacts as unknown as ScopedArchiveResult['dataset']['artifacts'],
+    stories: compactStories as unknown as ScopedArchiveResult['dataset']['stories'],
+    places: compactPlaces as unknown as ScopedArchiveResult['dataset']['places'],
+    sources: [],
+    curatedFilms: {},
+    filmAudioManifest: {},
+    wireFormat: 'core-v1',
+    deferred: { sources: true, films: true },
+    verificationSummaries,
+    personEventsDict,
+  };
+}
+
+function collectSourceIds(rows: Record<string, unknown>[], ids: Set<string>): void {
+  for (const row of rows) {
+    if (!Array.isArray(row?.sourceIds)) continue;
+    for (const id of row.sourceIds) if (typeof id === 'string' && id) ids.add(id);
+  }
+}
+
+async function staticEtag(json: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(json)));
+  return `"static-${Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('')}"`;
+}
+
 /**
  * Queries the D1 archive tables directly for a signed-in viewer's `allowedTrees`,
  * runs strict `filterArchiveForTrees` double-check for defense-in-depth, attaches
@@ -654,11 +850,16 @@ export async function getScopedArchiveFromDb(
   allowedTrees: string[],
   role: string,
   preferredRootId?: string | null,
+  modeOrStatic: ArchivePayloadMode | (() => Promise<unknown>) = 'full',
   staticArchive?: () => Promise<unknown>,
 ): Promise<ScopedArchiveResult> {
+  // Retain the kit's original fifth-argument static loader for existing callers.
+  const mode = typeof modeOrStatic === 'function' ? 'full' : modeOrStatic;
+  if (typeof modeOrStatic === 'function') staticArchive = modeOrStatic;
+  const core = mode === 'core';
   const version = await getArchiveVersion(db);
   const fullConfig = await getArchiveConfig(db, version);
-  const { sortedScopes, cacheKey } = buildScopedCacheKey(fullConfig, version, allowedTrees, role, preferredRootId);
+  const { sortedScopes, cacheKey } = buildScopedCacheKey(fullConfig, version, allowedTrees, role, preferredRootId, mode);
 
   const cached = scopedArchiveCache.get(cacheKey);
   if (cached && cached.version === version) {
@@ -710,18 +911,17 @@ export async function getScopedArchiveFromDb(
       filmAudioManifest: {},
       config: { ...GENERIC_FALLBACK_CONFIG, version, branches: [], treeScopes: [] },
     };
-    const json = JSON.stringify(emptyDataset);
+    const dataset = core ? compactArchiveForCoreWire(emptyDataset) : emptyDataset;
+    const json = JSON.stringify(dataset);
     const etag = await computeScopedEtag(version, cacheKey);
-    return { dataset: emptyDataset, json, etag, version };
+    return { dataset, json, etag, version };
   }
 
   if (version === '0' && staticArchive) {
-    const dataset = scopeDataset(await staticArchive(), fullConfig, sortedScopes, preferredRootId);
+    const scoped = scopeDataset(await staticArchive(), fullConfig, sortedScopes, preferredRootId);
+    const dataset = core ? compactArchiveForCoreWire(scoped) : scoped;
     const json = JSON.stringify(dataset);
-    // Static data has no monotonic version. Never reuse D1 cache entries for it.
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(json)));
-    const etag = `"static-${Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('')}"`;
-    return { dataset, json, etag, version };
+    return { dataset, json, etag: await staticEtag(json), version };
   }
 
   // Always include 'core' in SQL candidate fetch so shared bridge records are fetched,
@@ -738,14 +938,16 @@ export async function getScopedArchiveFromDb(
     chapters,
     sources,
   ] = await Promise.all([
-    fetchArchiveMetaMap(db),
+    fetchArchiveMetaMap(db, mode),
     fetchPaginatedScopedJsonRows<Record<string, unknown>>(db, 'archive_people', sqlScopes, 350),
     fetchPaginatedScopedJsonRows<Record<string, unknown>>(db, 'archive_stories', sqlScopes, 250),
     fetchPaginatedScopedJsonRows<Record<string, unknown>>(db, 'archive_artifacts', sqlScopes, 450),
     fetchPaginatedScopedJsonRows<Record<string, unknown>>(db, 'archive_events', sqlScopes, 900),
     fetchPaginatedMultiScopeJsonRows<Record<string, unknown>>(db, 'archive_places', allowedSet, isFullScope, 250),
     fetchChronicleRows<Record<string, unknown>>(db, allowedSet, isFullScope),
-    fetchPaginatedMultiScopeJsonRows<Record<string, unknown>>(db, 'archive_sources', allowedSet, isFullScope, 1500),
+    core ? [] : fetchPaginatedMultiScopeJsonRows<Record<string, unknown>>(
+      db, 'archive_sources', allowedSet, isFullScope, 1500,
+    ),
   ]);
 
   const rawMeta = (metaMap.get('meta') as Record<string, unknown> | null) ?? {};
@@ -772,6 +974,13 @@ export async function getScopedArchiveFromDb(
     ? (metaMap.get('audioInterviews') as unknown[])
     : [];
 
+  // The canonical filter intersects stubs with references on visible people and events.
+  // Never query archive_sources (even COUNT) for a core request.
+  const stubIds = new Set<string>();
+  if (core) {
+    collectSourceIds(people, stubIds);
+    collectSourceIds(events, stubIds);
+  }
   const assembledCandidate = {
     meta: rawMeta,
     people,
@@ -780,7 +989,7 @@ export async function getScopedArchiveFromDb(
     events,
     places,
     chapters,
-    sources,
+    sources: core ? Array.from(stubIds, (id) => ({ id })) : sources,
     footnotes,
     researchGaps,
     ...(validationSummary ? { validationSummary } : {}),
@@ -791,7 +1000,13 @@ export async function getScopedArchiveFromDb(
     filmAudioManifest,
   };
 
-  const filtered = scopeDataset(assembledCandidate, fullConfig, sortedScopes, preferredRootId);
+  const scoped = scopeDataset(assembledCandidate, fullConfig, sortedScopes, preferredRootId);
+  const filtered = core ? compactArchiveForCoreWire(scoped) : scoped;
+  // A full register can include unreferenced sources. Only use its seeded count at full scope.
+  const total = (rawMeta.stats as { totalSources?: number } | undefined)?.totalSources;
+  if (core && isFullScope && typeof total === 'number' && total > stubIds.size && filtered.meta?.stats) {
+    (filtered.meta.stats as Record<string, unknown>).totalSources = total;
+  }
   const json = JSON.stringify(filtered);
   const etag = await computeScopedEtag(version, cacheKey);
   // A large string already exceeds the byte limit before UTF-8 encoding.
@@ -857,6 +1072,155 @@ function scopeDataset(
   return filtered;
 }
 
+type ResourceRow = Record<string, unknown>;
+
+function personSourceIds(person: ResourceRow): Set<string> {
+  const ids = new Set<string>();
+  collectSourceIds([person], ids);
+  if (Array.isArray(person.events)) collectSourceIds(person.events, ids);
+  return ids;
+}
+
+async function getScopedArchiveSourcesFromDb(
+  db: D1Database,
+  scopes: Set<string>,
+  full: boolean,
+  person?: ResourceRow,
+): Promise<ResourceRow[]> {
+  if (scopes.size === 0) return [];
+  if (!person) {
+    return fetchPaginatedMultiScopeJsonRows(db, 'archive_sources', scopes, full, 1500);
+  }
+
+  const wanted = personSourceIds(person);
+  // Some archives store timeline sources only on the canonical event.
+  const participants = [...scopes, 'core'];
+  const events = await db.prepare(
+    `SELECT json_extract(e.data_json, '$.sourceIds') AS source_ids FROM archive_events e
+     WHERE EXISTS (SELECT 1 FROM json_each(e.data_json, '$.personIds') p WHERE p.value = ?)
+       AND NOT EXISTS (
+         SELECT 1 FROM json_each(e.data_json, '$.personIds') p
+         LEFT JOIN archive_people a ON a.id = p.value
+         WHERE a.id IS NULL OR a.tree_scope NOT IN (${participants.map(() => '?').join(', ')})
+       )`,
+  ).bind(person.id, ...participants).all<{ source_ids: string | null }>();
+  for (const event of events.results) {
+    collectSourceIds([{ sourceIds: safeJsonParse(event.source_ids, []) }], wanted);
+  }
+
+  const sources: ResourceRow[] = [];
+  const ids = [...wanted].sort();
+  for (let i = 0; i < ids.length; i += 80) {
+    const batch = ids.slice(i, i + 80);
+    const rows = await db.prepare(
+      `SELECT id, tree_scopes_json, data_json FROM archive_sources
+       WHERE id IN (${batch.map(() => '?').join(', ')}) ORDER BY id ASC`,
+    ).bind(...batch).all<{ id: string; tree_scopes_json: string; data_json: string }>();
+    for (const row of rows.results) {
+      if (!full && !parseScopesJson(row.tree_scopes_json).some((scope) => scopes.has(scope))) continue;
+      const parsed = safeJsonParse<ResourceRow | null>(row.data_json, null);
+      if (parsed && parsed.id === row.id) sources.push(parsed);
+    }
+  }
+  return sources;
+}
+
+async function getScopedArchiveFilmsFromDb(
+  db: D1Database, config: ArchiveSiteConfig, scopes: TreeScope[],
+): Promise<ResourceRow> {
+  if (!scopes.length) return { curatedFilms: {}, filmAudioManifest: {} };
+  const sqlScopes = [...scopes, 'core'];
+  const [meta, people] = await Promise.all([
+    fetchArchiveMetaMap(db, 'films'),
+    db.prepare(`SELECT id, json_extract(data_json, '$.branch') AS branch FROM archive_people
+      WHERE tree_scope IN (${sqlScopes.map(() => '?').join(', ')}) ORDER BY id`)
+      .bind(...sqlScopes).all<{ id: string; branch: string }>(),
+  ]);
+  // Apply the same branch, linked-person and clip-prefix checks as the full archive.
+  const { curatedFilms, filmAudioManifest } = filterArchiveForTrees({
+    people: people.results,
+    curatedFilms: {
+      ...(meta.get('branchFilmScripts') as ResourceRow),
+      ...(meta.get('personFilmScripts') as ResourceRow),
+    },
+    filmAudioManifest: meta.get('filmAudioManifest'),
+  }, scopes, null, config);
+  return { curatedFilms, filmAudioManifest };
+}
+
+export function matchesArchiveEtag(header: string | null, etag: string): boolean {
+  return !!header && header.split(',').some((value) => {
+    const tag = value.trim().replace(/^W\//, '');
+    return tag === '*' || tag === etag;
+  });
+}
+
+/** A null result means the requested person is absent or forbidden, even for If-None-Match: *. */
+export async function getScopedArchiveResourceFromDb(
+  db: D1Database,
+  resource: 'sources' | 'films',
+  allowedTrees: string[],
+  role: string,
+  personId: string,
+  ifNoneMatch: string | null,
+  staticArchive: () => Promise<unknown>,
+): Promise<{ json: string | null; version: string; etag: string } | null> {
+  const version = await getArchiveVersion(db);
+  const config = await getArchiveConfig(db, version);
+  const { sortedScopes, cacheKey } = buildScopedCacheKey(config, version, allowedTrees, role, personId, resource);
+  const scopes = new Set(sortedScopes);
+  const full = scopes.size > 0 && config.treeScopes.every((scope) => scopes.has(scope.id));
+
+  if (version === '0') {
+    const scoped = scopeDataset(await staticArchive(), config, sortedScopes);
+    const person = personId ? scoped.people.find((p) => p.id === personId) : undefined;
+    if (personId && !person) return null;
+    const ids = person && personSourceIds(person as unknown as ResourceRow);
+    if (ids) {
+      for (const event of scoped.events) {
+        if (event.personIds?.includes(personId)) {
+          for (const id of event.sourceIds ?? []) ids.add(id);
+        }
+      }
+    }
+    const sources = ids ? scoped.sources.filter((source) => ids.has(source.id)) : scoped.sources;
+    const json = JSON.stringify(resource === 'sources'
+      ? { sources, count: sources.length, version }
+      : { curatedFilms: scoped.curatedFilms, filmAudioManifest: scoped.filmAudioManifest, version });
+    return { json, version, etag: await staticEtag(json) };
+  }
+
+  let person: ResourceRow | undefined;
+  if (personId) {
+    if (!scopes.size) return null;
+    const row = await db.prepare('SELECT id, tree_scope, data_json FROM archive_people WHERE id = ? LIMIT 1')
+      .bind(personId).first<{ id: string; tree_scope: string; data_json: string }>();
+    if (!row || (row.tree_scope !== 'core' && !scopes.has(row.tree_scope))) return null;
+    person = safeJsonParse<ResourceRow | undefined>(row.data_json, undefined);
+    if (!person || person.id !== personId) return null;
+    const branch = branchToTreeScope(typeof person.branch === 'string' ? person.branch : undefined, config);
+    if (branch !== 'core' && !(branch ? scopes.has(branch) : full)) return null;
+  }
+
+  const etag = await computeScopedEtag(version, cacheKey);
+  if (matchesArchiveEtag(ifNoneMatch, etag)) return { json: null, version, etag };
+  const cached = scopedArchiveCache.get(cacheKey);
+  if (cached?.version === version) return { json: dec.decode(cached.bytes), version, etag };
+
+  let payload: ResourceRow;
+  if (resource === 'sources') {
+    const sources = await getScopedArchiveSourcesFromDb(db, scopes, full, person);
+    payload = { sources, count: sources.length };
+  } else {
+    payload = await getScopedArchiveFilmsFromDb(db, config, sortedScopes);
+  }
+  const json = JSON.stringify({ ...payload, version });
+  if (json.length <= MAX_SCOPED_CACHE_BYTES) {
+    setScopedCacheEntry(cacheKey, { version, bytes: enc.encode(json), etag });
+  }
+  return { json, version, etag };
+}
+
 /**
  * Loads fail-closed asset ACLs from D1 `archive_asset_scopes`, cached per isolate
  * keyed on `archive_version`. Missing paths MUST be treated as forbidden (fail-closed).
@@ -908,7 +1272,7 @@ export async function getAssetScopesFromDb(
       if (rows.length < pageSize) break;
     }
   } catch {
-    // Fail-closed: return empty map on read error (caller denies non-admin private assets)
+    // Fail-closed: return empty map on read error (caller denies all private assets)
     return new Map<string, Set<string>>();
   }
 
@@ -1115,9 +1479,8 @@ export async function applyContributionPatchToDb(
   }
 
   if (
-    contribution.treeScope &&
-    row.tree_scope !== contribution.treeScope &&
-    row.tree_scope !== 'core'
+    !contribution.treeScope ||
+    (row.tree_scope !== contribution.treeScope && row.tree_scope !== 'core')
   ) {
     return {
       applied: false,
@@ -1228,11 +1591,11 @@ export async function applyContributionPatchToDb(
   const nextIsLiving = person.isLiving === true ? 1 : 0;
   const nowIso = new Date().toISOString();
 
-  await db
+  const update = await db
     .prepare(
       `UPDATE archive_people
        SET display_name = ?, birth_year = ?, is_living = ?, data_json = ?, updated_at = ?
-       WHERE id = ?`,
+       WHERE id = ? AND tree_scope = ? AND data_json = ?`,
     )
     .bind(
       nextDisplayName,
@@ -1241,8 +1604,13 @@ export async function applyContributionPatchToDb(
       JSON.stringify(person),
       nowIso,
       personId,
+      row.tree_scope,
+      row.data_json,
     )
     .run();
+  if (!update.success || update.meta.changes !== 1) {
+    return { applied: false, detail: 'De persoon is intussen gewijzigd. Controleer de bijdrage opnieuw.' };
+  }
 
   const nextVersion = await bumpArchiveVersion(db);
 

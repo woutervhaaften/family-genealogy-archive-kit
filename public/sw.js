@@ -6,13 +6,14 @@
  * 1. ONLY caches static app-shell assets (/assets/*, /manifest.webmanifest, /icons/*, favicons).
  * 2. NEVER intercepts or caches private/authenticated endpoints or user-scoped media:
  *    /api/*, /login, /uitnodiging/*, /portraits/*, /artifacts/*, /sources/*,
- *    /data/*, /photos/*, /places/*, /documents/*, /audio/*, or HTML navigations.
+ *    /data/*, /photos/*, /places/*, /documents/*, /audio/*, or other private files.
  * 3. NEVER caches redirected, non-200, non-basic, or text/html responses into /assets/*.
  * 4. Clears ALL caches immediately upon receiving { type: 'CLEAR_CACHES' } (triggered on logout).
  */
 
-const CACHE_PREFIX = 'stamboom-shell-';
-const CACHE_VERSION = `${CACHE_PREFIX}v1`;
+const CACHE_PREFIX = 'family-archive-shell-';
+const isShellCache = (key) => key.startsWith(CACHE_PREFIX) || key.startsWith('stamboom-shell-');
+const CACHE_VERSION = `${CACHE_PREFIX}v2`;
 const MAX_ASSET_CACHE_ENTRIES = 60;
 let clearEpoch = 0;
 
@@ -73,7 +74,7 @@ function isSafeToCacheAssetResponse(response, requireAllowedMime) {
   if (response.redirected) return false;
   if (response.type !== 'basic') return false;
   const cc = (response.headers.get('cache-control') || '').toLowerCase();
-  if (cc.includes('no-store')) return false;
+  if (cc.includes('no-store') || cc.includes('private')) return false;
   const ct = (response.headers.get('content-type') || '').toLowerCase().trim();
   if (ct.includes('text/html')) return false;
   if (requireAllowedMime && !ALLOWED_ASSET_MIME_RE.test(ct)) return false;
@@ -115,7 +116,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_VERSION)
+            .filter((key) => isShellCache(key) && key !== CACHE_VERSION)
             .map((key) => caches.delete(key)),
         ),
       )
@@ -133,7 +134,7 @@ self.addEventListener('message', (event) => {
       .keys()
       .then((keys) =>
         Promise.all(
-          keys.filter((key) => key.startsWith(CACHE_PREFIX)).map((key) => caches.delete(key)),
+          keys.filter(isShellCache).map((key) => caches.delete(key)),
         ),
       )
       .then(() => {
@@ -155,11 +156,45 @@ self.addEventListener('message', (event) => {
   }
 });
 
+function buildOfflineResponse(url) {
+  const english = url.searchParams.get('lang') === 'en';
+  const title = english ? 'Family Archive — Offline' : 'Familiearchief — Offline';
+  const html = `<!doctype html>
+<html lang="${english ? 'en' : 'nl'}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#1B433B">
+  <title>${title}</title>
+  <style>
+    body { background:#F9F8F4; color:#1C1A17; font:17px/1.6 Georgia,serif; max-width:30rem; margin:14vh auto; padding:24px }
+    h1 { color:#1B433B; font-size:1.65rem; font-weight:500 }
+    a { display:inline-block; padding:10px 20px; border-radius:999px; background:#1B433B; color:white; text-decoration:none; font:14px/1.5 system-ui,sans-serif }
+  </style>
+</head>
+<body><main>
+  <h1>${title}</h1>
+  <p lang="nl">Maak opnieuw verbinding met internet om het familiearchief te openen.</p>
+  <p lang="en">Reconnect to the internet to open the family archive.</p>
+  <a href=""><span lang="nl">Opnieuw proberen</span> / <span lang="en">Retry</span></a>
+</main></body>
+</html>`;
+  return new Response(html, {
+    status: 503,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Content-Security-Policy':
+        "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      'Referrer-Policy': 'no-referrer',
+    },
+  });
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
 
-  // Never intercept non-GET requests or document navigations (auth/session routes stay network-only).
-  if (request.method !== 'GET' || request.mode === 'navigate') return;
+  if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
 
@@ -168,6 +203,14 @@ self.addEventListener('fetch', (event) => {
 
   // Explicit security denylist: always bypass SW completely.
   if (isNeverCachePath(url.pathname)) return;
+
+  // Only app navigations get the static fallback. Pass every HTTP response through unchanged.
+  if (request.mode === 'navigate') {
+    if (url.pathname === '/' || url.pathname === '/index.html' || /^\/(?:persoon|person)\/[^/]+\/?$/.test(url.pathname)) {
+      event.respondWith(fetch(request).catch(() => buildOfflineResponse(url)));
+    }
+    return;
+  }
 
   const epochAtStart = clearEpoch;
 

@@ -35,7 +35,7 @@ The paper background groups the collection. A white plate isolates an object. St
 | Terracotta | `#A0523D` | Historical dissolution, pending review and warnings |
 | Linen / secondary ink | `#F3EFE6` / `#5C5850` | Scan mats and readable metadata |
 
-Use **Newsreader** at weight 400 for display names, reading text, dates and quotations. Use **Inter** for navigation, search, labels, tables and small controls. Reserve **Cormorant Garamond** for historical italic accents, engraved monograms and film numerals. A warm ink shadow at 6–10% opacity lifts a plate without darkening its contents.
+Use **Newsreader** at weight 400 for display names, reading text, dates and quotations. Load genuine **Newsreader 600** for emphasis. The [Newsreader Fallback face](../src/index.css) matches Georgia to Newsreader with 97.4% size adjustment, 94.2% ascent, 25.7% descent and zero line gap to limit movement as fonts load. Use **Inter** for navigation, search, labels, tables and small controls. Reserve **Cormorant Garamond** for historical italic accents, engraved monograms and film numerals. A warm ink shadow at 6–10% opacity lifts a plate without darkening its contents.
 
 Maintain AA contrast of at least **4.5:1 for ordinary text** and **3:1 for large text and meaningful control boundaries**. Keep gold decorative, give focus a strong outline and pair every color with text or geometry. Check muted labels after opacity and background tint are applied. Keep active labels fully legible even when their connectors recede.
 
@@ -139,7 +139,7 @@ In [RichStoryText](../src/components/RichStoryText.tsx), hover or focus a matche
 
 A `curated` plate is an editorial selection. A `scan` is a verified source page promoted through a person or event link. Retain the tier across rebuilds. Keep orphan scans out of the catalog. See the [media gates](RESEARCH_MARATHON_PLAYBOOK.md) before promoting a new batch.
 
-Mount each uncropped plate with `object-contain` on linen. Use two columns below 640 px, a single scrollable filter row, a year and a two-line title. Paginate in sets of 48. A filter change resets the page. Compute each facet's count with the other filters applied. Hand the lightbox the filtered sequence so Next cannot jump outside the selection.
+Reserve width and height or an aspect ratio before image decode, including for story covers and reader heroes. Measure cold loads in both languages against **`CLS <= 0.005`**. Mount each uncropped plate with `object-contain` on linen. Use two columns below 640 px, a single scrollable filter row, a year and a two-line title. Paginate in sets of 48. A filter change resets the page. Compute each facet's count with the other filters applied. Hand the lightbox the filtered sequence so Next cannot jump outside the selection.
 
 The [registers](../src/components/ArtifactsView.tsx) keep filters and sortable column headers sticky while the rows scroll. The [lightbox](../src/components/ArtifactLightbox.tsx) reads localized callout text from the record. Its fallback dictionary contains six synthetic examples and twenty generic document labels.
 
@@ -325,7 +325,7 @@ Apply this predicate to **Tree, Timeline, Stories and Films**, including title f
 
 ## 9. Deterministic 60 fps documentary films
 
-A film is a timed interpretation of the current authorized graph. A corrected date can flow into a new viewing without re-encoding a video library. Load declarative `curatedFilms.json` and `filmAudioManifest.json` through the protected archive. Prefer a reviewed script, otherwise compose scenes from available evidence.
+A film is a timed interpretation of the current authorized graph. A corrected date can flow into a new viewing without re-encoding a video library. Load the scoped scripts and audio manifest from `GET /api/archive/films` when playback is requested. Prefer a reviewed script, otherwise compose scenes from available evidence.
 
 | Format | Target | Narrative arc |
 |---|---|---|
@@ -356,17 +356,20 @@ Cast five ElevenLabs `eleven_v4` roles, two narrators, one historian and two quo
 | 1 · Research | Reviewed findings and source references | Separate provisional leads from claims approved for publication. |
 | 2 · Master | `data/familyArchive.json` and `config/archive-config.json` | Validate IDs, evidence and branch assignments together. |
 | 3 · Delivery | D1 seed SQL, media permissions and optional search index | Treat generated files as sensitive and keep them outside the frontend bundle. |
-| 4 · Runtime | D1 archive, configuration, users, search, chat and collaboration. KV sessions, challenges and rate limits. | Check current membership before serving a scoped projection. |
+| 4 · Runtime | D1 archive, configuration, users, search, chat and collaboration. KV sessions, challenges and rate limits. Optional private R2 media and attachments. | Check current membership before serving a scoped projection. |
 | 5 · Preservation | Private OneDrive/SharePoint vault for raw scans, audio, transcripts and private notes | Verify hashes and enforce a decoded path of **≤ 360 characters** including tenant and library. |
 
 ### Two repositories keep family data out of the app build
 
-**Repo 1** is this generic, anonymized kit. It owns the reusable React engine, Worker, migrations, methodology skill, tools and synthetic demo. **Repo 2** is the private family data repository. It owns the Tier 2 files and D1 seeding scripts. Keep app code, secrets and raw media out of Repo 2. Store credentials in a secret store.
+**Repo 1** is this generic, anonymized kit. It owns the reusable React engine, Worker, migrations, methodology skill, tools and synthetic demo. **Repo 2** is the private family data repository. It owns the research waves, `data/familyArchive.json`, `config/archive-config.json` and private inputs for D1 seeding and R2 sync. Keep the raw archival vault separate from both repositories. Store credentials in a secret store.
 
 ```mermaid
 flowchart TD
     Kit["Kit and synthetic demo"] --> Build["Generic app build"]
-    Private["Private archive and config"] --> Seed["Validate and seed"]
+    Vault["Raw archival vault"] -->|Reviewed findings| Private["Private research, archive and config"]
+    Private --> Seed["Validate and seed"]
+    Vault -->|Approved derivatives| Sync["SHA-256 media sync"]
+    Sync --> R["Optional private R2"]
     Seed --> D["D1 records, configuration and media permissions"]
     B[Browser] <--> W["Worker · run_worker_first"]
     Build --> W
@@ -379,14 +382,23 @@ flowchart TD
     P --> B
     M --> S{"Media path granted?"}
     D --> S
-    S -->|yes| H["Protected media"]
+    S -->|yes| H["R2 first, then protected ASSETS"]
+    R --> H
     S -->|no| N[403]
     H --> B
 ```
 
-Apply [0005](../worker/migrations/0005_analytics_invites_contributions.sql) for activity, invites, contributions and attachments, then [0006](../worker/migrations/0006_archive_db_and_config.sql) for the archive, configuration and media permissions. Follow the [README](../README.md) for prerequisite migrations. Point [the seeder](../scripts/seed_archive_to_d1.py) at Repo 2 with `--archive` and `--config`. Use `--dry-run` to validate the SQL locally. A full seed replaces archive rows, so reconcile approved live edits before reseeding and verify remote counts afterward.
+Apply [0005](../worker/migrations/0005_analytics_invites_contributions.sql) for activity, invites, contributions and attachments, then [0006](../worker/migrations/0006_archive_db_and_config.sql) for the archive, configuration and media permissions. Follow the [README](../README.md) for prerequisite migrations. Point [the seeder](../scripts/seed_archive_to_d1.py) at Repo 2 with `--archive` and `--config`. Use `--dry-run` to validate the SQL locally. The seeder recomputes fail-closed scopes by default. A full seed replaces archive rows, so reconcile approved live edits before reseeding and verify remote counts afterward.
 
 [`public/.assetsignore`](../public/.assetsignore) excludes `data/archive.json` and `data/asset-scopes.json` from Workers Assets. Optional vector files remain available to internal Worker requests. Keep private inputs outside `src/` and `public/` because this ignore file only governs asset uploads.
+
+### Optional R2 media and attachments
+
+Apply [0007_r2_attachments.sql](../worker/migrations/0007_r2_attachments.sql) once after 0006. It adds `r2_key` while preserving existing D1 attachment rows. Enable the commented `r2_buckets` block in your deployment copy of [wrangler.jsonc.example](../wrangler.jsonc.example) and bind a private bucket as `MEDIA_BUCKET`. Use [`scripts/sync_media_to_r2.py`](../scripts/sync_media_to_r2.py) with `--bucket` and `--account-id` from isolated staging. The tool scans the `public/` tree beside `scripts/`, compares a per-destination SHA-256 diff manifest and uploads via SigV4, REST or Wrangler. Preview with `--dry-run`. After sync, use `--verify` to confirm zero missing keys and zero size mismatches before retiring fallback files.
+
+After authentication and the fail-closed D1 path check, [mediaR2.ts](../worker/mediaR2.ts) tries R2 first and falls back to `ASSETS` for an absent object or unbound bucket. Test an authorized `HEAD` and `GET`, then replay the `ETag` in `If-None-Match` for `304` and request a byte `Range` for `206`. Repeat with a denied viewer. Neither a cached validator nor a partial request may bypass authorization.
+
+[ContributionModal.tsx](../src/components/ContributionModal.tsx) and [chat attachments](../src/components/chat/attachments.ts) send multipart `FormData`. R2 stores up to **15 MB** per attachment with a key in D1. Without the binding, the Worker stores up to **1.8 MB** in D1 and rejects larger files. Keep member uploads in the review workflow.
 
 ### Runtime configuration and review
 
@@ -401,7 +413,7 @@ Apply [0005](../worker/migrations/0005_analytics_invites_contributions.sql) for 
 | Contributions | Inspect the proposal and evidence. One-click `applyNow` invokes `applyContributionPatchToDb` for supported person edits. Check its result. Unsupported edits require manual review. |
 | Activity | Review the D1 summary and event feed. |
 
-### Compile before serving### Compile before serving
+### Compile before serving
 
 The [storage handbook](../skills/family-genealogy/references/data-architecture-and-storage.md) describes the full compiler. A TypeScript cast cannot validate imported JSON. Normalize after the last merge, including scan promotion and film attachment. Use explicit exceptions for invalid data so optimized Python runs keep the checks.
 
@@ -424,11 +436,27 @@ Strip nulls recursively after normalization while preserving `false`, zero, empt
 
 The [initial schema](../migrations/0001_init.sql) defaults to empty grants. Audit each media assignment against the intended access list. Test restricted and revoked members independently of administrators.
 
-### Performance and cache boundaries
+### Cycle 2 performance and cache boundaries
 
-- [App.tsx](../src/App.tsx) uses `React.lazy` to load heavy views and [FilmPlayerModal.tsx](../src/components/FilmPlayerModal.tsx) on demand. The small [branch film catalog](../src/utils/branchFilmCatalog.ts) provides titles and colors before playback. [Vite `manualChunks`](../vite.config.ts) separates React, MapLibre, geography, D3, icons and analytics. Gallery images use `loading="lazy" decoding="async"`.
-- The Worker has a **128 MB RAM** budget. The **32-entry ETag cache** keys validators by archive version, sorted scopes, role and default root. A matching `If-None-Match` can return `304` after authorization without assembling the graph. The separate body cache holds at most two responses totaling 4 MiB. A config change or applied contribution bumps the version so the next request sees the edit without a rebuild.
-- The mobile PWA uses the [Family Genealogy Archive manifest](../public/manifest.webmanifest) and neutral [icons](../public/icons/icon-maskable-512.png) in `public/icons/`. [PWA helpers](../src/utils/pwa.ts) register the [service worker](../public/sw.js) and support the [install banner](../src/components/PwaInstallBanner.tsx). Reserve `/assets/*` for hashed public bundles. The service worker checks paths and file types, so enforce hashed filenames in the build. Only those bundles, shell icons and the manifest belong in Cache Storage. Bypass HTML navigations, `/api/*`, `/login`, `/uitnodiging`, `/data/*` and private media. Logout sends `CLEAR_CACHES`. Verify that cached files cannot reopen a private page offline.
+[App.tsx](../src/App.tsx) starts with the smallest graph needed for browsing. The [Worker](../worker/index.ts) checks current grants on every request, including deferred reads and conditional requests.
+
+| Request | Scope and timing |
+|---|---|
+| `GET /api/archive?mode=core` | Start with the filtered graph, configuration and source references. Skip the full register and film payloads. |
+| `GET /api/archive/sources` | Load the full authorized register on demand. Add `?personId=<id>` to fetch a dossier’s sources. Return `403` for a person outside the authorized graph. |
+| `GET /api/archive/films` | Load only permitted scripts and audio metadata when the [film player](../src/components/FilmPlayerModal.tsx) opens. The [branch catalog](../src/utils/branchFilmCatalog.ts) stays separate. |
+
+[archiveDb.ts](../worker/archiveDb.ts) compacts repeated events, exactly recoverable bilingual text and shared verification summaries. [archiveHydrate.ts](../src/utils/archiveHydrate.ts) reverses this lossless encoding, including person-only events. Compare hydrated records and deferred collections with the full `GET /api/archive` for the same version and viewer. Test restricted accounts as well as administrators.
+
+Within the **128 MB** Worker budget, bound the ETag cache to 32 entries and the response cache to two bodies totaling 4 MiB. Keep core and full validators distinct by mode, archive version, sorted grants, role and default root. A matching `If-None-Match` allows `304` after authorization. Config changes and applied corrections bump the version.
+
+[Vite](../vite.config.ts) splits lazy views. Skip speculative downloads on slow connections or with Data Saver. Idle-prefetch only Command Search and Timeline on confirmed 4G. Hover or focus can fetch secondary views. **Never prefetch MapLibre or Geo.** For a stale chunk after deployment, [main.tsx](../src/main.tsx) handles `vite:preloadError` with one online reload per tab session, guarded by `sessionStorage`.
+
+### Public shell and offline navigation
+
+The [manifest](../public/manifest.webmanifest), [neutral icons](../public/icons/icon-maskable-512.png), [PWA helpers](../src/utils/pwa.ts) and [install banner](../src/components/PwaInstallBanner.tsx) support installation. Match public shell paths exactly with `PUBLIC_PWA_ASSET_MIMES`. Check the expected non-HTML MIME type for shell assets and `/assets/*` so an unknown icon or stale bundle cannot cache the SPA fallback. Serve `/sw.js` with `no-cache, must-revalidate` and `nosniff`.
+
+The [service worker](../public/sw.js) caches only public bundles, neutral icons and the manifest. Keep HTML, APIs, login, invites, data and private media out of Cache Storage. On network rejection for an app or person-page navigation, return a self-contained bilingual NL/EN `503` page with `no-store`, a restrictive CSP and zero private data. Preserve HTTP responses, including redirects, `401` and `500`. Logout sends `CLEAR_CACHES`. Test offline navigation after viewing a private dossier.
 
 ### Activity telemetry
 

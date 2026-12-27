@@ -41,10 +41,9 @@ interface MyContributionItem {
 }
 
 interface PreparedAttachment {
-  file: File;
+  file: Blob;
   filename: string;
   mimeType: string;
-  dataBase64: string;
   byteSize: number;
   previewUrl?: string;
 }
@@ -60,7 +59,7 @@ export interface ContributionModalProps {
 
 const MAX_IMAGE_DIM = 1600;
 const MAX_IMAGE_BYTES = 1_200_000;
-const MAX_DOC_BYTES = 1_800_000;
+const MAX_DOC_BYTES = 15_000_000;
 
 const ACCEPTED_TYPES = new Set([
   'image/jpeg',
@@ -87,19 +86,6 @@ function formatDate(iso: string, lang: 'nl' | 'en'): string {
   } catch {
     return iso;
   }
-}
-
-function fileToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const str = String(reader.result || '');
-      const comma = str.indexOf(',');
-      resolve(comma >= 0 ? str.slice(comma + 1) : str);
-    };
-    reader.onerror = () => reject(new Error('Bestand lezen mislukt.'));
-    reader.readAsDataURL(blob);
-  });
 }
 
 async function compressImageFile(file: File): Promise<PreparedAttachment> {
@@ -134,17 +120,15 @@ async function compressImageFile(file: File): Promise<PreparedAttachment> {
     }
     if (!blob) throw new Error('Afbeelding comprimeren mislukt.');
     if (blob.size > MAX_DOC_BYTES) {
-      throw new Error('Afbeelding blijft te groot na verkleinen (max 1,8 MB).');
+      throw new Error('Afbeelding blijft te groot na verkleinen (max 15 MB).');
     }
 
-    const dataBase64 = await fileToBase64(blob);
     const outName = file.name.replace(/\.[^.]+$/, '') + '.jpg';
     const previewUrl = URL.createObjectURL(blob);
     return {
-      file,
+      file: blob,
       filename: outName,
       mimeType: 'image/jpeg',
-      dataBase64,
       byteSize: blob.size,
       previewUrl,
     };
@@ -284,17 +268,15 @@ export const ContributionModal: React.FC<ContributionModalProps> = ({
         if (file.size > MAX_DOC_BYTES) {
           throw new Error(
             t(
-              'Bestand is groter dan 1,8 MB. Verklein de PDF of stuur een korter fragment.',
-              'File exceeds 1.8 MB. Please compress the PDF or share a smaller excerpt.',
+              'Bestand is groter dan 15 MB. Verklein de PDF of stuur een korter fragment.',
+              'File exceeds 15 MB. Please compress the PDF or share a smaller excerpt.',
             ),
           );
         }
-        const dataBase64 = await fileToBase64(file);
         setAttachment({
-          file,
+          file: file.type === mime ? file : file.slice(0, file.size, mime),
           filename: file.name,
           mimeType: mime,
-          dataBase64,
           byteSize: file.size,
         });
       }
@@ -322,16 +304,13 @@ export const ContributionModal: React.FC<ContributionModalProps> = ({
     try {
       let attachmentId = '';
       if (attachment) {
+        const formData = new FormData();
+        formData.append('file', attachment.file, attachment.filename);
+        formData.append('treeScope', treeScope);
         const upRes = await fetch('/api/contributions/upload', {
           method: 'POST',
           credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            filename: attachment.filename,
-            mimeType: attachment.mimeType,
-            dataBase64: attachment.dataBase64,
-            treeScope,
-          }),
+          body: formData,
         });
         const upJson = (await upRes.json().catch(() => ({}))) as {
           ok?: boolean;
@@ -770,7 +749,7 @@ export const ContributionModal: React.FC<ContributionModalProps> = ({
                       <span>
                         {compressing
                           ? t('Foto optimaliseren…', 'Optimizing photo…')
-                          : t('Kies foto (JPG/PNG) of PDF (max 1,8 MB)', 'Choose photo (JPG/PNG) or PDF (max 1.8 MB)')}
+                          : t('Kies foto (JPG/PNG) of PDF (max 15 MB)', 'Choose photo (JPG/PNG) or PDF (max 15 MB)')}
                       </span>
                     </button>
                   )}

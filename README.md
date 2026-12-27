@@ -4,7 +4,7 @@ Turn scattered home folders, scanned books, oral-history recordings, and public 
 
 This repository is a complete, **100% synthetic-data starter kit** combining:
 
-1. **The End-to-End Methodology & 6-File AI Skill** ([`skills/family-genealogy/`](skills/family-genealogy/SKILL.md) + 5 deep specialist handbooks) — battle-tested across multi-wave archival marathons and ready to run in Claude Code, Codex, or Antigravity on your own family.
+1. **The [family-genealogy skill](skills/family-genealogy/SKILL.md) and five specialist handbooks** guide intake, archival research and independent review in your preferred AI coding harness.
 2. **The Visual & Technical Architecture Guides** ([`docs/ARCHITECTURE_AND_VISUAL_GUIDE.md`](docs/ARCHITECTURE_AND_VISUAL_GUIDE.md) and [`docs/RESEARCH_MARATHON_PLAYBOOK.md`](docs/RESEARCH_MARATHON_PLAYBOOK.md)).
 3. **The Full Runnable Web Application & Edge Security Stack** (`src/` + `worker/` + Cloudflare D1/KV migrations + reusable validation, packaging, and vector-indexing scripts) pre-loaded with **Familie Van der Meer & De Vries** — a 100% fictional 3-generation demo family (12 people across Haarlem, Delft, and Zwolle, including a divorced-and-remarried showcase and 3 illustrated synthetic archival plates).
 
@@ -59,21 +59,21 @@ Each wave's newly confirmed maiden names, witnesses, street addresses, and villa
 
 - **Zero-429 shared-queue harvesting across open Dutch, German & international APIs:**
   - **OpenArchieven 1.1** (`archive_code=` on `search.json`, `archive=` on `show.json`, single surname + single archive code per query, **paginate by raw row count before deduplication**),
-  - **KB Delpher JSRU & DIDL** (historical newspapers + full digitized books via `:ocr`),
+  - **KB Delpher JSRU & DIDL** (one quoted CQL phrase per request, at least 1.8 seconds apart, with a known positive control, plus full-book `:ocr`),
   - **Regional `courant.nu` newspaper banks** and article crop URLs,
   - **German DDB *Deutsches Zeitungsportal* Solr + OAI-METS exact inner-page extraction (`zeitpunkt.nrw`)** — reading the METS XML `fileGrp` to fetch the true inner article page rather than falling for the front-page masthead trap,
   - **Stadsarchief Amsterdam** (5001 *Ondertrouw*, 5062 *Kwijtscheldingen*, 5075 *Notarieel*), **Memorix / IIIF**, **Dutch parliamentary & government SRU (`repository.overheid.nl/sru`)**, **WieWasWie / CBG**, **Archieven.nl**, **RKD Triply SPARQL**, **Rijksmuseum**, **RMO**, **Het Nieuwe Instituut**, **Heidelberg**, **Internet Archive**, **UK TNA / Gazette**, and **NARA / Library of Congress / HathiTrust**.
 - **High-yield breakthrough tactics:**
   - **FAN-club & same-block/witness archaeology:** Tabulating godparents, wedding witnesses, neighbors, church *Lidmatenboeken*, and *attestaties* to break maternal brick walls.
   - **G6–G9 sibling expansion loops:** Cracking stalled direct ancestors by tracing younger siblings' marriages, deaths, and later civil/social-security filings where parents' full names and birthplaces appear.
-  - **Pre-1811 record hierarchy:** Church DTB baptisms/banns/burials, **1811–1812 *Naamsaannemingen*** (essential in patronymic Frisian/northern/eastern lines), ***Impost op het Trouwen & Begraven*** (Holland *Gaarderregisters* revealing socio-economic brackets), ***Memories van Successie* (1818–1927)** (revealing married daughters' surnames, emigrants, and complete heir trees), ***Weeskamers* & Frisian *Autorisatieboeken* / *Stemkohieren***, and **1832 Cadastre (*OAT* + *Minuutplan*) & *Waterschappen***.
+  - **Pre-1811 record hierarchy.** Check denomination before joining generations. Look for a conversion or mixed marriage to explain a mismatch. Consult church DTB baptisms/banns/burials, **1811–1812 *Naamsaannemingen*** (essential in patronymic Frisian/northern/eastern lines), ***Impost op het Trouwen & Begraven*** (Holland *Gaarderregisters* revealing socio-economic brackets), ***Memories van Successie* (1818–1927)** (revealing married daughters' surnames, emigrants, and complete heir trees), ***Weeskamers* & Frisian *Autorisatieboeken* / *Stemkohieren***, and **1832 Cadastre (*OAT* + *Minuutplan*) & *Waterschappen***.
   - **Reverse street-address & business/occupation press searches:** Bridging post-1939 privacy cutoffs and OCR-garbled surnames via *Adresboeken*, *Telefoonboeken*, *Handelsregister*, and employer/shop/anniversary notices.
   - **Maritime, military, migration & colonial forensics:** Ship-manifest margin stamps, *Marhisdata*, *Lloyd's Register*, VOC/HAL/SMN, pre-1925 passport & draft/*Militieregisters*, CompGen WWI *Verlustlisten*, and WWII Oorlogsbronnen / Joods Monument / Arolsen records.
   - **Cemetery burial-lot cards & Hebrew epigraphy:** *Stenen Archief* patronymic chains and German-Jewish community press.
   - **Museum & auction provenance / biographical dictionaries:** RKD, Rijksmuseum, RMO, and historical art/architecture periodicals.
   - **Offline paleography & handwriting waves:** Every 2–3 waves, crop already-downloaded `2,000–8,000 px` scans locally (zero 429 risk) to read marginalia, signatures, literacy, and clerk errors missed by indexes.
   - **Surname phonetic & orthographic reverse-engineering:** Systematic variant expansion across pre-1811 Dutch, German, French, and Latin spellings.
-  - **Multi-model parallel wave orchestration with independent cross-verification:** Deterministic Python harvesters run **first**; then Codex (`gpt-6.3-astra`, high — API/pagination controls, schema/ID/rights verification, deterministic diffs) and Claude (`claude-opus-5-6`, high — multilingual paleography, marginalia, historical synthesis, NL/EN prose) run with blind cross-checks on contentious joins, atomic `.partial.json` checkpoints, dynamic concurrency/quota hygiene, and periodic forensic audits every 4–5 waves. Never bypass WAF/CAPTCHA/Anubis gates.
+  - **Independent multi-model review.** Run deterministic harvesters first, then assign one API family per worker. Compare disputed readings blind, checkpoint partial results atomically and audit every 4–5 waves. Respect `robots.txt`, cooldowns and maintenance windows.
 
 ### Phase 3 · Zero-Aggregator Preservation & 4-Gate Visual QA
 Aggregators (`openarchieven.nl`, `geneanet.org`) are discovery indexes, never final citations.
@@ -107,12 +107,13 @@ One permission-scoped family graph rendered in calm archival typography (`Newsre
 - **Review** happens in the four tabs of [Access Manager](src/components/AccessManagerModal.tsx) for members, invites, contributions and activity. An administrator can apply a supported person correction to live D1 in one click with `applyContributionPatchToDb`. Check the evidence before applying a change.
 
 ### Phase 6 · 5-Tier Storage, OneDrive/SharePoint Vault & Fail-Closed Cloudflare Delivery
-- **Two repositories and five storage tiers** keep private family data out of the app build. Repo 1 is this generic engine, Worker, migrations, methodology skill and synthetic demo. Repo 2 holds the reviewed research inputs (Tier 1), normalized `data/familyArchive.json` and `config/archive-config.json` (Tier 2), and D1 seeding scripts. It contains no app code, secrets or raw media. Tier 3 is the validated D1 seed and media permissions. Tier 4 runs the scoped archive on D1 and sessions on KV. Tier 5 preserves raw scans, audio, transcripts and private notes in a private OneDrive/SharePoint vault. Keep each decoded path **≤ 360 characters** including tenant and library, and verify SHA-256 hashes.
+- **Two repositories and a raw vault.** This generic starter contains the application, Worker, migrations, reusable tools and synthetic demo. A private family-data repository owns research waves, `data/familyArchive.json`, `config/archive-config.json` and the inputs for D1 seeding and R2 sync. D1 holds approved records and permissions, KV handles sessions and optional private R2 holds approved media. Keep originals, interviews, transcripts and private notes in the separate OneDrive/SharePoint vault. Verify SHA-256 hashes and keep decoded paths within 360 characters including tenant and library.
 - **Runtime configuration** flows from [D1](worker/archiveDb.ts) through authenticated `/api/archive` to [`useArchiveConfig()`](src/utils/archiveConfig.tsx). Admin config CRUD uses `GET` and `PUT /api/admin/config` to read and replace settings, including adding or removing entries in a list. A version bump invalidates cached projections. [`public/.assetsignore`](public/.assetsignore) excludes the generated archive and asset permission JSON from Workers Assets.
 - **Fail-closed edge security:** Cloudflare Workers (`run_worker_first: true`) serves a neutral `/login` (Google OAuth + PKCE or Resend 6-digit email OTP), enforces `allowed_trees DEFAULT '[]'` in D1, fails closed on KV revocation-overlay read failures, blocks external `/data/*` with `403`, filters every person/event/story/place/film through [`worker/treeFilter.ts`](worker/treeFilter.ts), and checks private media paths against D1 `archive_asset_scopes`.
 - **Activity** flows in batches to [Worker telemetry](worker/telemetry.ts), which writes D1 `activity_log` and serves the admin summary. [Client telemetry](src/utils/telemetry.ts) runs `import('posthog-js')` only after login with `POSTHOG_KEY` configured. Set `POSTHOG_HOST` for the project region. Logout resets the client identity. Review identity fields and autocapture before enabling this optional integration.
-- **Mobile installation** uses the [Family Genealogy Archive manifest](public/manifest.webmanifest), neutral [icons](public/icons/icon-192.png) in `public/icons/`, [install helpers](src/utils/pwa.ts) and a [banner](src/components/PwaInstallBanner.tsx). Reserve `/assets/*` for hashed JS, CSS and font bundles. The [service worker](public/sw.js) caches only these bundles, public shell icons and the manifest. It bypasses HTML navigations, `/api/*`, `/login`, `/uitnodiging`, `/data/*` and private media. Logout clears caches.
-- **Performance** — [App.tsx](src/App.tsx) uses `React.lazy` for views and the [film player](src/components/FilmPlayerModal.tsx), keeping the [branch film catalog](src/utils/branchFilmCatalog.ts) separate from playback. [Vite](vite.config.ts) splits dependencies with `manualChunks`. Gallery images use `loading="lazy" decoding="async"`, the [Timeline](src/components/TimelineView.tsx) paginates results, and the [Places drawer](src/components/PlacesView.tsx) pre-indexes events in a `Map`. Within the Worker’s 128 MB RAM budget, a 32-entry ETag cache enables scoped `304` responses. Cached response bodies have a separate two-entry, 4 MiB total cap.
+- **Mobile installation** uses the [manifest](public/manifest.webmanifest), [neutral icons](public/icons/icon-192.png), [install helpers](src/utils/pwa.ts) and [banner](src/components/PwaInstallBanner.tsx). The [Worker](worker/index.ts) checks exact paths in `PUBLIC_PWA_ASSET_MIMES` and rejects HTML SPA fallbacks for public files and bundles. The [service worker](public/sw.js) caches only public bundles, icons and the manifest. Failed app navigation while offline returns a bilingual NL/EN `503` page with zero private data. Logout clears caches.
+- **Cycle 2 loading.** [App.tsx](src/App.tsx) requests `GET /api/archive?mode=core`. [archiveHydrate.ts](src/utils/archiveHydrate.ts) reverses lossless compaction of events, bilingual text and verification summaries. Load `GET /api/archive/sources` on demand for the scoped register or add `?personId=<id>` for one dossier (`403` outside the viewer’s grants). Playback loads `GET /api/archive/films` under the same permissions. The 128 MB Worker bounds its ETag cache at 32 entries and response bodies at two entries totaling 4 MiB.
+- **Layout and navigation.** Reserve image geometry before decode and use real Newsreader 600 with [Newsreader Fallback metrics](src/index.css) to target `CLS <= 0.005`. Network-aware idle and hover prefetching excludes MapLibre and Geo. [main.tsx](src/main.tsx) handles `vite:preloadError` with at most one online reload per tab session.
 
 ---
 
@@ -121,9 +122,9 @@ One permission-scoped family graph rendered in calm archival typography (`Newsre
 | Document | Purpose |
 |---|---|
 | [`skills/family-genealogy/SKILL.md`](skills/family-genealogy/SKILL.md) | Master 7-phase AI skill entrypoint and 5 non-negotiable gates |
-| [`skills/family-genealogy/references/research-strategies.md`](skills/family-genealogy/references/research-strategies.md) | Zero-429 API taxonomy, 10 deep archival & paleography methods, multi-model orchestration, 19-strategy ROI table |
+| [`skills/family-genealogy/references/research-strategies.md`](skills/family-genealogy/references/research-strategies.md) | Zero-429 API taxonomy, 10 deep archival & paleography methods, multi-model orchestration, 24-strategy ROI table |
 | [`skills/family-genealogy/references/source-archival-pipeline.md`](skills/family-genealogy/references/source-archival-pipeline.md) | Zero-Aggregator Invariant, 36 Dutch archive resolvers, dual-link local archiving, 4-gate media QA |
-| [`skills/family-genealogy/references/data-architecture-and-storage.md`](skills/family-genealogy/references/data-architecture-and-storage.md) | 5-tier storage, OneDrive ≤ 360-char vault sync, compile-time normalization, qualitative *Zekerheid*, living-person privacy |
+| [`skills/family-genealogy/references/data-architecture-and-storage.md`](skills/family-genealogy/references/data-architecture-and-storage.md) | Two repositories, D1, optional R2, OneDrive ≤ 360-char vault sync, compile-time normalization, qualitative *Zekerheid*, living-person privacy |
 | [`skills/family-genealogy/references/design-and-ux-system.md`](skills/family-genealogy/references/design-and-ux-system.md) | Museum design tokens, 4 tree views, plate gallery/lightbox, MapLibre cartography, bilingual React, neutral auth & Archivist |
 | [`skills/family-genealogy/references/photo-provenance-and-motion-films.md`](skills/family-genealogy/references/photo-provenance-and-motion-films.md) | 4-tier Portrait Provenance gate, 4×6 contact-sheet QA, 60fps motion-design film stages & ElevenLabs `eleven_v4` audio sync |
 | [`docs/ARCHITECTURE_AND_VISUAL_GUIDE.md`](docs/ARCHITECTURE_AND_VISUAL_GUIDE.md) | Deep visual & technical blueprint of every UI, retrieval, voice, film, and security choice |
@@ -150,10 +151,11 @@ family-genealogy-archive-kit/
 |   |-- probabilistic_validator.py   Bayesian confidence + 3-color DFS DAG + P0/P1/P2 bio-chronology checks
 |   |-- emit_worker_data.py          Optional staging files for indexing and scope checks
 |   |-- seed_archive_to_d1.py        Validates SQL locally and seeds D1 with readback
+|   |-- sync_media_to_r2.py          Optional private media sync by SHA-256 manifest
 |   `-- build_chat_search_index.py   Optional 256d int8 Matryoshka semantic vector index builder
 |-- public/                      Synthetic plates, neutral icons, manifest and service worker
 |-- .env.example                 Required & optional Worker secret variable names
-`-- wrangler.jsonc.example       Cloudflare Workers, ASSETS (`run_worker_first: true`), D1 & KV bindings
+`-- wrangler.jsonc.example       Cloudflare Workers, ASSETS (`run_worker_first: true`), D1, KV and optional R2 bindings
 ```
 
 ---
@@ -219,7 +221,7 @@ python3 scripts/seed_archive_to_d1.py --dry-run --archive "$archive" \
   --config "$config" --out-dir "$seed_dir"
 ```
 
-Review row counts, roots and asset permissions. Keep generated SQL out of Git and remove it after verification. [The optional emitter](scripts/emit_worker_data.py) prepares local indexing inputs. Its generated JSON files are unnecessary for D1 delivery.
+The seeder recomputes fail-closed scopes from the archive and config by default. Review row counts, roots and asset permissions. Keep generated SQL out of Git and remove it after verification. [The optional emitter](scripts/emit_worker_data.py) prepares local indexing inputs. Its generated JSON files are unnecessary for D1 delivery.
 
 ### Optional 256-Dimensional Semantic Search Index
 
@@ -238,7 +240,7 @@ GEMINI_API_KEY=... python3 scripts/build_chat_search_index.py
 
 ---
 
-## Private Deployment (Cloudflare Workers + D1 + KV + OneDrive Vault)
+## Private Deployment (Cloudflare Workers + D1 + KV + optional R2 + OneDrive Vault)
 
 ### 1. Create Cloudflare D1 & KV and configure `wrangler.jsonc`
 
@@ -252,7 +254,7 @@ Update `REPLACE_WITH_YOUR_D1_ID`, `REPLACE_WITH_YOUR_KV_ID`, your custom hostnam
 
 ### 2. Initialize D1 Schemas
 
-The [initial schema](migrations/0001_init.sql) sets `allowed_trees` to `'[]'`. [Migration 0005](worker/migrations/0005_analytics_invites_contributions.sql) adds activity, invite links, contributions and attachments. [Migration 0006](worker/migrations/0006_archive_db_and_config.sql) adds structured archive records, declarative configuration and media permissions. On a fresh database apply the schemas in order.
+The [initial schema](migrations/0001_init.sql) sets `allowed_trees` to `'[]'`. [Migration 0005](worker/migrations/0005_analytics_invites_contributions.sql) adds activity, invite links, contributions and attachments. [Migration 0006](worker/migrations/0006_archive_db_and_config.sql) adds structured archive records, declarative configuration and media permissions. [Migration 0007](worker/migrations/0007_r2_attachments.sql) adds an R2 key for attachments and preserves existing D1 uploads. Apply the schemas in order on a fresh database. Apply 0007 only once.
 
 ```sh
 npx wrangler d1 execute family-archive --remote --file=migrations/0001_init.sql
@@ -260,11 +262,26 @@ npx wrangler d1 execute family-archive --remote --file=worker/migrations/0003_ar
 npx wrangler d1 execute family-archive --remote --file=worker/migrations/0004_archivist_chat_history.sql
 npx wrangler d1 execute family-archive --remote --file=worker/migrations/0005_analytics_invites_contributions.sql
 npx wrangler d1 execute family-archive --remote --file=worker/migrations/0006_archive_db_and_config.sql
+npx wrangler d1 execute family-archive --remote --file=worker/migrations/0007_r2_attachments.sql
 ```
 
 After the dry run succeeds, repeat the seeder command above with `--remote --db family-archive` in place of `--dry-run`. It verifies remote row counts. **A full seed replaces archive tables.** Back up an existing database and reconcile live edits with Repo 2 before reseeding. Use `--verify-only` for a remote count check without writing.
 
 > Note: `0003_archivist_fts_schema.sql` drops and recreates `archive_chunks` / `archive_chunks_fts`; back up or plan a reindex before re-running on an existing database. After loading approved single-scope text chunks into `archive_chunks`, rebuild FTS5 with `INSERT INTO archive_chunks_fts(archive_chunks_fts) VALUES('rebuild')`.
+
+#### Optional private media in R2
+
+After migration 0007, create a private bucket. Uncomment `r2_buckets` in your copy of [wrangler.jsonc.example](wrangler.jsonc.example) and set the bucket name for `MEDIA_BUCKET`. The [sync tool](scripts/sync_media_to_r2.py) reads `public/` relative to its own repository root. In an isolated private staging directory, put the script in `scripts/` and only approved derivatives under the matching `public/` media folders. Keep this staging directory separate from the app build.
+
+```sh
+python3 scripts/sync_media_to_r2.py --bucket "$R2_BUCKET" --account-id "$CLOUDFLARE_ACCOUNT_ID" --dry-run
+```
+
+Review the SHA-256 diff manifest plan. Omit `--dry-run` to upload, then repeat with `--verify` to check remote sizes. The tool prefers S3 SigV4, falls back to REST credentials or uses Wrangler with `--use-wrangler`.
+
+[mediaR2.ts](worker/mediaR2.ts) serves authorized `HEAD` and `GET` requests from R2 first, falling back to `ASSETS` when the binding or object is missing. Both paths follow the fail-closed D1 access check. Test `ETag`/`304` and `Range`/`206` with an authorized viewer.
+
+[ContributionModal.tsx](src/components/ContributionModal.tsx) and [chat attachments](src/components/chat/attachments.ts) use multipart `FormData`. R2 accepts up to **15 MB** per attachment. With no bucket bound, D1 stores attachments up to **1.8 MB** and larger uploads are rejected.
 
 ### 3. Seed Your First Administrator
 
@@ -307,7 +324,7 @@ Verify the live fail-closed security boundary immediately after deploy:
 
 ```sh
 base=https://stamboom.example.com
-for path in /login / /api/archive /api/archivist/models /api/archivist/voice-live \
+for path in /login / /api/archive '/api/archive?mode=core' /api/archive/sources /api/archive/films /api/archivist/models /api/archivist/voice-live \
   /data/archive.json /data/asset-scopes.json /data/chat-vectors.bin \
   /portraits/probe /photos/probe /artifacts/probe /documents/probe /sources/probe /places/probe /audio/probe
 do
@@ -319,4 +336,5 @@ done
 - [ ] Anonymous requests to protected archive APIs and media prefixes return **`401`**.
 - [ ] External `/data/*` returns **`403`** even when signed in.
 - [ ] A restricted single-branch member sees only their authorized people, stories, shared-place excerpts, films, search hits, and assets (`403` on unauthorized or unclassified asset paths).
+- [ ] A dossier request to `/api/archive/sources?personId=<id>` returns `403` for an out-of-scope person. An unknown `/icons/` file returns `404`. With the service worker active, offline navigation shows only the NL/EN `503` page.
 - [ ] Revoking a member invalidates access immediately and logging out wipes client-side `archivist_history_*` / `archivist_model_prefs_*` caches.

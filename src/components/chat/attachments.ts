@@ -3,7 +3,7 @@ import { LineageBranch } from '../../types/genealogy';
 import { ArchivistAttachment } from './types';
 
 export const MAX_IMAGE_BYTES = 1_200_000; // 1.2 MB after client JPEG compression
-export const MAX_DOC_BYTES = 1_800_000; // 1.8 MB max for PDFs / text docs
+export const MAX_DOC_BYTES = 15_000_000; // 15 MB max for PDFs / text docs
 const MAX_IMAGE_DIM = 1600;
 
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -28,17 +28,6 @@ function inferMimeType(file: File): string {
   if (name.endsWith('.md') || name.endsWith('.markdown')) return 'text/markdown';
   if (name.endsWith('.txt')) return 'text/plain';
   return raw;
-}
-
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  const chunkSize = 0x8000;
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const sub = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...sub);
-  }
-  return btoa(binary);
 }
 
 async function compressImageToJpeg(
@@ -115,7 +104,7 @@ export async function prepareAndUploadAttachment(
     );
   }
 
-  let uploadBlob: Blob = file;
+  let uploadBlob: Blob = file.type === mime ? file : file.slice(0, file.size, mime);
   let uploadFilename = file.name || 'bijlage';
   let uploadMime = mime;
   let previewUrl: string | undefined;
@@ -136,22 +125,18 @@ export async function prepareAndUploadAttachment(
   } else if (file.size > MAX_DOC_BYTES) {
     throw new Error(
       lang === 'nl'
-        ? 'Bestand is groter dan 1,8 MB. Kies een kleiner PDF- of tekstbestand.'
-        : 'File exceeds 1.8 MB. Please choose a smaller PDF or text file.',
+        ? 'Bestand is groter dan 15 MB. Kies een kleiner PDF- of tekstbestand.'
+        : 'File exceeds 15 MB. Please choose a smaller PDF or text file.',
     );
   }
 
-  const dataBase64 = arrayBufferToBase64(await uploadBlob.arrayBuffer());
+  const formData = new FormData();
+  formData.append('file', uploadBlob, uploadFilename);
+  formData.append('treeScope', treeScope);
   const res = await fetch('/api/contributions/upload', {
     method: 'POST',
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      filename: uploadFilename,
-      mimeType: uploadMime,
-      dataBase64,
-      treeScope,
-    }),
+    body: formData,
   });
 
   const data = (await res.json().catch(() => ({}))) as {

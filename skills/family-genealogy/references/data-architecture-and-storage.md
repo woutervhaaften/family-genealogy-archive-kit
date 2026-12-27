@@ -52,7 +52,23 @@ Tier 5: Private OneDrive / SharePoint Vault
 | **4. Cloudflare D1 + KV** | Low-latency multi-user auth, per-branch permissions, audit trail, source catalog | `users`, `audit_logs`, `source_documents`, ephemeral OTP/session/rate-limit keys | Bulk binary media or raw family transcripts |
 | **5. Private OneDrive / SharePoint Vault** | Durable, human-browsable, family-owned archival preservation | All verified scans, HTML source sheets, `.md` OCR sidecars, GEDCOM/CSV exports, **plus** vault-only private audio/speeches/WhatsApp | Broken >360-char SharePoint paths, unverified partial copies |
 
-### 1.1 Cloudflare D1 Schema & Edge Authorization (`migrations/0001_init.sql`)
+### 1.1 2-Repo + D1 + R2 Production Architecture & Edge Performance Guardrails
+For multi-family or long-lived deployments, separate the codebase cleanly into **two repositories plus the OneDrive raw vault**:
+1. **100% anonymized generic app repo** (frontend SPA, Cloudflare Worker, D1 migrations, build/sync scripts — zero family names, zero private media, reusable across families).
+2. **Lightweight private family-data repo** (canonical research JSON dossiers, compiled `familyArchive.json`, and branch configuration).
+3. **Private OneDrive / SharePoint raw vault** (high-res original scans, raw oral-history audio/transcripts, `.md` OCR sidecars, speeches, and vault-only exports).
+
+Core runtime & edge architecture patterns:
+- **Declarative `archive_config` in D1:** Store family titles, branch palettes, `rootPresets`, and archive metadata in a D1 `archive_config` table rather than hardcoding them in frontend source. Update config rows and bump `archive_version` atomically via `db.batch(...)`.
+- **Zero-Downtime Upsert-Then-Prune D1 REST Seeding (`seed_archive_to_d1.py`):** Seed normalized archive tables (`archive_config`, `archive_meta`, `archive_people`, `archive_stories`, `archive_artifacts`, `archive_places`, `archive_events`, `archive_chronicle`, `archive_sources`, `archive_asset_scopes`) via direct D1 REST API using **upsert-then-prune** ordering (never `DELETE` everything before inserting, which causes live read outages). Always default to fresh fail-closed scope recomputation (`use_existing_scopes=False`) and verify exact row-count readback across all tables.
+- **Cloudflare R2 Private Media Serving (`worker/mediaR2.ts`, EU `WEUR`):** Store all authenticated binary media (`/portraits/*`, `/artifacts/*`, `/sources/*`, `/photos/*`, `/places/*`, `/documents/*`, `/audio/*`) plus large member contribution uploads (up to **15 MB** via multipart `FormData`, avoiding D1 base64 bloat) in a private R2 bucket (`MEDIA_BUCKET`). Serve R2-first strictly **after** `authenticateRequest` and fail-closed D1 `isAssetPathAllowed`, supporting `HEAD`/`GET`, `Range`/`206`, `ETag`/`304`, `Cache-Control: private, max-age=300, stale-while-revalidate=86400`, `Vary: Cookie`, and transparent `env.ASSETS` fallback for unsynced objects. Sync with SHA-256 diff manifests (`sync_media_to_r2.py`, paced at `3.5 req/s` for Cloudflare's REST limit or AWS SigV4 S3 API) and verify `0` missing / `0` size mismatches.
+- **128 MB Cloudflare Worker Isolate RAM Guardrail:** Never cache unbounded response bodies or large archives in module globals. Bound in-isolate caches strictly (bounded ETag map + `≤ 4 MiB` byte-capped body cache) so concurrent requests never OOM a 128 MB Worker isolate.
+- **Exact Allowlist `PUBLIC_PWA_ASSET_MIMES` Non-HTML SPA-Fallback Guard:** When `not_found_handling: "single-page-application"` is enabled, **never** use prefix matching like `pathname.startsWith('/icons/')` — an unauthenticated `GET /icons/nonexistent.png` would fall back to `200 OK index.html` and get cached publicly! Replace prefix matching with an exact allowlist map (`PUBLIC_PWA_ASSET_MIMES`) + strict non-HTML MIME verification (`404`/`302` + `Cache-Control: no-store` on misses; `no-cache, must-revalidate` + `nosniff` on `/sw.js`), and apply the same non-HTML MIME guard on `/assets/*`.
+- **Lossless `/api/archive?mode=core` + Scoped On-Demand Routes (`-46.6%` gzip slimming):** Large compiled archives (`20+ MiB` raw / `3.7+ MiB` gzip) become the dominant boot bottleneck (~20× larger than initial JS+CSS). Slim initial boot losslessly in two steps:
+  1. **Lossless normalization:** Deduplicate `people[].events` that repeat top-level `events[]` down to event IDs (preserving person-only events losslessly), strip exact `base === *Nl/*En` triple-stored strings, and factor repeated verification-tier boilerplate.
+  2. **Core + Scoped On-Demand Routes (`/api/archive?mode=core`):** Skip scanning the multi-thousand-row `archive_sources` table on initial boot and defer full `sources`, `stories[].body`, `artifacts[].parsedText`, and film scripts to independently authorized on-demand routes (keeping materialized per-person source counts and search parity inside core).
+
+### 1.2 Cloudflare D1 Schema & Edge Authorization (`migrations/0001_init.sql`)
 - **`users`**: `email` (`PRIMARY KEY COLLATE NOCASE`), `name`, `greeting`, `relation`, `role` (`CHECK (role IN ('admin', 'member'))`), `allowed_trees` (JSON array of branch slugs — **hardening rule: default new rows to `'[]'`, never all trees**), `default_root_id`, `avatar_url`, `added_at`, `updated_at`, `last_login_at`.
 - **`audit_logs`**: `id` (`AUTOINCREMENT`), `at`, `email`, `name`, `method`, `detail`, `ip_country`, indexed on `at DESC`.
 - **`source_documents`**: `source_id` (`PRIMARY KEY`), `title`, `tree_scope` (comma-separated branch slugs), `original_url`, `app_path`, `onedrive_rel_path`, `mime_type`, `byte_size`, `sha256`, `downloaded_at`, `status` (default `'linked'`). Seeded idempotently via `INSERT OR REPLACE` (also prune deleted `source_id`s when sources are retired).
@@ -64,7 +80,7 @@ Tier 5: Private OneDrive / SharePoint Vault
   - **Fail-closed scope emission rule:** In `emit_worker_data.py`, never assign `ALL_SCOPES` as a fallback for unknown branches or unlinked artifacts — require explicit classification and fail compilation on unclassified physical files.
   - **Auth & D1-outage resilience:** `SESSION_TTL_S = 30 days`, `OTP_TTL_S = 900s`, `OAUTH_STATE_TTL_S = 600s`, `RESEND_COOLDOWN_MS = 30s`, `MAX_OTP_ATTEMPTS = 5`, IP rate-limit window `900s`. Persist member revocations independently in KV (`d1fallback:members_overlay`) and fail closed if current authorization cannot be verified.
 
-### 1.2 Private OneDrive / SharePoint Vault Sync (`export_to_onedrive.py`)
+### 1.3 Private OneDrive / SharePoint Vault Sync (`export_to_onedrive.py`)
 - **Clean branch folder topology:**
   ```text
   <vault>/
@@ -122,6 +138,7 @@ Raise `ValueError`/`RuntimeError` (never bare `assert`, which `python -O` strips
 4. **Zero-Aggregator gate:** `0` aggregator hostnames (`openarch`, `geneanet`) in `sources[].url`, `artifacts[].sourceUrl`, `footnotes[].url`, and `0` aggregator labels in `sources[].repository`.
 5. **Artifact classification:** Every artifact has a non-empty `category` in `VALID_CATEGORIES`.
 6. **Authoritative regression checks:** Pin critical verified lineage corrections (parent links, maiden names, divorce moves from `spouseIds` to `formerSpouseIds`, living status) so future wave merges can never silently regress solved facts.
+7. **100% Direct-Ancestor Biography Richness & Meta-Jargon Scrubbing Gate:** Audit all deceased direct ancestors (G2–G7) to ensure every biography meets the richness threshold (`≥ 300 chars` in both `bioNl` and `bioEn`, grounded strictly in verified sources) and scrub all internal research/process meta-jargon (`OCR`, `transcriptie`, `database`, wave/pipeline notes) across the entire compiled archive so readers experience museum-grade prose everywhere.
 
 ---
 
@@ -172,6 +189,9 @@ Raw percentages like `93.4%` imply false statistical precision to family readers
 | **P0** | Born after mother's death | `birthYear > mother.deathYear` | `-2.8` |
 | **P0** | Living person too old | `isLiving == True` and `birthYear < 1918` (use configurable rolling cutoff) | `-1.8` |
 | **P0** | Invalid / duplicate place | Duplicate `place.id` or `lat ∉ [-90, 90]` / `lng ∉ [-180, 180]` | `0` (hard error) |
+| **P0** | Post-death marriage event (`post_death_marriage == 0`) | `marriageYear <= deathYear` on every person's timeline (catches A2A parent-vs-child marriage leaks) | `0` (hard error) |
+| **P1** | Child marriage leaked onto parent (`child_marriage_leak_on_parent == 0`) | Strip parent IDs from children's marriage event `personIds` during compilation (A2A marriage exports include parents as participants) | `0` (build strip + assert) |
+| **P1** | Birth date stored as marriage (`birth_date_as_marriage == 0`) | `birthYear + 14 <= marriageYear` and `marriage.date != birthDate` | `0` (build strip + assert) |
 | **P1** | Implausible lifespan | `deathYear - birthYear > 108` | `-2.2` |
 | **P1** | Father age outlier | `13 <= age_father <= 14` or `79 <= age_father <= 85` | `-1.0` |
 | **P1** | Mother age outlier | `age_mother == 13` or `53 <= age_mother <= 56` | `-1.0` |

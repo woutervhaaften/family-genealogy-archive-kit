@@ -619,14 +619,14 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenArtifact(backedArtifact.id)}
-                className="group relative flex w-full items-center justify-center overflow-hidden rounded-xl bg-[#F2EFE8] text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1F514C]"
+                className="group relative flex h-[min(70vw,380px)] w-full items-center justify-center overflow-hidden rounded-xl bg-[#F2EFE8] text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1F514C]"
               >
                 <img
                   src={visual.url}
                   alt={visual.caption}
                   decoding="async"
                   onError={() => setImageFailed(true)}
-                  className={`max-h-[380px] w-full transition duration-500 group-hover:scale-[1.015] ${
+                  className={`h-full w-full transition duration-500 group-hover:scale-[1.015] ${
                     visual.kind === 'artifact'
                       ? 'object-contain p-2'
                       : visual.kind === 'portrait'
@@ -640,23 +640,23 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
                 </span>
               </button>
             ) : visual.kind === 'portrait' ? (
-              <div className="flex items-center justify-center rounded-xl bg-[#F4F1EA] px-4 py-5">
+              <div className="flex h-[min(68vw,320px)] w-full items-center justify-center rounded-xl bg-[#F4F1EA] px-4 py-4">
                 <img
                   src={visual.url}
                   alt={visual.caption}
                   decoding="async"
                   onError={() => setImageFailed(true)}
-                  className="max-h-[300px] w-auto max-w-full rounded-lg bg-white object-contain shadow-[0_8px_22px_rgba(28,25,20,0.12)] ring-4 ring-white"
+                  className="max-h-full max-w-full rounded-lg bg-white object-contain shadow-[0_8px_22px_rgba(28,25,20,0.12)] ring-4 ring-white"
                 />
               </div>
             ) : (
-              <div className="overflow-hidden rounded-xl bg-[#F2EFE8]">
+              <div className="flex h-[min(66vw,340px)] w-full items-center justify-center overflow-hidden rounded-xl bg-[#F2EFE8]">
                 <img
                   src={visual.url}
                   alt={visual.caption}
                   decoding="async"
                   onError={() => setImageFailed(true)}
-                  className={`max-h-[340px] w-full ${
+                  className={`h-full w-full ${
                     visual.kind === 'artifact'
                       ? 'object-contain p-2'
                       : 'object-cover object-center'

@@ -30,6 +30,9 @@ interface ArtifactsViewProps {
   artifacts: Artifact[];
   pdfDossiers?: PdfDossier[];
   sources?: SourceRecord[];
+  totalSources?: number;
+  sourceStatus?: 'idle' | 'loading' | 'error';
+  onEnsureAllSources?: () => void;
   peopleById: Map<string, Person>;
   onOpenArtifact: (id: string, list?: Artifact[]) => void;
   onSelectPerson?: (id: string) => void;
@@ -367,7 +370,7 @@ const yearBadge =
 
 /* Slim full-width grid templates shared between header and rows so every column aligns to the pixel */
 const ARTIFACT_INDEX_GRID =
-  'grid grid-cols-[56px_minmax(0,1fr)] sm:grid-cols-[60px_minmax(0,1fr)_150px_92px] md:grid-cols-[60px_118px_minmax(0,1fr)_155px_94px] lg:grid-cols-[62px_124px_minmax(0,1fr)_155px_165px_170px_98px] xl:grid-cols-[64px_132px_minmax(0,1fr)_180px_195px_215px_104px] items-center';
+  'grid grid-cols-[74px_minmax(0,1fr)] sm:grid-cols-[78px_minmax(0,1fr)_150px_92px] md:grid-cols-[78px_118px_minmax(0,1fr)_155px_94px] lg:grid-cols-[80px_124px_minmax(0,1fr)_155px_165px_170px_98px] xl:grid-cols-[84px_132px_minmax(0,1fr)_180px_195px_215px_104px] items-center';
 
 const SOURCE_INDEX_GRID =
   'grid grid-cols-[56px_minmax(0,1fr)] sm:grid-cols-[60px_minmax(0,1fr)_136px] md:grid-cols-[62px_minmax(0,1fr)_140px_165px_210px] lg:grid-cols-[62px_minmax(0,1fr)_175px_142px_175px_215px] xl:grid-cols-[64px_minmax(0,1fr)_235px_158px_215px_245px] items-start';
@@ -405,7 +408,7 @@ const PdfCard: React.FC<{
             loading="lazy"
             decoding="async"
             onError={() => setPreviewFailed(true)}
-            className="max-h-full max-w-full rounded-[2px] object-contain shadow-[0_4px_14px_rgba(28,25,20,0.16)] transition-transform duration-300 group-hover:scale-[1.02]"
+            className="h-full w-full rounded-[2px] object-contain drop-shadow-[0_4px_10px_rgba(28,25,20,0.16)] transition-transform duration-300 group-hover:scale-[1.02]"
           />
           <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-medium text-[#4C4840] tabular-nums ring-1 ring-black/5 backdrop-blur-sm">
             <span className="font-semibold text-[#8A3B32]">PDF</span> {size}
@@ -513,6 +516,9 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
   artifacts,
   pdfDossiers = NO_PDFS,
   sources = NO_SOURCES,
+  totalSources = sources.length,
+  sourceStatus = 'idle',
+  onEnsureAllSources,
   peopleById,
   onOpenArtifact,
   onSelectPerson,
@@ -533,15 +539,15 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
   const deferredQuery = useDeferredValue(query).trim().toLowerCase();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const stickyToolbarRef = useRef<HTMLDivElement | null>(null);
-  const [isXlViewport, setIsXlViewport] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth >= 1280 : true,
+  const [is2xlViewport, setIs2xlViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1536 : false,
   );
   const [stickyToolbarHeight, setStickyToolbarHeight] = useState(118);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
-    const mq = window.matchMedia('(min-width: 1280px)');
-    const sync = () => setIsXlViewport(mq.matches);
+    const mq = window.matchMedia('(min-width: 1536px)');
+    const sync = () => setIs2xlViewport(mq.matches);
     sync();
     mq.addEventListener('change', sync);
     return () => mq.removeEventListener('change', sync);
@@ -561,12 +567,17 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
     return () => ro.disconnect();
   }, [mode, indexView, Boolean(query.trim()), scope, category, branch, sourceType]);
 
-  const stickyToolbarTop = isXlViewport ? 64 : 104;
+  const stickyToolbarTop = is2xlViewport ? 64 : 104;
   const stickyHeaderTop = stickyToolbarTop + stickyToolbarHeight;
 
   const showsSources = mode === 'index' && indexView === 'sources';
   const showsPdfs = mode === 'pdfs';
   const showsArtifacts = !showsSources && !showsPdfs;
+
+  useEffect(() => {
+    if (mode === 'index') onEnsureAllSources?.();
+  }, [mode, indexView, onEnsureAllSources]);
+
   // Only artifacts have highlights; elsewhere that choice means plain chronological order.
   const effectiveSort: SortKey = !showsArtifacts && sort === 'curated' ? 'oldest' : sort;
 
@@ -813,14 +824,16 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
     : showsSources
     ? filteredSources.length
     : filteredArtifacts.length;
-  const totalCount = showsPdfs ? pdfDossiers.length : showsSources ? sources.length : artifacts.length;
+  const totalCount = showsPdfs ? pdfDossiers.length : showsSources ? totalSources : artifacts.length;
   const noun = showsPdfs
     ? t('PDF-dossiers', 'PDF dossiers')
     : showsSources
     ? t('bronnen', 'sources')
     : t('archiefstukken', 'artifacts');
 
-  const statusLine = hasFilters
+  const statusLine = showsSources && sourceStatus !== 'idle'
+    ? `${num(totalSources)} ${noun}`
+    : hasFilters
     ? `${num(resultCount)} ${t('van', 'of')} ${num(totalCount)} ${noun}`
     : showsPdfs
     ? `${num(totalCount)} ${t('historische PDF-dossiers', 'historical PDF dossiers')}`
@@ -854,7 +867,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
   ];
   const indexViews: { key: IndexView; label: string; count: number }[] = [
     { key: 'artifacts', label: t('Visuele archiefstukken', 'Visual artifacts'), count: artifacts.length },
-    { key: 'sources', label: t('Volledig bronnenregister', 'Full source register'), count: sources.length },
+    { key: 'sources', label: t('Volledig bronnenregister', 'Full source register'), count: totalSources },
   ];
 
   const colCountClass =
@@ -924,9 +937,9 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
       className="relative h-full w-full overflow-x-clip overflow-y-auto bg-[#F9F8F4] pb-32"
     >
       {/* Keeps top space clear of the floating header & mode switcher without adding scroll-container padding-top (which offsets position:sticky in Chromium) */}
-      <div className="h-[104px] shrink-0 xl:h-[64px]" aria-hidden="true" />
-      {/* Mode switcher: own row below the header until xl, where the header has room for it */}
-      <div className="fixed top-[58px] left-1/2 z-30 w-max -translate-x-1/2 xl:top-4">
+      <div className="h-[104px] shrink-0 2xl:h-[64px]" aria-hidden="true" />
+      {/* Mode switcher: own row below the header until 2xl, where the header has room for it */}
+      <div className="fixed top-[58px] left-1/2 z-30 w-max -translate-x-1/2 2xl:top-4">
         <div
           role="group"
           aria-label={t('Weergave', 'View')}
@@ -1163,7 +1176,18 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
         </div>
       </div>
 
-      {resultCount === 0 ? (
+      {showsSources && sourceStatus === 'error' ? (
+        <div role="alert" className="px-6 py-16 text-center">
+          <p>{t('Het bronnenregister kon niet worden geladen.', 'Could not load the source register.')}</p>
+          <button type="button" className="mt-3 underline" onClick={onEnsureAllSources}>
+            {t('Opnieuw proberen', 'Retry')}
+          </button>
+        </div>
+      ) : showsSources && sourceStatus === 'loading' ? (
+        <p role="status" className="px-6 py-16 text-center font-serif-editorial text-xl text-[#1C1A17]">
+          {t('Bronnenregister laden…', 'Loading source register…')}
+        </p>
+      ) : resultCount === 0 ? (
         <div className="mx-auto flex max-w-md flex-col items-center px-6 py-16 text-center">
           <p className="font-serif-editorial text-xl text-[#1C1A17]">
             {t(`Geen ${noun} gevonden`, `No ${noun} found`)}
@@ -1208,7 +1232,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                     alt=""
                     loading="lazy"
                     decoding="async"
-                    className="max-h-full max-w-full rounded-[2px] object-contain shadow-[0_4px_14px_rgba(28,25,20,0.16)] transition-transform duration-300 group-hover:scale-[1.03]"
+                    className="h-full w-full rounded-[2px] object-contain drop-shadow-[0_4px_10px_rgba(28,25,20,0.16)] transition-transform duration-300 group-hover:scale-[1.03]"
                   />
                   {scope === 'all' && isCurated(art) && (
                     <span className="absolute top-2 left-2 rounded-full bg-[#1F514C]/90 px-2 py-0.5 text-[10px] font-medium text-[#FAF8F3] backdrop-blur-sm">
@@ -1672,7 +1696,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
         </div>
       )}
 
-      {remaining > 0 && (
+      {remaining > 0 && (!showsSources || sourceStatus === 'idle') && (
         <div className="mt-8 flex flex-col items-center gap-3 px-4">
           <button type="button" onClick={() => showCount(visibleCount + pageSize)} className={primaryButton}>
             {t(

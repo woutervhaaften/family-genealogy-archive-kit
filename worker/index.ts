@@ -24,6 +24,9 @@ import {
   getArchiveConfig,
   getAssetScopesFromDb,
   getScopedArchiveFromDb,
+  getScopedArchiveResourceFromDb,
+  matchesArchiveEtag,
+  type ArchivePayloadMode,
   isAssetPathAllowed,
   updateArchiveConfigInDb,
   type UpdateArchiveConfigInput,
@@ -51,10 +54,12 @@ import {
   handleGetContributionAttachment,
   handleListMyContributions,
 } from './contributions';
+import { servePrivateMediaR2First } from './mediaR2';
 import type { ChatRequestBody } from './chatTypes';
 
 export interface Env {
   ASSETS: Fetcher;
+  MEDIA_BUCKET?: R2Bucket;
   AUTH_KV: KVNamespace;
   DB: D1Database;
   SESSION_SECRET: string;
@@ -510,7 +515,7 @@ async function upsertMember(
         now,
       )
       .run();
-    d1Ok = result.success !== false;
+    d1Ok = result.success;
   } catch (err) {
     console.error('upsertMember D1 write failed, saving to KV fallback:', err);
   }
@@ -538,7 +543,7 @@ async function deleteMember(env: Env, email: string): Promise<boolean> {
   let d1Ok = false;
   try {
     const result = await env.DB.prepare('DELETE FROM users WHERE LOWER(email) = ?').bind(norm).run();
-    d1Ok = result.success !== false;
+    d1Ok = result.success;
   } catch (err) {
     console.error('deleteMember D1 write failed, recording in KV fallback:', err);
   }
@@ -1928,6 +1933,48 @@ export default {
   },
 };
 
+const PUBLIC_PWA_ASSET_MIMES: Record<string, string> = {
+  '/manifest.webmanifest': 'application/manifest+json; charset=utf-8',
+  '/sw.js': 'application/javascript; charset=utf-8',
+  '/archivist-avatar.svg': 'image/svg+xml',
+  '/favicon.svg': 'image/svg+xml',
+  '/icons/icon-192.png': 'image/png',
+  '/icons/icon-512.png': 'image/png',
+  '/icons/icon-maskable-512.png': 'image/png',
+  '/icons/apple-touch-icon-180.png': 'image/png',
+};
+
+async function serveShellAsset(request: Request, assets: Fetcher, mime?: string): Promise<Response> {
+  const asset = await assets.fetch(request);
+  // Never label the SPA fallback as a script/icon or cache it as an immutable bundle.
+  if ((!asset.ok && asset.status !== 304) || /text\/html|application\/xhtml/i.test(asset.headers.get('content-type') || '')) {
+    return jsonResponse({ error: 'Not Found' }, 404);
+  }
+  const path = new URL(request.url).pathname;
+  const out = new Response(request.method === 'HEAD' ? null : asset.body, asset);
+  if (mime) out.headers.set('Content-Type', mime);
+  if (path === '/sw.js') out.headers.set('Service-Worker-Allowed', '/');
+  out.headers.set('Cache-Control', path === '/sw.js' ? 'no-cache, must-revalidate'
+    : path === '/manifest.webmanifest' ? 'public, max-age=3600'
+    : mime ? 'public, max-age=86400' : 'public, max-age=31536000, immutable');
+  out.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  return out;
+}
+
+function archiveResponse(json: string | null, etag: string, version: string): Response {
+  return new Response(json, {
+    status: json === null ? 304 : 200,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ETag: etag,
+      'Cache-Control': 'private, no-cache, must-revalidate',
+      Vary: 'Cookie',
+      'X-Robots-Tag': 'noindex, nofollow',
+      'X-Archive-Version': version,
+    },
+  });
+}
+
 async function handleRequest(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const { pathname } = url;
@@ -1939,7 +1986,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
   } catch {
     return jsonResponse({ error: 'Bad Request' }, 400);
   }
-  if (decodedPath.startsWith('/data/') || /%2f|%5c/i.test(pathname) || decodedPath.split('/').includes('..')) {
+  if (decodedPath.includes('//') || decodedPath.startsWith('/data/') || /%2f|%5c/i.test(pathname) || decodedPath.split('/').includes('..')) {
     return jsonResponse({ error: 'Forbidden' }, 403);
   }
 
@@ -1949,44 +1996,11 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       headers: { 'Content-Type': 'text/plain; charset=utf-8', 'X-Robots-Tag': 'noindex, nofollow' },
     });
   }
-  if ((request.method === 'GET' || request.method === 'HEAD') && pathname === '/manifest.webmanifest') {
-    const manRes = await env.ASSETS.fetch(request);
-    if (manRes.ok) {
-      const outMan = new Response(manRes.body, manRes);
-      outMan.headers.set('Content-Type', 'application/manifest+json; charset=utf-8');
-      outMan.headers.set('Cache-Control', 'public, max-age=3600');
-      outMan.headers.set('X-Robots-Tag', 'noindex, nofollow');
-      return outMan;
-    }
+  const publicMime = PUBLIC_PWA_ASSET_MIMES[pathname];
+  if (publicMime && (request.method === 'GET' || request.method === 'HEAD')) {
+    return serveShellAsset(request, env.ASSETS, publicMime);
   }
-  if ((request.method === 'GET' || request.method === 'HEAD') && pathname === '/sw.js') {
-    const swRes = await env.ASSETS.fetch(request);
-    if (swRes.ok) {
-      const outSw = new Response(swRes.body, swRes);
-      outSw.headers.set('Content-Type', 'application/javascript; charset=utf-8');
-      outSw.headers.set('Cache-Control', 'no-cache');
-      outSw.headers.set('Service-Worker-Allowed', '/');
-      outSw.headers.set('X-Robots-Tag', 'noindex, nofollow');
-      return outSw;
-    }
-  }
-  if (
-    (request.method === 'GET' || request.method === 'HEAD') &&
-    (pathname === '/favicon.svg' ||
-      pathname === '/favicon.ico' ||
-      pathname === '/favicon-32x32.png' ||
-      pathname === '/favicon-192x192.png' ||
-      pathname === '/apple-touch-icon.png' ||
-      (pathname.startsWith('/icons/') && !pathname.includes('..')))
-  ) {
-    const favRes = await env.ASSETS.fetch(request);
-    if (favRes.ok) {
-      const outFav = new Response(favRes.body, favRes);
-      outFav.headers.set('Cache-Control', 'public, max-age=86400');
-      outFav.headers.set('X-Robots-Tag', 'noindex, nofollow');
-      return outFav;
-    }
-  }
+  if (decodedPath.startsWith('/icons/')) return jsonResponse({ error: 'Not Found' }, 404);
 
   // 2b. Contribution attachment download (accessible to admins OR original uploader)
   if (pathname.startsWith('/api/admin/contributions/attachment/') && request.method === 'GET') {
@@ -1994,7 +2008,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     if (!authAtt) return jsonResponse({ error: 'Authentication required' }, 401);
     const attId = decodeURIComponent(pathname.slice('/api/admin/contributions/attachment/'.length)).trim();
     if (!attId || attId.length > 80) return jsonResponse({ error: 'Invalid attachment id' }, 400);
-    return handleGetContributionAttachment(env.DB, attId, authAtt.member);
+    return handleGetContributionAttachment(env.DB, attId, authAtt.member, env.MEDIA_BUCKET, request);
   }
 
   // 3. Admin API (Bearer token OR authenticated admin session + CSRF check)
@@ -2237,11 +2251,11 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     (readCookie(request, INVITE_UI_COOKIE) === '1' ||
       (request.headers.get('referer') || '').startsWith(`${url.origin}/uitnodiging/`))
   ) {
-    const pubAsset = await env.ASSETS.fetch(request);
-    const outPub = new Response(pubAsset.body, pubAsset);
-    outPub.headers.set('X-Robots-Tag', 'noindex, nofollow, noarchive');
-    outPub.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-    return outPub;
+    return serveShellAsset(request, env.ASSETS);
+  }
+
+  if (pathname === '/api/archivist/voice-live' && request.headers.get('Origin') !== url.origin) {
+    return jsonResponse({ error: 'Forbidden' }, 403);
   }
 
   // 5. STRICT AUTH GATE for every remaining route
@@ -2275,16 +2289,13 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     return new Response(null, { status: 302, headers });
   }
 
-  const loadArchive = () => getScopedArchiveFromDb(
-    env.DB,
-    auth.member.allowedTrees,
-    auth.member.role,
-    auth.member.defaultRootId,
-    async () => {
-      const response = await env.ASSETS.fetch(new Request(`${url.origin}/data/archive.json`));
-      if (!response.ok) throw new ArchiveStorageError('Static archive unavailable');
-      return response.json();
-    },
+  const staticArchive = async () => {
+    const response = await env.ASSETS.fetch(new Request(`${url.origin}/data/archive.json`));
+    if (!response.ok) throw new ArchiveStorageError('Static archive unavailable');
+    return response.json();
+  };
+  const loadArchive = (mode: ArchivePayloadMode = 'full') => getScopedArchiveFromDb(
+    env.DB, auth.member.allowedTrees, auth.member.role, auth.member.defaultRootId, mode, staticArchive,
   );
 
   // 6. Authenticated viewer identity endpoint (with role, allowedTrees, avatarUrl, analytics)
@@ -2321,7 +2332,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
   // 6c. Family Contributions Inbox & File Uploads (strictly scoped to allowedTrees)
   if (pathname === '/api/contributions/upload' && request.method === 'POST') {
     if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
-    return handleContributionUpload(env.DB, request, auth.member);
+    return handleContributionUpload(env.DB, request, auth.member, env.MEDIA_BUCKET);
   }
   if (pathname === '/api/contributions' && request.method === 'POST') {
     if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
@@ -2331,40 +2342,32 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     return handleListMyContributions(env.DB, auth.member.email);
   }
 
-  // 7. Server-side D1-backed filtered archive JSON endpoint (TRUE branch isolation + strong ETag/304!)
+  // Each wire representation and scoped subresource has a distinct strong validator.
   if (pathname === '/api/archive' && request.method === 'GET') {
-    const etagCheck = await checkScopedArchiveEtag(
-      env.DB,
-      auth.member.allowedTrees,
-      auth.member.role,
-      request.headers.get('if-none-match'),
-      auth.member.defaultRootId,
-    );
-    if (etagCheck.matched && etagCheck.etag) {
-      return new Response(null, {
-        status: 304,
-        headers: {
-          ETag: etagCheck.etag,
-          'Cache-Control': 'private, no-cache, must-revalidate',
-          Vary: 'Cookie',
-          'X-Robots-Tag': 'noindex, nofollow',
-          'X-Archive-Version': etagCheck.version,
-        },
-      });
+    const mode = url.searchParams.get('mode') ?? 'full';
+    if (mode !== 'full' && mode !== 'core') return jsonResponse({ error: 'Invalid archive mode' }, 400);
+    const condition = request.headers.get('if-none-match');
+    if (condition) {
+      const check = await checkScopedArchiveEtag(
+        env.DB, auth.member.allowedTrees, auth.member.role, condition, auth.member.defaultRootId, mode,
+      );
+      if (check.matched && check.etag) return archiveResponse(null, check.etag, check.version);
     }
+    const { json, etag, version } = await loadArchive(mode);
+    return archiveResponse(matchesArchiveEtag(condition, etag) ? null : json, etag, version);
+  }
 
-    const { json, etag, version } = await loadArchive();
-    return new Response(json, {
-      status: 200,
-      headers: {
-        'Content-Type': 'application/json; charset=utf-8',
-        ETag: etag,
-        'Cache-Control': 'private, no-cache, must-revalidate',
-        Vary: 'Cookie',
-        'X-Robots-Tag': 'noindex, nofollow',
-        'X-Archive-Version': version,
-      },
-    });
+  if (request.method === 'GET' && (pathname === '/api/archive/sources' || pathname === '/api/archive/films')) {
+    const resource = pathname === '/api/archive/sources' ? 'sources' : 'films';
+    const personId = resource === 'sources' ? (url.searchParams.get('personId') || '').trim() : '';
+    if (personId.length > 120) return jsonResponse({ error: 'Invalid personId' }, 400);
+    const condition = request.headers.get('if-none-match');
+    const result = await getScopedArchiveResourceFromDb(
+      env.DB, resource, auth.member.allowedTrees, auth.member.role, personId, condition, staticArchive,
+    );
+    if (!result) return jsonResponse({ error: 'Forbidden' }, 403);
+    const { json, etag, version } = result;
+    return archiveResponse(matchesArchiveEtag(condition, etag) ? null : json, etag, version);
   }
 
   // 8. Centralized D1 source_documents query (scoped to user's allowedTrees, with archive_sources fallback)
@@ -2408,7 +2411,6 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
   }
 
   if (pathname === '/api/archivist/voice-live' && request.method === 'GET') {
-    if (request.headers.get('Origin') !== url.origin) return jsonResponse({ error: 'Forbidden' }, 403);
     await logActivity(env.DB, {
       userEmail: auth.member.email,
       userName: auth.member.name,
@@ -2795,17 +2797,21 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     decodedPath.startsWith('/sources/') ||
     decodedPath.startsWith('/audio/');
 
-  if (auth.member.role !== 'admin' && isPrivateMediaPath) {
-    const scopesMap = await getAssetScopesFromDb(env.DB, undefined, async () => {
+  if (isPrivateMediaPath) {
+    // A static demo ACL may authorize static assets only. A bound bucket requires D1.
+    const scopesMap = await getAssetScopesFromDb(env.DB, undefined, env.MEDIA_BUCKET ? undefined : async () => {
       const response = await env.ASSETS.fetch(new Request(`${url.origin}/data/asset-scopes.json`));
       return response.ok ? await response.json() as Record<string, unknown> : {};
     });
     if (!isAssetPathAllowed(scopesMap, pathname, auth.member.allowedTrees)) {
       return jsonResponse({ error: 'Forbidden' }, 403);
     }
+    return servePrivateMediaR2First(request, pathname, env.MEDIA_BUCKET, env.ASSETS);
   }
 
-  // 10. Serve static SPA (including /persoon/:id deep links) & authorized private assets with strict privacy + cache headers
+  if (decodedPath.startsWith('/assets/')) return serveShellAsset(request, env.ASSETS);
+
+  // 10. Serve the authenticated SPA including /persoon/:id deep links.
   const isPersonDeepLink =
     (request.method === 'GET' || request.method === 'HEAD') &&
     (pathname.startsWith('/persoon/') || pathname.startsWith('/person/'));
@@ -2818,12 +2824,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
   out.headers.set('Referrer-Policy', 'no-referrer');
   out.headers.set('X-Frame-Options', 'SAMEORIGIN');
 
-  if (pathname.startsWith('/assets/')) {
-    out.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-  } else if (isPrivateMediaPath) {
-    out.headers.set('Cache-Control', 'private, max-age=300, stale-while-revalidate=86400');
-    out.headers.set('Vary', 'Cookie');
-  } else if ((out.headers.get('content-type') ?? '').includes('text/html')) {
+  if ((out.headers.get('content-type') ?? '').includes('text/html')) {
     out.headers.set('Cache-Control', 'private, no-cache');
     out.headers.set('Vary', 'Cookie');
   }

@@ -22,8 +22,15 @@
       "database_id": "REPLACE_WITH_YOUR_D1_ID"
     }
   ],
+  // Optional private storage. Apply worker/migrations/0007_r2_attachments.sql first.
+  // "r2_buckets": [
+  //   {
+  //     "binding": "MEDIA_BUCKET",
+  //     "bucket_name": "REPLACE_WITH_YOUR_R2_BUCKET"
+  //   }
+  // ],
   "vars": {
-    "ARCHIVE_TITLE": "Familiearchief Van der Meer & De Vries",
+    "ARCHIVE_TITLE": "Familie Van der Meer & De Vries",
     "MAIL_FROM": "Family Archive <archive@stamboom.example.com>",
     "MAIL_REPLY_TO": "archive@stamboom.example.com",
     "GOOGLE_CLIENT_ID": "REPLACE_WITH_YOUR_GOOGLE_OAUTH_CLIENT_ID.apps.googleusercontent.com"

@@ -72,7 +72,9 @@ Every screen progressively discloses evidence from quick glance to full primary-
 - Disable hover popovers on touch/narrow viewports to prevent sticky-tap traps.
 - Always attach an `AbortController` to PDF/preview fetches and call `URL.revokeObjectURL()` on unmount or target change.
 
-### Rijksmuseum-Grade Artifact Plate Gallery & Swipeable Lightbox
+### Rijksmuseum-Grade Artifact Plate Gallery, Uniform Filters & Sticky Registers
+- **Uniform `FilterDropdown` Across All Tabs:** Use one consistent, archival-styled `FilterDropdown` component across Tree, Artifacts, Timeline, Stories, Map, and Registers so filter ergonomics, keyboard navigation, and active-count pills feel cohesive everywhere.
+- **Sticky + Sortable Registers:** Tabular archival registers (people, events, sources, artifacts) use sticky column headers (`position: sticky; top: 0`) paired with deterministic multi-column sorting (name, year, branch, verification tier) for effortless scanning of thousands of records.
 - **Gallery (`ArtifactsView`):**
   - Display primary scans uncropped inside a warm linen mat (`aspect-[4/3.6] bg-[#F3EFE6]`) with `object-contain`, generous inner padding, and a soft print drop shadow.
   - Always use **2 columns on `< 640px`** (never 3 cramped columns), a single horizontally scrollable category chip row on mobile, year pill, and 2-line clamped serif title.
@@ -85,8 +87,9 @@ Every screen progressively discloses evidence from quick glance to full primary-
   - **Touch, Zoom & Click Suppression:** Support `<`/`>` buttons, `ArrowLeft`/`ArrowRight`/`Escape` keys, bottom thumbnail filmstrip, single-finger pan when zoomed, two-finger pinch zoom (anchored to finger midpoint, with bounded pan), and swipe navigation (`> 48px`, `|dx| > 1.2 * |dy|`, `< 1.5s`). Whenever drag exceeds `10px`, or a pinch/swipe occurs, set `suppressClickUntil = now + 450ms` so the browser's synthesized click never accidentally toggles zoom.
   - **Wheel & Accessibility:** Attach wheel-zoom with a native `{ passive: false }` listener (React's synthetic `onWheel` is passive and ignores `preventDefault()`), and give the lightbox proper `role="dialog"`, `aria-modal="true"`, focus trap, and focus restoration on close.
 
-### Timeline View
+### Timeline & Stories View (Cover Deduplication & Editorial Fallback Plates)
 - Combine Period and Branch filters with **AND** logic; a story matches if its own branch *or* any linked person's branch matches. Keep period/era boundaries identical across Timeline and Map via shared config.
+- **1-to-1 Story Cover Deduplication + Editorial Typographic Fallback Plates:** Track assigned cover URLs across the rendered story grid so **no two story cards recycle the same photograph**. When all candidate visuals are already claimed (or no verified photo exists), render a composed **editorial typographic fallback plate** (warm linen ground, subtle hairline frame, branch ink accent, serif date/monogram) rather than duplicating another story's image.
 - Resolve card visuals through a deterministic 6-tier fallback chain, always paired with a truthful caption:
   1. Linked primary scan or artifact thumbnail
   2. Verified (`status === 'verified'`) portrait of a linked person
@@ -95,7 +98,11 @@ Every screen progressively discloses evidence from quick glance to full primary-
   5. Place photograph linked to an involved person
   6. Branch setting image (captioned with the actual place/subject, never mislabelled with a bare branch name)
 
-### MapLibre GL JS v6 + OpenFreeMap WebGL Cartography
+### MapLibre GL JS v6 + OpenFreeMap WebGL Cartography (3D Globe & Prose Hover-Linking)
+- **3D Globe Default + Origins vs. International Stories Filter + Prose Person Hover-Linking:**
+  - Default the interactive map to **3D Globe projection** (with clean zoom transition to regional flat detail) so overseas, colonial, and cross-border migrations read naturally at global scale.
+  - Provide a dedicated **Origins vs. International Stories** filter separating core ancestral hometowns from international career/migration/wartime stories.
+  - Enable **prose person hover-linking** inside bilingual place essays so hovering or tapping a relative's name previews their card and jumps directly to their dossier without losing map context.
 - **Zero-Key Vector Setup:**
   - Bind Vite's emitted module worker explicitly before instantiating any map:
     ```ts
@@ -147,7 +154,13 @@ Compute deterministic Bayesian posterior scores (`0–100`) under the hood, but 
 - **Deduplication & cleanup:** Deduplicate merged people/sources/events via `Set`/`Map`, filter dangling IDs after branch filtering with `.filter(Boolean)`, and cancel in-flight fetches with `AbortController`.
 - **URL Sanitization (`safeHref`):** Restrict clickable links (especially in AI-generated responses or external citations) to root-relative paths (`/persoon/...`, `/sources/...`) or verified `https://` URLs, rejecting `javascript:`, `data:`, and control characters.
 
-### Mobile (`360–390px`) vs Desktop (`1440px`) Responsive Rules
+### Mobile (`360–390px`), Desktop (`1440px`), PWA Install & Perceived Speed Invariants
+- **CLS ≤ 0.005 & Font Discipline:** Reserve explicit aspect-ratio / height boxes (`h-60 sm:h-72`, fixed Story Reader hero frames) on every image and card so lazy decoding causes zero layout shift; drop unused font italics, include real `Newsreader 600` (avoiding faux-bold), and configure measured fallback font metrics.
+- **Network-Aware Prefetch:** Guard chunk prefetching against `navigator.connection.saveData` / `2g`; idle-prefetch only tiny high-frequency chunks (`CommandSearch`, `TimelineView`) on `4g`, hover/focus-prefetch secondary views, and **never** prefetch heavy map/geo bundles (`vendor-maplibre`, `vendor-geo`).
+- **PWA Mobile Install UX, `vite:preloadError` & Zero-Private-Data Offline `503` SW:**
+  - Ship a complete `manifest.webmanifest` (`display: "standalone"`, `dir`, `categories`, `display_override`, `prefer_related_applications: false`) with mobile install guidance.
+  - Register a single `sessionStorage`-guarded `vite:preloadError` reload handler in `main.tsx` so long-lived open PWA tabs recover cleanly across deployments.
+  - Serve `/sw.js` with `Cache-Control: no-cache, must-revalidate` and `X-Content-Type-Options: nosniff`. On network rejection only (never intercepting HTTP `401`/`302`/`500`), return a self-contained inline bilingual `NL`/`EN` **`503` offline page** with strict CSP, `Cache-Control: no-store`, and **zero cached private family data**.
 
 | Element | Mobile (`360–390px`) | Desktop (`1440px`) |
 |---|---|---|
@@ -183,6 +196,7 @@ Neutral /login (zero family names or branch data exposed)
 - **Neutral Login Screen:** `/login` uses generic archival branding and never leaks surnames, branch titles, or counts before authentication. Archive titles and `rootPresets` load only from the authenticated payload.
 - **Graph-Wide Filtering (`filterArchiveForTrees`):** Filter people by `allowedTrees`, then prune dependent stories, artifacts, places, and **dangling relationship IDs** (parents/spouses/children outside permitted trees), scope `rootPresets`, recalculate summary counts, and explicitly strip any inherited metadata fields rather than blindly object-spreading unfiltered parent objects.
 - **Fail-Closed Private Asset Proxy:** Block direct `/data/*` access outright. For non-admin sessions, every protected asset path must exist in `asset-scopes.json` with a non-empty intersection against the viewer's `allowedTrees`; missing or empty mappings return `403`.
+- **WhatsApp Personal Invite Links:** Admins generate personalized, tree-scoped invite links (pre-bound to `allowedTrees` and `default_root_id`) formatted for direct 1-tap WhatsApp sharing, pairing frictionless family onboarding with strict allowlist enforcement.
 - **D1 Quota Resilience:** Store memberships and source indexes in D1, backed by a KV overlay + protected admin roster so logins and permission updates survive D1 free-tier read/write limits.
 - **Post-Deploy Verification:** Always assert live HTTP codes after deploy: `200` on `/login`, and `302`/`401` (unauthenticated) on `/`, `/api/archive`, `/portraits/*`, `/places/*`, `/sources/*`, and `/assets/*`.
 
@@ -196,7 +210,8 @@ Embed an archive-grounded conversational assistant that respects the exact same 
 |---|---|
 | **Context Awareness** | Pass `selectedPersonId`, `lang`, viewer identity, and server-verified `allowedTrees` with each query. |
 | **Chat History** | Persist per-user conversations in D1 (e.g., last 30 threads, 60 messages/thread). Partition any browser `localStorage` cache **by authenticated viewer ID** so shared devices never leak threads across accounts. |
-| **Voice I/O** | Use browser `SpeechRecognition` with automatic fallback to `MediaRecorder` + server transcription. Output via language-aware speech synthesis with spoken-text cleanup (stripping markdown/citations) and optional hands-free follow-up listening. Request shorter, natural phrasing in voice mode. |
+| **Voice I/O & Gemini TTS Read-Aloud** | Use browser `SpeechRecognition` with automatic fallback to `MediaRecorder` + server transcription. Provide natural bilingual **Gemini TTS read-aloud** via authenticated `POST /api/archivist/tts` (with spoken-text markdown/citation cleanup and browser speech synthesis fallback) plus optional hands-free follow-up listening. Request shorter, natural phrasing in voice mode. |
 | **Visible Tool-Call Steps (SSE)** | Stream Server-Sent Events showing real server-orchestrated retrieval stages (running → completed, hit counts, elapsed ms) in a collapsible trace above the answer. |
 | **Strict Archive Grounding** | 1. Search permission-filtered compiled family graph (boosting exact name hits and `selectedPersonId`).<br>2. Query scoped D1 FTS5 document/transcript chunks ranked by BM25 (top ~7 chunks).<br>3. Rank linked stories, places, artifacts, and dossiers.<br>4. Cap assembled context (~22,000 chars) and return up to 8 deduplicated evidence chips. Surface FTS5 errors explicitly rather than silently reporting zero matches. |
 | **In-App Deep-Link Tokens** | Emit structured tokens in assistant answers (validated through `safeHref()`) that open the referenced person, artifact, or story film directly inside the app. |
+| **AI Archivist Write Tool & Admin Approval Inbox (1-Click Live D1 Apply)** | Allow authenticated family members (via chat tool call or contribution modal, supporting up to **15 MB** R2 photo/PDF uploads) to propose factual corrections, stories, or photos into a moderated D1 inbox. Verify `personId` against `archive_people` (`tree_scope === treeScope \|\| 'core'`) at **both** submission and live D1 apply; never persist status `'applied'` if the D1 patch fails; give admins a **1-click live D1 apply** workflow with full audit logging. |

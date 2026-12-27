@@ -51,6 +51,7 @@ export const PwaInstallBanner: React.FC<PwaInstallBannerProps> = ({
 
   const showFloatingNative =
     !suppressed &&
+    snapshot.isMobile &&
     !snapshot.standalone &&
     !snapshot.installed &&
     !snapshot.dismissed &&

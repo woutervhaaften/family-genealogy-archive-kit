@@ -4,6 +4,23 @@ import App from './App';
 import { LanguageProvider } from './utils/i18n';
 import './index.css';
 
+// Recover gracefully (at most once per tab session) if an open PWA tab tries to load
+// a stale lazy JS chunk hash after a new Cloudflare Workers deployment.
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    if (!window.navigator.onLine) return;
+    try {
+      const key = 'archive_vite_preload_reload_v1';
+      if (window.sessionStorage.getItem(key)) return;
+      window.sessionStorage.setItem(key, '1');
+      event.preventDefault();
+      window.location.reload();
+    } catch {
+      // If sessionStorage is unavailable, let AppErrorBoundary present a retry button.
+    }
+  });
+}
+
 class AppErrorBoundary extends React.Component<
   { children: React.ReactNode },
   { hasError: boolean; message: string }

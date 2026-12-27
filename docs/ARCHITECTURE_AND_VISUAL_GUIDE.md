@@ -63,7 +63,9 @@ A card shows a name, lifespan or compact dynamic age (`4 mnd` / `4 mo`, `31 jr` 
 
 The [person drawer](../src/components/PersonDrawer.tsx) counts unique source IDs to keep the **Bronnen (N)** tab stable while records load. Each `SourceCardSkeleton` reserves at least 152 px. After four seconds the drawer shows the available records even if the request is still pending.
 
-Resolve language from `?lang=`, saved preference, then Dutch. Update the document language. Resolve each localized field in order from requested language to generic text to alternate language to empty text. The fallback keeps a partial record readable. Release QA must still find missing translations, including SVG labels, dates, source captions, occupations and film controls.
+Fit the pedigree and its generation labels in the same paint. Aim for zero layout shift on initial fit and when opening Register. Keep the side-branch toggle at least 40 px high on phones and the recovery button at least 44 px high. The drawer and dossier accept numeric dates defensively. A present `gallery[].year` must be a string or the [validator](../scripts/probabilistic_validator.py) flags it as P2.
+
+Resolve language from `?lang=`, saved preference, then Dutch. Keep desktop controls stable across translations and offer NL/EN in the sticky story reader bar. Update the document language. Resolve each localized field in order from requested language to generic text to alternate language to empty text. The fallback keeps a partial record readable. Release QA must still find missing translations, including SVG labels, dates, source captions, occupations and film controls.
 
 ## 2. Four tree views and multi-partner geometry
 
@@ -143,7 +145,7 @@ A `curated` plate is an editorial selection. A `scan` is a verified source page 
 
 Reserve width and height or an aspect ratio before image decode, including for story covers and reader heroes. Measure cold loads in both languages against **`CLS <= 0.005`**. Mount each uncropped plate with `object-contain` on linen. Use two columns below 640 px, a single scrollable filter row, a year and a two-line title. Paginate in sets of 48. A filter change resets the page. Compute each facet's count with the other filters applied. Hand the lightbox the filtered sequence so Next cannot jump outside the selection.
 
-The [registers](../src/components/ArtifactsView.tsx) keep filters and sortable column headers sticky while the rows scroll. The [lightbox](../src/components/ArtifactLightbox.tsx) reads localized callout text from the record. Its fallback dictionary contains six synthetic examples and twenty generic document labels.
+The [registers](../src/components/ArtifactsView.tsx) keep search controls in place when switching from Gallery. Measure sticky headings before paint, reserve the source table with skeleton rows and format names with `personName(p, lang)`. The [lightbox](../src/components/ArtifactLightbox.tsx) reads localized callout text from the record. Its fallback dictionary contains six synthetic examples and twenty generic document labels.
 
 ### Keep the highlight on the evidence
 
@@ -167,6 +169,8 @@ Use arrow keys, filmstrip and Escape alongside touch controls. At fit scale, a h
 ## 5. Kaart · MapLibre GL JS v6 cartography
 
 [Places](../src/components/PlacesView.tsx) opens on the **3D globe** with a `3D | 2D` toggle for Mercator. The local Natural Earth atlas supplies a neutral background. Set `VITE_MAP_STYLE_BASE` to a directory serving `/positron` and `/liberty` styles for an optional OpenFreeMap-compatible tile service. Keep search terms and family labels local. Bind the Vite-emitted module worker before map construction.
+
+On phones, arrange map controls in two rows clear of the Archivist launcher. Check that the era menu opens above both rows and every pill measures at least 40 × 40 px without horizontal scrolling. Show tree zoom controls only on Tree.
 
 Origins and International filters use country and event data. A birthplace abroad can match both. Draw routes only between consecutive, visible stops named in a story. The drawer pre-indexes events by person in a `Map`, supports expandable location stories and links names to previews and records.
 
@@ -438,23 +442,27 @@ Strip nulls recursively after normalization while preserving `false`, zero, empt
 
 The [initial schema](../migrations/0001_init.sql) defaults to empty grants. Audit each media assignment against the intended access list. Test restricted and revoked members independently of administrators.
 
-### Cycle 3 performance and cache boundaries
+### Archive loading and cache boundaries
 
 [App.tsx](../src/App.tsx) starts with the smallest graph needed for browsing. The [Worker](../worker/index.ts) checks current grants on every request, including deferred reads and conditional requests.
 
 | Request | Scope and timing |
 |---|---|
-| `GET /api/archive?mode=core` | Return the scoped `core-v2` graph with configuration, source IDs, summaries and reading metrics. The `deferred` flags cover `sources`, `films`, `storyBodies` and `artifactTexts`. |
+| `GET /api/archive?mode=core` | Return the bilingual `core-v3` graph. Use `?mode=core&lang=nl` or `?mode=core&lang=en` for one language with summaries and reading metrics. The `deferred` flags cover `sources`, `films`, `storyBodies` and `artifactTexts`. |
 | `GET /api/archive/story/:id` | Load the story body and translations when `hasBody` indicates more text. The reader reserves at least 65vh while waiting. |
 | `GET /api/archive/artifact/:id` | Load transcription and OCR fields only for scans with `hasParsedText`. |
 | `GET /api/archive/sources` | Load the full authorized register on demand. Add `?personId=<id>` to fetch a dossier’s sources. Return `403` for a person outside the authorized graph. |
 | `GET /api/archive/films` | Load only permitted scripts and audio metadata when the [film player](../src/components/FilmPlayerModal.tsx) opens. The [branch catalog](../src/utils/branchFilmCatalog.ts) stays separate. |
 
-[archiveDb.ts](../worker/archiveDb.ts) compacts repeated events, exactly recoverable bilingual text and shared verification summaries. [archiveHydrate.ts](../src/utils/archiveHydrate.ts) reverses this lossless encoding, including person-only events. Full archives, including the static development demo, and `core-v1` already contain their text. Hover, focus and adjacent-item prefetch share requests with the reader and lightbox. A failed request can be retried. Refreshing the archive replaces the request maps and isolates late responses.
+[archiveDb.ts](../worker/archiveDb.ts) encodes inline events as IDs, `[id, patch]` deltas or complete records. [archiveHydrate.ts](../src/utils/archiveHydrate.ts) applies patches before deriving translated fields, expands `verificationFactorDict` indices and restores omitted empty lists and strings. In bilingual mode, `@nl` selects the Dutch field and `@@nl` represents literal `@nl`. Full archives and `core-v1` include their text. The reader and lightbox share retryable detail requests with prefetch in `core-v2` and `core-v3`.
+
+On the first language switch, compare both `X-Archive-Version` and `X-Archive-Scope`. Only a match permits `mergeArchiveLanguage()` to add translations while retaining hydrated sources, films, story bodies and transcriptions. Otherwise replace the snapshot and its request maps. The static demo already has both languages. Switching in either direction makes zero API calls.
+
+`refreshSeqRef` orders requests. A separate `refreshInFlightRef` counts overlapping refreshes so a language change waits for them to finish. An archive `401` takes precedence even from an older request. Expiry and logout immediately clear the archive, viewer, detail loaders, local chat caches and telemetry. Cache cleanup has a one-second limit. Replace the current history entry with `/login` and reload on a persisted `pageshow` to recheck access after BFCache restoration.
 
 Both detail routes fail closed. Authenticate and check current access to the requested record **before** evaluating `If-None-Match`. A signed-in viewer receives `403` for missing or unauthorized records, even with a matching validator. Only an authorized match can return `304`. Compare hydrated records and deferred collections with the full `GET /api/archive` for the same version and viewer. Test restricted accounts as well as administrators.
 
-Within the **128 MB** Worker budget, bound the ETag cache to 32 entries and the response cache to two bodies totaling 4 MiB. Keep core and full validators distinct by mode, archive version, sorted grants, role and default root. A matching `If-None-Match` allows `304` after authorization. Config changes and applied corrections bump the version.
+Within the **128 MB** Worker budget, bound the ETag cache to 32 entries and the response cache to two bodies totaling 4 MiB. Separate validators by mode, language, archive version, sorted grants, role and preferred root. Bump `ACL_PAYLOAD_REV` when scope or payload semantics change. Internal consumers call `getScopedArchiveDatasetFromDb` to avoid allocating a serialized response and cache entry. [BM25 search](../worker/chatSearch.ts) keeps normalized documents in a `WeakMap` keyed by the scoped archive so unused datasets can be collected. A matching `If-None-Match` allows `304` after authorization. Config changes and applied corrections bump the version.
 
 [Vite](../vite.config.ts) splits lazy views. Skip speculative downloads on slow connections or with Data Saver. Idle-prefetch only Command Search and Timeline on confirmed 4G. Hover or focus can fetch secondary views. **Never prefetch MapLibre or Geo.** For a stale chunk after deployment, [main.tsx](../src/main.tsx) handles `vite:preloadError` with one online reload per tab session, guarded by `sessionStorage`.
 

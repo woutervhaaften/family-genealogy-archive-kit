@@ -134,9 +134,9 @@ Compute deterministic Bayesian posterior scores (`0–100`) under the hood, but 
 - Title the expandable card **`Zekerheid`** / **`Confidence`** (avoid intimidating jargon like *Probabilistische zekerheid*).
 - Clicking expands the plain-language assessment summary, passed/failed verification factors (primary civil/church acts, independent archive corroboration, biological/chronological sanity), and explicit caveats (e.g., legal recognition, patronymic ambiguity). Pair with distinct verification badges separating primary evidence, family records, probable compilations, and unresolved links.
 
-### Supporting Exploration Surfaces
+### Supporting Exploration Surfaces & Master Family Essays
 - **Command Search (`Cmd/Ctrl+K`):** Autofocus modal with `Escape` dismissal returning bounded results grouped by People, Artifacts, Places, and Stories.
-- **Editorial Chronicle (`SummaryView`):** Chaptered narrative overview with sticky horizontal chapter pills on mobile, fixed left chapter rail + `660px` reading column on desktop, searchable source collections, and an explicit **Research Gaps** section.
+- **Editorial Chronicle (`SummaryView`) & Master Family Essays:** Chaptered narrative overview with sticky horizontal chapter pills on mobile, fixed left chapter rail + `660px` reading column on desktop, searchable source collections, and an explicit **Research Gaps** section. Author long-form **Master Family Essays** (`~1,200` words, structured with `### Heading` sections, zero em dashes, zero raw `**` markdown leaks, zero duplicate covers, and explicit multi-branch `"core"` scope safety when spanning multiple branches). Provide an **inline `NL | EN` language toggle** directly inside the `StoryReader` top bar so readers can switch languages mid-essay without leaving the story.
 
 ---
 
@@ -149,13 +149,17 @@ Compute deterministic Bayesian posterior scores (`0–100`) under the hood, but 
 - Centralize all UI labels, event types, categories, branch names, and tree tooltips in shared dictionaries so no hardcoded untranslated strings leak into SVG or canvas layers.
 
 ### Defensive React Patterns
-- **Null-safe collections everywhere:** Always guard optional arrays (`(person.events ?? []).map(...)`, `Array.isArray(val)`) because partial or branch-filtered archives legitimately omit empty arrays.
+- **Null-safe collections & primitive coercion everywhere:** Always guard optional arrays (`(person.events ?? []).map(...)`, `Array.isArray(val)`) because partial or branch-filtered archives legitimately omit empty arrays. Coerce union fields like `gallery[].year` defensively (`String(year ?? '')`, e.g., `photoYear()`) before calling `.split()` so a numeric year can never crash a gallery modal, and wrap the root tree in an `AppErrorBoundary` with a `>= 44px` touch-friendly reload button.
 - **O(1) lookups:** Precompute `useMemo(() => new Map(people.map(p => [p.id, p])), [people])` rather than linear `.find()` inside render loops.
 - **Deduplication & cleanup:** Deduplicate merged people/sources/events via `Set`/`Map`, filter dangling IDs after branch filtering with `.filter(Boolean)`, and cancel in-flight fetches with `AbortController`.
 - **URL Sanitization (`safeHref`):** Restrict clickable links (especially in AI-generated responses or external citations) to root-relative paths (`/persoon/...`, `/sources/...`) or verified `https://` URLs, rejecting `javascript:`, `data:`, and control characters.
 
-### Mobile (`360–390px`), Desktop (`1440px`), PWA Install & Perceived Speed Invariants
-- **CLS ≤ 0.005 & Font Discipline:** Reserve explicit aspect-ratio / height boxes (`h-60 sm:h-72`, fixed Story Reader hero frames) on every image and card so lazy decoding causes zero layout shift; drop unused font italics, include real `Newsreader 600` (avoiding faux-bold), and configure measured fallback font metrics.
+### Mobile (`360–390px`), Desktop (`1440px`), PWA Install, Perceived Speed & Hidden Mac Visual QA Gate
+- **CLS `<= 0.004` & Font Discipline:** Reserve explicit aspect-ratio / height boxes (`h-60 sm:h-72`, fixed Story Reader hero frames, stable desktop `NL ↔ EN` header widths, `0.000` Register/Pedigree CLS) on every image and card so lazy decoding and `NL ↔ EN` or tab switches cause virtually zero layout shift (`CLS <= 0.004`); drop unused font italics, include real `Newsreader 600` (avoiding faux-bold), and configure measured fallback font metrics.
+- **Hidden Mac Visual QA Gate Lessons (Mandatory Before Deploy):**
+  - Run automated off-screen real-browser smoke tests on BOTH mobile (`390×844`) and desktop (`1440×900`) opening real `PersonDrawer` / `PersonFullPage` views across featured photo galleries (catching numeric-field runtime crashes that static TypeScript misses).
+  - Verify **`100% >= 40×40px` mobile tap targets** across 3D Globe map pills, Pedigree side-branches buttons (`min-h-10`), Stories, and Registers, with **safe clearance from the floating AI-archivist orb** so bottom controls never collide.
+  - Scope tree zoom controls strictly to `activeTab === 'tree'` so they never float over other tabs.
 - **Network-Aware Prefetch:** Guard chunk prefetching against `navigator.connection.saveData` / `2g`; idle-prefetch only tiny high-frequency chunks (`CommandSearch`, `TimelineView`) on `4g`, hover/focus-prefetch secondary views, and **never** prefetch heavy map/geo bundles (`vendor-maplibre`, `vendor-geo`).
 - **PWA Mobile Install UX, `vite:preloadError` & Zero-Private-Data Offline `503` SW:**
   - Ship a complete `manifest.webmanifest` (`display: "standalone"`, `dir`, `categories`, `display_override`, `prefer_related_applications: false`) with mobile install guidance.

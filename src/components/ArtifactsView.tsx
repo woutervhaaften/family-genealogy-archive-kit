@@ -1,4 +1,4 @@
-import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -22,6 +22,7 @@ import {
 } from '../utils/i18n';
 import { safeExternalUrl, safeHref, safeLocalPath } from '../utils/safeUrl';
 import { FilterActiveChip, FilterDropdown, FilterDropdownOption } from './FilterDropdown';
+import { personName } from './PersonDrawer';
 import { HoverPreviewCard, PreviewTarget } from './chat/HoverPreviewCard';
 import { canPrefetch } from '../utils/archiveHydrate';
 import { useArchiveConfig } from '../utils/archiveConfig';
@@ -133,6 +134,13 @@ function normalizeBranch(
   return parseBranch(raw) ?? inferBranchFromLinkedPeople(linkedPersonIds, peopleById);
 }
 
+function linkedPersonNames(ids: string[], peopleById: Map<string, Person>, lang: Lang): string[] {
+  return ids
+    .map((id) => peopleById.get(id))
+    .filter((person): person is Person => !!person)
+    .map((person) => personName(person, lang));
+}
+
 /** Build floating HoverPreviewCard payload carrying scan image, year, repository, linked people & family relevance. */
 function buildArtifactPreviewTarget(
   art: Artifact,
@@ -140,9 +148,7 @@ function buildArtifactPreviewTarget(
   lang: Lang,
 ): PreviewTarget {
   const title = pickLang(lang, art.titleNl, art.titleEn, art.title);
-  const linkedNames = art.linkedPersonIds
-    .map((id) => peopleById.get(id)?.displayName)
-    .filter((n): n is string => Boolean(n));
+  const linkedNames = linkedPersonNames(art.linkedPersonIds, peopleById, lang);
   const peopleSnippet =
     linkedNames.length > 2
       ? `${linkedNames.slice(0, 2).join(', ')} +${linkedNames.length - 2}`
@@ -466,20 +472,20 @@ const PdfCard: React.FC<{
                   onClick={() => onSelectPerson(p.id)}
                   className="max-w-full max-sm:min-h-10 max-sm:min-w-10 truncate rounded-full bg-[#F4F1E9] px-2 py-0.5 text-[11px] text-[#5C5850] transition hover:bg-[#E9E4D8] hover:text-[#1C1A17] focus-visible:ring-2 focus-visible:ring-[#1F514C]/25 focus-visible:outline-none"
                 >
-                  {p.displayName}
+                  {personName(p, lang)}
                 </button>
               ) : (
                 <span
                   key={p.id}
                   className="max-w-full truncate rounded-full bg-[#F4F1E9] px-2 py-0.5 text-[11px] text-[#5C5850]"
                 >
-                  {p.displayName}
+                  {personName(p, lang)}
                 </span>
               ),
             )}
             {people.length > shownPeople.length && (
               <span
-                title={people.slice(shownPeople.length).map((p) => p.displayName).join(', ')}
+                title={people.slice(shownPeople.length).map((p) => personName(p, lang)).join(', ')}
                 className="text-[11px] text-[#7B756A] tabular-nums"
               >
                 +{people.length - shownPeople.length}
@@ -561,7 +567,8 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
     return () => mq.removeEventListener('change', sync);
   }, []);
 
-  useEffect(() => {
+  // Measure before the first index paint so the sticky column headings start in place.
+  useLayoutEffect(() => {
     const el = stickyToolbarRef.current;
     if (!el || mode !== 'index') return;
     const measure = () => {
@@ -579,6 +586,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
   const stickyHeaderTop = stickyToolbarTop + stickyToolbarHeight;
 
   const showsSources = mode === 'index' && indexView === 'sources';
+  const loadingSources = showsSources && sourceStatus === 'loading';
   const showsPdfs = mode === 'pdfs';
   const showsArtifacts = !showsSources && !showsPdfs;
 
@@ -622,7 +630,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
           a.archiveSource,
           place,
           localize(place, PLACE_NL, lang),
-          ...a.linkedPersonIds.map((id) => peopleById.get(id)?.displayName),
+          ...linkedPersonNames(a.linkedPersonIds, peopleById, lang),
         ]),
       };
       cache.set(a, row);
@@ -643,10 +651,10 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
           d.titleEn,
           d.year,
           d.archiveSource,
-          ...d.linkedPersonIds.map((id) => peopleById.get(id)?.displayName),
+          ...linkedPersonNames(d.linkedPersonIds, peopleById, lang),
         ]),
       })),
-    [pdfDossiers, peopleById],
+    [pdfDossiers, peopleById, lang],
   );
 
   const sourceRows = useMemo<FacetRow<SourceRecord>[]>(
@@ -711,8 +719,8 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
             lang,
           );
         } else if (key === 'people') {
-          const pa = a.linkedPersonIds.map((id) => peopleById.get(id)?.displayName).filter(Boolean).join(', ');
-          const pb = b.linkedPersonIds.map((id) => peopleById.get(id)?.displayName).filter(Boolean).join(', ');
+          const pa = linkedPersonNames(a.linkedPersonIds, peopleById, lang).join(', ');
+          const pb = linkedPersonNames(b.linkedPersonIds, peopleById, lang).join(', ');
           cmp = compareTextValues(pa, pb, dir, lang);
         } else if (key === 'archive') {
           cmp = compareTextValues(a.archiveSource || '', b.archiveSource || '', dir, lang);
@@ -844,7 +852,9 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
     ? t('bronnen', 'sources')
     : t('archiefstukken', 'artifacts');
 
-  const statusLine = showsSources && sourceStatus !== 'idle'
+  const statusLine = loadingSources
+    ? t('Bronnenregister laden…', 'Loading source register…')
+    : showsSources && sourceStatus === 'error'
     ? `${num(totalSources)} ${noun}`
     : hasFilters
     ? `${num(resultCount)} ${t('van', 'of')} ${num(totalCount)} ${noun}`
@@ -983,18 +993,192 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
       <div
         ref={stickyToolbarRef}
         style={mode === 'index' ? { top: `${stickyToolbarTop}px` } : undefined}
-        className={
+        className={`w-full pt-3 ${
           mode === 'index'
-            ? 'sticky z-20 mx-auto w-full max-w-none bg-[#F9F8F4]/95 px-4 pt-1 pb-3 backdrop-blur-md before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-[120px] before:bg-[#F9F8F4] sm:px-6 lg:px-8'
-            : 'mx-auto mb-4 max-w-[1380px] px-4 pt-3 sm:px-8 lg:px-12'
-        }
+            ? 'sticky z-20 bg-[#F9F8F4]/95 pb-3 backdrop-blur-md before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-[120px] before:bg-[#F9F8F4]'
+            : 'mb-4'
+        }`}
       >
-        {/* Register: which of the two registers the toolbar below works on */}
+        <div className="mx-auto max-w-[1380px] px-4 sm:px-8 lg:px-12">
+          {/* Source filters have their own options and mobile layout. Reset open
+              dropdowns when changing datasets while keeping the controlled query. */}
+          <div
+            key={showsSources ? 'sources' : 'artifacts'}
+            role="search"
+            className="grid grid-cols-2 gap-2 rounded-2xl border border-[#E6E0D5] bg-white/95 p-2 shadow-[0_2px_14px_rgba(28,25,20,0.04)] backdrop-blur-sm lg:flex lg:items-center"
+          >
+            {showsArtifacts && (
+              <div
+                role="group"
+                aria-label={t('Soort archiefstuk', 'Artifact type')}
+                className="col-span-2 inline-flex h-12 shrink-0 sm:h-9 items-center rounded-xl bg-[#F3EFE7] p-1"
+              >
+                {scopes.map((s) => {
+                  const active = scope === s.key;
+                  return (
+                    <button
+                      key={s.key}
+                      type="button"
+                      onClick={() => setScope(s.key)}
+                      aria-pressed={active}
+                      className={`inline-flex h-10 flex-1 sm:h-7 items-center justify-center gap-1 rounded-lg px-1 max-[380px]:flex-col max-[380px]:gap-0 sm:gap-1.5 sm:px-2 text-xs whitespace-nowrap transition focus-visible:ring-2 focus-visible:ring-[#1F514C]/30 focus-visible:outline-none lg:flex-none xl:px-3 ${
+                        active
+                          ? 'bg-white font-medium text-[#1C1A17] shadow-2xs'
+                          : 'text-[#6B665D] hover:text-[#1C1A17]'
+                      }`}
+                    >
+                      {s.label}
+                      <span className="text-[10px] font-normal text-[#7B756A] tabular-nums">
+                        {num(artifactResult.scopes.get(s.key) || 0)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {showsSources ? (
+              <FilterDropdown
+                label={t('Alle brontypen', 'All source types')}
+                ariaLabel={t('Brontype', 'Source type')}
+                panelTitle={t('Brontype', 'Source type')}
+                clearLabel={t('Alle', 'All')}
+                icon={<FolderOpen className="h-3.5 w-3.5" />}
+                options={sourceTypeDropdownOptions}
+                value={sourceType}
+                onChange={setSourceType}
+                formatCount={num}
+                className="col-span-2 max-sm:mb-2 lg:w-[220px]"
+              />
+            ) : (
+              <>
+                <FilterDropdown
+                  label={t('Alle categorieën', 'All categories')}
+                  ariaLabel={t('Categorie', 'Category')}
+                  panelTitle={t('Categorie', 'Category')}
+                  clearLabel={t('Alle', 'All')}
+                  icon={<FolderOpen className="h-3.5 w-3.5" />}
+                  options={categoryDropdownOptions}
+                  value={category}
+                  onChange={setCategory}
+                  formatCount={num}
+                  className="lg:max-w-[220px] lg:flex-1"
+                />
+                <FilterDropdown
+                  label={t('Alle takken', 'All branches')}
+                  ariaLabel={t('Familietak', 'Family branch')}
+                  panelTitle={t('Familietak', 'Family branch')}
+                  clearLabel={t('Alle', 'All')}
+                  icon={<GitBranch className="h-3.5 w-3.5" />}
+                  options={branchDropdownOptions}
+                  value={branch}
+                  onChange={setBranch}
+                  formatCount={num}
+                  className="lg:max-w-[230px] lg:flex-1"
+                  panelClassName="w-68 max-lg:right-0 max-lg:left-auto"
+                />
+              </>
+            )}
+            <FilterDropdown
+              label={t('Sorteer', 'Sort')}
+              ariaLabel={t('Sorteer', 'Sort')}
+              panelTitle={t('Sortering', 'Sort order')}
+              icon={<ArrowUpDown className="h-3.5 w-3.5" />}
+              options={sortDropdownOptions}
+              value={effectiveSort}
+              allValue={showsArtifacts ? 'curated' : 'oldest'}
+              onChange={(value) => {
+                setSort(value as SortKey);
+                setArtColSort(null);
+                setSrcColSort(null);
+              }}
+              align="right"
+              className={`lg:ml-auto lg:w-[162px] lg:shrink-0 xl:w-[172px] ${showsSources ? 'col-span-2' : ''}`}
+              panelClassName={showsSources ? 'w-52' : 'w-52 max-lg:left-0 max-lg:right-auto'}
+            />
+
+            <div className={`flex min-w-0 items-center gap-1 lg:shrink-0 ${showsSources ? 'col-span-2' : ''}`}>
+              {hasFilters && (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  title={t('Wis alle filters', 'Clear all filters')}
+                  aria-label={t('Reset: wis alle filters', 'Reset: clear all filters')}
+                  className="order-last inline-flex h-10 max-sm:min-w-10 justify-center shrink-0 sm:h-9 items-center gap-1.5 rounded-xl px-2.5 text-xs text-[#6B665D] transition hover:bg-[#F3EFE7] hover:text-[#1C1A17] focus-visible:ring-2 focus-visible:ring-[#1F514C]/30 focus-visible:outline-none lg:order-first"
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                  <span className="hidden sm:inline lg:hidden xl:inline">Reset</span>
+                </button>
+              )}
+              <div className="relative min-w-0 flex-1 lg:w-[150px] lg:flex-none xl:w-[230px]">
+                <Search
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#8C867B] ${query ? 'max-sm:hidden' : ''}`}
+                />
+                {/* 16px on mobile keeps iOS from zooming the page on focus */}
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={searchPlaceholder}
+                  aria-label={t(
+                    'Zoek op titel, jaar, persoon, plaats of archief',
+                    'Search by title, year, person, place, or archive',
+                  )}
+                  className="h-10 w-full rounded-xl sm:h-9 border border-[#E4DFD5] bg-[#FAF9F5] pr-2 pl-8.5 not-placeholder-shown:pr-10 max-sm:not-placeholder-shown:pl-2 sm:not-placeholder-shown:pr-9 text-[16px] text-[#1C1A17] transition placeholder:text-[13px] placeholder:text-[#7B756A] focus:border-[#1F514C] focus:bg-white focus:ring-2 focus:ring-[#1F514C]/15 focus:outline-none sm:text-xs sm:placeholder:text-xs"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => setQuery('')}
+                    aria-label={t('Wis zoekopdracht', 'Clear search')}
+                    className="absolute top-1/2 right-0 flex h-10 w-10 -translate-y-1/2 sm:right-1.5 sm:h-6 sm:w-6 items-center justify-center rounded-full text-[#7B756A] transition hover:bg-[#F2F0E9] hover:text-[#1C1A17]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Status line and active filters */}
+          <div className="mt-2 flex min-h-8 flex-wrap sm:min-h-6 items-center gap-x-3 gap-y-1.5 px-1">
+            <div aria-live="polite" className="min-h-8 text-xs text-[#7B756A] tabular-nums sm:min-h-0">
+              {statusLine}
+            </div>
+            {showsSources && sourceType !== ALL && (
+              <FilterActiveChip
+                label={sourceTypeLabel(sourceType, lang)}
+                removeLabel={removeLabel}
+                onRemove={() => setSourceType(ALL)}
+              />
+            )}
+            {!showsSources && category !== ALL && (
+              <FilterActiveChip
+                label={translateArtifactCategory(category, lang)}
+                removeLabel={removeLabel}
+                onRemove={() => setCategory(ALL)}
+              />
+            )}
+            {!showsSources && branch !== ALL && (
+              <FilterActiveChip
+                label={getBranchMeta(branch, lang).shortLabel}
+                dotColor={getBranchMeta(branch, lang).color}
+                removeLabel={removeLabel}
+                onRemove={() => setBranch(ALL)}
+              />
+            )}
+            {hasQuery && (
+              <FilterActiveChip label={`“${query.trim()}”`} removeLabel={removeLabel} onRemove={() => setQuery('')} />
+            )}
+          </div>
+        </div>
+        {/* Keep the shared search controls in place when opening the index. */}
         {mode === 'index' && (
           <div
             role="group"
             aria-label={t('Kies register', 'Choose index')}
-            className="mb-2.5 flex gap-5 border-b border-[#E6E0D5] sm:gap-7"
+            className="mx-4 mt-2 flex gap-5 border-b border-[#E6E0D5] sm:mx-6 sm:gap-7 lg:mx-8"
           >
             {indexViews.map((v) => {
               const active = indexView === v.key;
@@ -1004,189 +1188,18 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                   type="button"
                   onClick={() => switchView(() => setIndexView(v.key))}
                   aria-pressed={active}
-                  className={`-mb-px max-sm:min-h-10 border-b-2 pt-1 pb-2 text-left text-[13px] transition focus-visible:text-[#1F514C] focus-visible:outline-none ${
+                  className={`-mb-px max-sm:min-h-10 max-sm:flex-1 border-b-2 pt-1 pb-2 text-left text-[13px] transition focus-visible:text-[#1F514C] focus-visible:outline-none ${
                     active
                       ? 'border-[#1F514C] font-medium text-[#1C1A17]'
                       : 'border-transparent text-[#6B665D] hover:text-[#1C1A17]'
                   }`}
                 >
-                  {v.label} <span className="text-[11px] font-normal text-[#7B756A] tabular-nums">({num(v.count)})</span>
+                  {v.label} <span className="inline-block min-w-[7ch] text-[11px] font-normal text-[#7B756A] tabular-nums">({num(v.count)})</span>
                 </button>
               );
             })}
           </div>
         )}
-
-        {/* Filter toolbar: one row from lg, a compact two-column block below */}
-        <div
-          role="search"
-          className="grid grid-cols-2 gap-2 rounded-2xl border border-[#E6E0D5] bg-white/95 p-2 shadow-[0_2px_14px_rgba(28,25,20,0.04)] backdrop-blur-sm lg:flex lg:items-center"
-        >
-          {showsArtifacts && (
-            <div
-              role="group"
-              aria-label={t('Soort archiefstuk', 'Artifact type')}
-              className="col-span-2 inline-flex h-12 shrink-0 sm:h-9 items-center rounded-xl bg-[#F3EFE7] p-1"
-            >
-              {scopes.map((s) => {
-                const active = scope === s.key;
-                return (
-                  <button
-                    key={s.key}
-                    type="button"
-                    onClick={() => setScope(s.key)}
-                    aria-pressed={active}
-                    className={`inline-flex h-10 flex-1 sm:h-7 items-center justify-center gap-1 rounded-lg px-1 max-[380px]:flex-col max-[380px]:gap-0 sm:gap-1.5 sm:px-2 text-xs whitespace-nowrap transition focus-visible:ring-2 focus-visible:ring-[#1F514C]/30 focus-visible:outline-none lg:flex-none xl:px-3 ${
-                      active
-                        ? 'bg-white font-medium text-[#1C1A17] shadow-2xs'
-                        : 'text-[#6B665D] hover:text-[#1C1A17]'
-                    }`}
-                  >
-                    {s.label}
-                    <span className="text-[10px] font-normal text-[#7B756A] tabular-nums">
-                      {num(artifactResult.scopes.get(s.key) || 0)}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {showsSources ? (
-            <FilterDropdown
-              label={t('Alle brontypen', 'All source types')}
-              ariaLabel={t('Brontype', 'Source type')}
-              panelTitle={t('Brontype', 'Source type')}
-              clearLabel={t('Alle', 'All')}
-              icon={<FolderOpen className="h-3.5 w-3.5" />}
-              options={sourceTypeDropdownOptions}
-              value={sourceType}
-              onChange={setSourceType}
-              formatCount={num}
-              className="lg:w-[220px]"
-            />
-          ) : (
-            <>
-              <FilterDropdown
-                label={t('Alle categorieën', 'All categories')}
-                ariaLabel={t('Categorie', 'Category')}
-                panelTitle={t('Categorie', 'Category')}
-                clearLabel={t('Alle', 'All')}
-                icon={<FolderOpen className="h-3.5 w-3.5" />}
-                options={categoryDropdownOptions}
-                value={category}
-                onChange={setCategory}
-                formatCount={num}
-                className="lg:max-w-[220px] lg:flex-1"
-              />
-              <FilterDropdown
-                label={t('Alle takken', 'All branches')}
-                ariaLabel={t('Familietak', 'Family branch')}
-                panelTitle={t('Familietak', 'Family branch')}
-                clearLabel={t('Alle', 'All')}
-                icon={<GitBranch className="h-3.5 w-3.5" />}
-                options={branchDropdownOptions}
-                value={branch}
-                onChange={setBranch}
-                formatCount={num}
-                className="lg:max-w-[230px] lg:flex-1"
-                panelClassName="w-68 max-lg:right-0 max-lg:left-auto"
-              />
-            </>
-          )}
-          <FilterDropdown
-            label={t('Sorteer', 'Sort')}
-            ariaLabel={t('Sorteer', 'Sort')}
-            panelTitle={t('Sortering', 'Sort order')}
-            icon={<ArrowUpDown className="h-3.5 w-3.5" />}
-            options={sortDropdownOptions}
-            value={effectiveSort}
-            allValue={showsArtifacts ? 'curated' : 'oldest'}
-            onChange={(value) => {
-              setSort(value as SortKey);
-              setArtColSort(null);
-              setSrcColSort(null);
-            }}
-            align="right"
-            className="lg:w-[162px] lg:shrink-0 xl:w-[172px]"
-            panelClassName={showsSources ? 'w-52' : 'w-52 max-lg:left-0 max-lg:right-auto'}
-          />
-
-          <div className={`flex min-w-0 items-center gap-1 lg:ml-auto lg:shrink-0 ${showsSources ? 'col-span-2' : ''}`}>
-            {hasFilters && (
-              <button
-                type="button"
-                onClick={clearFilters}
-                title={t('Wis alle filters', 'Clear all filters')}
-                aria-label={t('Reset: wis alle filters', 'Reset: clear all filters')}
-                className="order-last inline-flex h-10 max-sm:min-w-10 justify-center shrink-0 sm:h-9 items-center gap-1.5 rounded-xl px-2.5 text-xs text-[#6B665D] transition hover:bg-[#F3EFE7] hover:text-[#1C1A17] focus-visible:ring-2 focus-visible:ring-[#1F514C]/30 focus-visible:outline-none lg:order-first"
-              >
-                <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                <span className="hidden sm:inline lg:hidden xl:inline">Reset</span>
-              </button>
-            )}
-            <div className="relative min-w-0 flex-1 lg:w-[150px] lg:flex-none xl:w-[230px]">
-              <Search
-                aria-hidden="true"
-                className={`pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#8C867B] ${query ? 'max-sm:hidden' : ''}`}
-              />
-              {/* 16px on mobile keeps iOS from zooming the page on focus */}
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={searchPlaceholder}
-                aria-label={t(
-                  'Zoek op titel, jaar, persoon, plaats of archief',
-                  'Search by title, year, person, place, or archive',
-                )}
-                className="h-10 w-full rounded-xl sm:h-9 border border-[#E4DFD5] bg-[#FAF9F5] pr-2 pl-8.5 not-placeholder-shown:pr-10 max-sm:not-placeholder-shown:pl-2 sm:not-placeholder-shown:pr-9 text-[16px] text-[#1C1A17] transition placeholder:text-[13px] placeholder:text-[#7B756A] focus:border-[#1F514C] focus:bg-white focus:ring-2 focus:ring-[#1F514C]/15 focus:outline-none sm:text-xs sm:placeholder:text-xs"
-              />
-              {query && (
-                <button
-                  type="button"
-                  onClick={() => setQuery('')}
-                  aria-label={t('Wis zoekopdracht', 'Clear search')}
-                  className="absolute top-1/2 right-0 flex h-10 w-10 -translate-y-1/2 sm:right-1.5 sm:h-6 sm:w-6 items-center justify-center rounded-full text-[#7B756A] transition hover:bg-[#F2F0E9] hover:text-[#1C1A17]"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Status line and active filters */}
-        <div className="mt-2 flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1.5 px-1">
-          <div aria-live="polite" className="text-xs text-[#7B756A] tabular-nums">
-            {statusLine}
-          </div>
-          {showsSources && sourceType !== ALL && (
-            <FilterActiveChip
-              label={sourceTypeLabel(sourceType, lang)}
-              removeLabel={removeLabel}
-              onRemove={() => setSourceType(ALL)}
-            />
-          )}
-          {!showsSources && category !== ALL && (
-            <FilterActiveChip
-              label={translateArtifactCategory(category, lang)}
-              removeLabel={removeLabel}
-              onRemove={() => setCategory(ALL)}
-            />
-          )}
-          {!showsSources && branch !== ALL && (
-            <FilterActiveChip
-              label={getBranchMeta(branch, lang).shortLabel}
-              dotColor={getBranchMeta(branch, lang).color}
-              removeLabel={removeLabel}
-              onRemove={() => setBranch(ALL)}
-            />
-          )}
-          {hasQuery && (
-            <FilterActiveChip label={`“${query.trim()}”`} removeLabel={removeLabel} onRemove={() => setQuery('')} />
-          )}
-        </div>
       </div>
 
       {showsSources && sourceStatus === 'error' ? (
@@ -1196,11 +1209,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
             {t('Opnieuw proberen', 'Retry')}
           </button>
         </div>
-      ) : showsSources && sourceStatus === 'loading' ? (
-        <p role="status" className="px-6 py-16 text-center font-serif-editorial text-xl text-[#1C1A17]">
-          {t('Bronnenregister laden…', 'Loading source register…')}
-        </p>
-      ) : resultCount === 0 ? (
+      ) : resultCount === 0 && !loadingSources ? (
         <div className="mx-auto flex max-w-md flex-col items-center px-6 py-16 text-center">
           <p className="font-serif-editorial text-xl text-[#1C1A17]">
             {t(`Geen ${noun} gevonden`, `No ${noun} found`)}
@@ -1298,7 +1307,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
         </div>
       ) : showsSources ? (
         /* Full-width slim-column source register with sticky sortable column headers */
-        <div className="mx-auto w-full max-w-none px-4 sm:px-6 lg:px-8">
+        <div key={indexView} className="mx-auto w-full max-w-none px-4 sm:px-6 lg:px-8">
           <div
             role="table"
             aria-label={t('Volledig bronnenregister', 'Full source register')}
@@ -1375,8 +1384,22 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                 </div>
               </div>
             </div>
-            <div role="rowgroup" className="divide-y divide-[#F0EDE6]">
-              {filteredSources.slice(0, visibleCount).map((s) => {
+            <div
+              role="rowgroup"
+              aria-busy={loadingSources}
+              className={`divide-y divide-[#F0EDE6] ${loadingSources ? 'min-h-[60vh]' : ''}`}
+            >
+              {loadingSources && Array.from({ length: 12 }, (_, i) => (
+                <div key={i} aria-hidden="true" className={`${SOURCE_INDEX_GRID} py-4 motion-safe:animate-pulse`}>
+                  <div className="mx-3 h-3 rounded bg-[#EDE9E0]" />
+                  <div className="mx-3 h-3 rounded bg-[#F3EFE7]" />
+                  <div className="mx-3 hidden h-3 rounded bg-[#F3EFE7] lg:block" />
+                  <div className="mx-3 hidden h-3 rounded bg-[#F3EFE7] sm:block" />
+                  <div className="mx-3 hidden h-3 rounded bg-[#F3EFE7] md:block" />
+                  <div className="mx-3 hidden h-3 rounded bg-[#F3EFE7] md:block" />
+                </div>
+              ))}
+              {!loadingSources && filteredSources.slice(0, visibleCount).map((s) => {
                 const holder = sourceHolder(s);
                 const scanArt = resolveScan(s);
                 const hasScan = Boolean(scanArt);
@@ -1513,7 +1536,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
         </div>
       ) : (
         /* Full-width slim-column visual artifact register with sticky sortable headers & HoverPreviewCard */
-        <div className="mx-auto w-full max-w-none px-4 sm:px-6 lg:px-8">
+        <div key={indexView} className="mx-auto w-full max-w-none px-4 sm:px-6 lg:px-8">
           <div
             role="table"
             aria-label={t('Visuele archiefstukken', 'Visual artifacts')}
@@ -1616,10 +1639,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                 const title = pickLang(lang, art.titleNl, art.titleEn, art.title);
                 const localizedDate = localizeArtifactDate(art.date, lang);
                 const curated = isCurated(art);
-                const names = art.linkedPersonIds
-                  .map((id) => peopleById.get(id)?.displayName)
-                  .filter(Boolean)
-                  .join(', ');
+                const names = linkedPersonNames(art.linkedPersonIds, peopleById, lang).join(', ');
                 return (
                   <HoverPreviewCard
                     key={art.id}

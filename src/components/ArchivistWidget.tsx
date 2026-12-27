@@ -2114,7 +2114,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
           aria-expanded={open}
           aria-label={lang === 'nl' ? `Vraag ${archivistName}` : `Ask ${archivistName}`}
           title={lang === 'nl' ? `Vraag ${archivistName}` : `Ask ${archivistName}`}
-          className={`fixed z-40 ${launcherPosition} group flex h-11 w-11 items-center justify-center gap-2.5 sm:h-auto sm:w-auto sm:justify-start sm:pl-1.5 sm:pr-4 sm:py-1.5 rounded-full bg-[#1B1917] text-[#FAF8F3] shadow-[0_10px_28px_rgba(27,25,23,0.34)] hover:bg-[#272421] hover:shadow-[0_14px_34px_rgba(27,25,23,0.42)] active:scale-[0.98] transition-all duration-200 border border-white/10`}
+          className={`fixed z-40 ${launcherPosition} group flex h-11 w-11 items-center justify-center gap-2.5 sm:h-auto sm:w-auto sm:min-w-[196px] sm:justify-start sm:pl-1.5 sm:pr-4 sm:py-1.5 rounded-full bg-[#1B1917] text-[#FAF8F3] shadow-[0_10px_28px_rgba(27,25,23,0.34)] hover:bg-[#272421] hover:shadow-[0_14px_34px_rgba(27,25,23,0.42)] active:scale-[0.98] transition-all duration-200 border border-white/10`}
         >
           <span className="relative flex shrink-0">
             <img

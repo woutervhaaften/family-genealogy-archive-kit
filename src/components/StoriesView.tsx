@@ -449,7 +449,7 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
   onSelectPerson,
   onOpenArtifact,
 }) => {
-  const { lang, t } = useLanguage();
+  const { lang, setLang, t } = useLanguage();
   const { getBranchMeta } = useArchiveConfig();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [imageFailed, setImageFailed] = useState(false);
@@ -532,16 +532,37 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
     >
       {/* Serene Sticky Reading Bar */}
       <div className="sticky top-0 z-20 border-b border-[#E6E2D8] bg-[#FAF8F3]/95 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-4xl items-center justify-between gap-3 px-4 sm:px-8">
+        <div className="mx-auto flex h-14 max-w-4xl items-center justify-between gap-1 px-2 sm:gap-3 sm:px-8">
           <button
             onClick={onClose}
-            className="inline-flex min-h-10 items-center gap-2 rounded-full px-2.5 text-xs font-medium text-[#4C4840] transition hover:bg-[#EFECE4] hover:text-[#1C1A17] sm:text-[13px]"
+            aria-label={t('Alle verhalen', 'All stories')}
+            className="inline-flex min-h-10 min-w-10 items-center justify-center gap-2 rounded-full px-2.5 text-xs font-medium text-[#4C4840] transition hover:bg-[#EFECE4] hover:text-[#1C1A17] sm:text-[13px]"
           >
             <ArrowLeft className="h-4 w-4 shrink-0" />
-            <span>{t('Alle verhalen', 'All stories')}</span>
+            <span className="hidden min-[380px]:inline">{t('Alle verhalen', 'All stories')}</span>
           </button>
 
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+            <div
+              role="group"
+              aria-label={t('Taalkeuze', 'Language')}
+              className="inline-flex rounded-full border border-[#E6E2D8] bg-white p-0.5 text-[11px] font-semibold"
+            >
+              {(['nl', 'en'] as const).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  lang={code}
+                  aria-pressed={lang === code}
+                  onClick={() => setLang(code)}
+                  className={`min-h-10 min-w-10 rounded-full transition ${
+                    lang === code ? 'bg-[#1C1A17] text-[#FAF9F5]' : 'text-[#6B665D] hover:bg-[#EFECE4]'
+                  }`}
+                >
+                  {code.toUpperCase()}
+                </button>
+              ))}
+            </div>
             {totalCount > 1 && positionIndex >= 0 && (
               <span className="hidden pr-1.5 text-[11px] font-medium text-[#6B665D] tabular-nums sm:inline">
                 {positionIndex + 1} / {totalCount}

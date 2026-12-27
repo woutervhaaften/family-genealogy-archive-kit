@@ -22,13 +22,15 @@ import {
   ArchiveStorageError,
   checkScopedArchiveEtag,
   getArchiveConfig,
+  getArchiveReadContext,
   getAssetScopesFromDb,
+  getScopedArchiveDatasetFromDb,
   getScopedArchiveFromDb,
   getScopedArchiveResourceFromDb,
   getScopedArtifactDetailFromDb,
   getScopedStoryDetailFromDb,
   matchesArchiveEtag,
-  type ArchivePayloadMode,
+  type ArchiveReadContext,
   isAssetPathAllowed,
   updateArchiveConfigInDb,
   type UpdateArchiveConfigInput,
@@ -412,7 +414,9 @@ async function getMembers(env: Env): Promise<FamilyMember[]> {
   });
 }
 
-async function findMember(env: Env, email: unknown, knownOverlay?: MemberOverlayStore): Promise<FamilyMember | null> {
+async function findMember(
+  env: Env, email: unknown, knownOverlay?: MemberOverlayStore, knownConfig?: ArchiveSiteConfig,
+): Promise<FamilyMember | null> {
   if (typeof email !== 'string') return null;
   const norm = email.trim().toLowerCase();
   if (!norm) return null;
@@ -427,7 +431,7 @@ async function findMember(env: Env, email: unknown, knownOverlay?: MemberOverlay
   }
   const admins = getProtectedAdminEmails(env);
   if (overlay.deletes.includes(norm) && !admins.has(norm)) return null;
-  const config = await getArchiveConfig(env.DB);
+  const config = knownConfig ?? await getArchiveConfig(env.DB);
   try {
     const row = await env.DB.prepare(
       `SELECT email, name, greeting, relation, role, allowed_trees, default_root_id, avatar_url, added_at, updated_at, last_login_at
@@ -634,7 +638,8 @@ async function createSessionCookie(env: Env, email: string, method: SessionPaylo
 async function authenticateRequest(
   env: Env,
   req: Request,
-): Promise<{ session: SessionPayload; member: FamilyMember } | null> {
+  archiveRead = false,
+): Promise<{ session: SessionPayload; member: FamilyMember; archiveContext?: ArchiveReadContext } | null> {
   if (!env.SESSION_SECRET) return null;
   const token = readCookie(req, SESSION_COOKIE);
   if (!token) return null;
@@ -643,9 +648,11 @@ async function authenticateRequest(
   if (typeof payload.exp !== 'number' || payload.exp <= Math.floor(Date.now() / 1000)) return null;
   const rawEmail = typeof payload.email === 'string' ? payload.email : typeof payload.sub === 'string' ? payload.sub : null;
   if (!rawEmail) return null;
-  const member = await findMember(env, rawEmail);
+  const archiveContext = archiveRead ? await getArchiveReadContext(env.DB) : undefined;
+  const member = await findMember(env, rawEmail, undefined, archiveContext?.config);
   if (!member) return null;
   return {
+    archiveContext,
     session: {
       email: member.email,
       method: payload.method === 'google' || payload.method === 'email_code' || payload.method === 'email_link' ? payload.method : 'google',
@@ -1963,16 +1970,17 @@ async function serveShellAsset(request: Request, assets: Fetcher, mime?: string)
   return out;
 }
 
-function archiveResponse(json: string | null, etag: string, version: string): Response {
+function archiveResponse(json: string | null, etag: string | null, version: string, scopeFingerprint?: string): Response {
   return new Response(json, {
     status: json === null ? 304 : 200,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      ETag: etag,
-      'Cache-Control': 'private, no-cache, must-revalidate',
+      ...(etag ? { ETag: etag } : {}),
+      'Cache-Control': etag ? 'private, no-cache, must-revalidate' : 'private, no-store',
       Vary: 'Cookie',
       'X-Robots-Tag': 'noindex, nofollow',
       'X-Archive-Version': version,
+      ...(scopeFingerprint ? { 'X-Archive-Scope': scopeFingerprint } : {}),
     },
   });
 }
@@ -2268,7 +2276,8 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
   }
 
   // 5. STRICT AUTH GATE for every remaining route
-  const auth = await authenticateRequest(env, request);
+  const archiveRead = pathname === '/api/archive' && request.method === 'GET';
+  const auth = await authenticateRequest(env, request, archiveRead);
   if (!auth) {
     if (
       pathname.startsWith('/api/') ||
@@ -2303,8 +2312,8 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     if (!response.ok) throw new ArchiveStorageError('Static archive unavailable');
     return response.json();
   };
-  const loadArchive = (mode: ArchivePayloadMode = 'full') => getScopedArchiveFromDb(
-    env.DB, auth.member.allowedTrees, auth.member.role, auth.member.defaultRootId, mode, staticArchive,
+  const loadArchiveDataset = () => getScopedArchiveDatasetFromDb(
+    env.DB, auth.member.allowedTrees, auth.member.role, auth.member.defaultRootId, staticArchive,
   );
 
   // 6. Authenticated viewer identity endpoint (with role, allowedTrees, avatarUrl, analytics)
@@ -2352,18 +2361,27 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
   }
 
   // Each wire representation and scoped subresource has a distinct strong validator.
-  if (pathname === '/api/archive' && request.method === 'GET') {
+  if (archiveRead) {
     const mode = url.searchParams.get('mode') ?? 'full';
     if (mode !== 'full' && mode !== 'core') return jsonResponse({ error: 'Invalid archive mode' }, 400);
-    const condition = request.headers.get('if-none-match');
-    if (condition) {
-      const check = await checkScopedArchiveEtag(
-        env.DB, auth.member.allowedTrees, auth.member.role, condition, auth.member.defaultRootId, mode,
-      );
-      if (check.matched && check.etag) return archiveResponse(null, check.etag, check.version);
+    const rawLang = mode === 'core' ? url.searchParams.get('lang') : null;
+    if (rawLang !== null && rawLang !== 'nl' && rawLang !== 'en') {
+      return jsonResponse({ error: 'Invalid archive lang' }, 400);
     }
-    const { json, etag, version } = await loadArchive(mode);
-    return archiveResponse(matchesArchiveEtag(condition, etag) ? null : json, etag, version);
+    const lang = rawLang ?? 'both';
+    const condition = request.headers.get('if-none-match');
+    const { allowedTrees, role, defaultRootId } = auth.member;
+    if (condition && !auth.archiveContext?.noStore) {
+      const check = await checkScopedArchiveEtag(
+        env.DB, allowedTrees, role, condition, defaultRootId, mode, lang, auth.archiveContext,
+      );
+      if (check.matched) return archiveResponse(null, check.etag, check.version, check.scopeFingerprint);
+    }
+    const { json, etag, version, scopeFingerprint } = await getScopedArchiveFromDb(
+      env.DB, allowedTrees, role, defaultRootId, mode, lang, staticArchive, auth.archiveContext,
+    );
+    const matched = etag !== null && matchesArchiveEtag(condition, etag);
+    return archiveResponse(matched ? null : json, etag, version, scopeFingerprint);
   }
 
   if (detailRoute) {
@@ -2420,7 +2438,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       return jsonResponse({ count: rows.length, sources: rows });
     } catch (err) {
       console.error('/api/sources D1 read fallback:', err);
-      const { dataset } = await loadArchive();
+      const { dataset } = await loadArchiveDataset();
       return jsonResponse({ count: (dataset.sources ?? []).length, sources: dataset.sources ?? [] });
     }
   }
@@ -2446,7 +2464,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       country: request.headers.get('cf-ipcountry') ?? '',
       userAgent: request.headers.get('user-agent') ?? '',
     });
-    const { dataset: filtered } = await loadArchive();
+    const { dataset: filtered } = await loadArchiveDataset();
     return handleVoiceLiveWebSocket({
       request,
       url,
@@ -2725,7 +2743,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     });
 
     // Strictly load the D1 archive scoped to the signed-in viewer's allowedTrees ONCE before any tool runs
-    const { dataset: filtered } = await loadArchive();
+    const { dataset: filtered } = await loadArchiveDataset();
 
     const runEngine = (emit: (eventName: string, data: Record<string, unknown>) => Promise<void>) =>
       runAgenticChat({

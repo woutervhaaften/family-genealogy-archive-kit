@@ -98,9 +98,10 @@ Never integrate downloaded archival scans, newspaper clippings, historical engra
 - Verify true binary magic bytes (`\xff\xd8\xff` JPEG, `\x89PNG\r\n\x1a\n` PNG, `RIFF....WEBP` WebP, `%PDF-` PDF) — never trust HTTP `Content-Type` alone.
 - Open every raster image with Pillow and call **`img.load()`** (not just `Image.open()`, which is lazy) to catch truncated JPEGs and corrupt scans that pass header checks.
 
-### Gate 2 — Exact & Content Deduplication
-- Compute **MD5/SHA-256 byte hashes** of every candidate file against all existing files in `public/artifacts/` and `public/sources/scans/` to block exact byte duplicates across iterative research waves.
-- Reject known institutional placeholder images (e.g., *"Digitalisering volgt nog"*, *"Geen afbeelding beschikbaar"*, blank microfilm frames) via a maintained blocklist of placeholder hashes / perceptual hashes.
+### Gate 2 — Exact, Re-Encoding & Coloured-Duplicate Deduplication
+- Compute **MD5 and SHA-256 byte hashes** of every candidate file against all existing files in `public/artifacts/`, `public/portraits/`, and `public/sources/scans/` to block exact byte duplicates across iterative research waves.
+- Screen against **re-encoded or hand-tinted duplicates** of the same composition (different byte hashes, identical photograph/postcard framing — e.g., a coloured printing of an earlier monochrome print): keep only the earlier or crisper master print.
+- Reject known institutional placeholder images (e.g., *"Digitalisering volgt nog"*, *"Geen afbeelding beschikbaar"*, blank microfilm frames) via a maintained blocklist of placeholder hashes / perceptual hashes, and verify per-collection copyright carve-outs on institutional photo banks (e.g., excluding private collections carved out of a general CC BY-SA 4.0 grant).
 
 ### Gate 3 — Newspaper Front-Page Masthead & Wrong-Crop Trap Check
 - Digital newspaper resolvers (Delpher, regional `courant.nu` archives) frequently return **page 1 (the front-page masthead)** when queried by issue URN instead of article/page URN.

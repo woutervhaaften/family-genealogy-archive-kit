@@ -124,6 +124,9 @@ export interface ArchiveSiteConfig {
 
 export type ArchivePayloadMode = 'full' | 'core';
 
+type ArchiveWireLang = 'both' | 'nl' | 'en';
+type VerificationSummary = { summaryNl?: string; summaryEn?: string };
+
 export interface ScopedArchiveResult {
   dataset: FilteredArchive & {
     meta?: Record<string, unknown>;
@@ -136,13 +139,17 @@ export interface ScopedArchiveResult {
     filmAudioManifest?: Record<string, unknown>;
     config: ArchiveSiteConfig;
     wireFormat?: typeof CORE_WIRE.wireFormat;
-    deferred?: typeof CORE_WIRE.deferred;
-    verificationSummaries?: Record<string, { summaryNl: string; summaryEn: string }>;
+    wireLang?: ArchiveWireLang;
+    verificationFactorDict?: Record<string, unknown>[];
+    deferred?: typeof CORE_WIRE.deferred & { altLang?: 'nl' | 'en' };
+    verificationSummaries?: Record<string, VerificationSummary>;
     personEventsDict?: Record<string, Record<string, unknown>>;
   };
   json: string;
-  etag: string;
+  etag: string | null;
   version: string;
+  scopeFingerprint: string;
+  noStore: boolean;
 }
 
 export interface ContributionPatchInput {
@@ -165,8 +172,8 @@ export interface ContributionPatchResult {
 // ---------------------------------------------------------------------------
 
 const GENERIC_FALLBACK_SITE: ArchiveSiteMeta = {
-  titleNl: 'Familiearchief',
-  titleEn: 'Family Archive',
+  titleNl: 'Familie Van der Meer & De Vries',
+  titleEn: 'Van der Meer & De Vries Family Archive',
   shortTitleNl: 'Stamboom',
   shortTitleEn: 'Family Tree',
   subtitleNl: '',
@@ -210,6 +217,8 @@ const GENERIC_FALLBACK_CONFIG: ArchiveSiteConfig = {
 //   (b) a strictly byte-capped body cache (<= 4 MiB total, <= 2 entries) so large
 //       full-tree ~22 MiB payloads are NEVER pinned in Worker isolate RAM.
 
+// Bump when ACLs or payload semantics change independently of the D1 version.
+const ACL_PAYLOAD_REV = 'r1';
 const MAX_SCOPED_CACHE_ENTRIES = 2;
 const MAX_SCOPED_CACHE_BYTES = 4 * 1024 * 1024;
 const MAX_ETAG_CACHE_ENTRIES = 32;
@@ -296,33 +305,57 @@ function buildScopedCacheKey(
   allowedTrees: string[],
   role: string,
   preferredRootId?: string | null,
-  mode: ArchivePayloadMode | 'sources' | 'films' | 'story' | 'artifact' = 'full',
+  mode: ArchivePayloadMode = 'full',
+  lang: ArchiveWireLang = 'both',
 ) {
   const sortedScopes = [...normalizeTreeScopes(allowedTrees, config)].sort();
   const safeRole = role === 'admin' ? 'admin' : 'member';
-  const rootKey = preferredRootId ? preferredRootId.trim() : '';
+  const scopeKey = JSON.stringify([ACL_PAYLOAD_REV, sortedScopes, safeRole, preferredRootId || '']);
   const format = mode === 'core' ? CORE_WIRE.wireFormat : mode;
   return {
     sortedScopes,
-    cacheKey: JSON.stringify([version, sortedScopes, safeRole, rootKey, format]),
-    prefix: mode === 'core' || mode === 'story' || mode === 'artifact' ? format + '-' : '',
+    scopeKey,
+    cacheKey: JSON.stringify([version, scopeKey, format, mode === 'core' ? lang : 'both']),
+    prefix: mode === 'core' ? format + '-' : '',
   };
 }
 
-async function computeScopedEtag(
+function buildSubResourceCacheKey(
+  config: ArchiveSiteConfig,
   version: string,
-  { cacheKey, prefix }: ReturnType<typeof buildScopedCacheKey>,
-): Promise<string> {
-  if (scopedCacheVersion === version) {
-    const cached = scopedEtagCache.get(cacheKey);
-    if (cached) return cached;
-  }
-  const bytes = enc.encode(cacheKey);
+  allowedTrees: string[],
+  role: string,
+  id: string,
+  resource: 'sources' | 'films' | DetailKind,
+) {
+  const sortedScopes = [...normalizeTreeScopes(allowedTrees, config)].sort();
+  const safeRole = role === 'admin' ? 'admin' : 'member';
+  return {
+    sortedScopes,
+    cacheKey: JSON.stringify([version, ACL_PAYLOAD_REV, 'sub', resource, sortedScopes, safeRole, id]),
+    prefix: resource === 'story' || resource === 'artifact' ? resource + '-' : '',
+  };
+}
+
+async function shortDigest(key: string): Promise<string> {
+  const bytes = enc.encode(key);
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   let hex = '';
   for (let i = 0; i < 12; i++) {
     hex += digest[i]!.toString(16).padStart(2, '0');
   }
+  return hex;
+}
+
+async function computeScopedEtag(
+  version: string,
+  { cacheKey, prefix }: { cacheKey: string; prefix: string },
+): Promise<string> {
+  if (scopedCacheVersion === version) {
+    const cached = scopedEtagCache.get(cacheKey);
+    if (cached) return cached;
+  }
+  const hex = await shortDigest(cacheKey);
   const cleanVer = version.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 32) || '0';
   const etag = `"${prefix}${cleanVer}-${hex}"`;
   setScopedEtagEntry(version, cacheKey, etag);
@@ -333,7 +366,7 @@ async function computeScopedEtag(
  * Fast-path `If-None-Match` validator backed by `archive_version` + 32-entry ETag map.
  * Because `archive_version` is bumped monotonically on every seed, applied contribution,
  * and admin config update, the strong ETag is uniquely determined by
- * `(version, sortedScopes, role, preferredRootId, format)`. This lets `GET /api/archive` answer
+ * the ACL revision, version, viewer scope, format and language. This lets `GET /api/archive` answer
  * `304 Not Modified` in < 3 ms with zero full-table D1 reads on BOTH warm and cold isolates.
  */
 export async function checkScopedArchiveEtag(
@@ -343,15 +376,20 @@ export async function checkScopedArchiveEtag(
   ifNoneMatchHeader: string | null,
   preferredRootId?: string | null,
   mode: ArchivePayloadMode = 'full',
-): Promise<{ matched: boolean; etag: string | null; version: string }> {
-  const version = await getArchiveVersion(db);
-  if (version === '0' || !ifNoneMatchHeader) return { matched: false, etag: null, version };
-  const config = await getArchiveConfig(db, version);
-  const key = buildScopedCacheKey(config, version, allowedTrees, role, preferredRootId, mode);
+  lang: ArchiveWireLang = 'both',
+  context?: ArchiveReadContext,
+) {
+  const { config, noStore } = context ?? await getArchiveReadContext(db);
+  const { version } = config;
+  if (noStore || version === '0' || !ifNoneMatchHeader) {
+    return { matched: false, etag: null, version, noStore } as const;
+  }
+  const key = buildScopedCacheKey(config, version, allowedTrees, role, preferredRootId, mode, lang);
   const expectedEtag = await computeScopedEtag(version, key);
 
   const matched = matchesArchiveEtag(ifNoneMatchHeader, expectedEtag);
-  return { matched, etag: expectedEtag, version };
+  if (!matched) return { matched, etag: expectedEtag, version, noStore } as const;
+  return { matched, etag: expectedEtag, version, noStore, scopeFingerprint: await shortDigest(key.scopeKey) } as const;
 }
 
 // ---------------------------------------------------------------------------
@@ -543,7 +581,8 @@ export async function getArchiveVersion(db: D1Database): Promise<string> {
   try {
     const row = await db
       .prepare(`SELECT value_json FROM archive_config WHERE key = 'archive_version' LIMIT 1`)
-      .first<{ value_json: string }>();
+      .first<{ value_json: string; success?: boolean }>();
+    if (row?.success === false) throw new Error('D1 archive version read failed');
     if (!row?.value_json) return '0';
     const parsed = safeJsonParse<unknown>(row.value_json, row.value_json);
     if (typeof parsed === 'string' && parsed.trim()) return parsed.trim();
@@ -600,13 +639,17 @@ export async function getArchiveConfig(db: D1Database, knownVersion?: string): P
          WHERE key IN ('site', 'branches', 'tree_scopes', 'perspectives', 'archive_version')`,
       )
       .all<{ key: string; value_json: string }>();
+    if (res.success === false) throw new Error('D1 archive config read failed');
     rows = res.results ?? [];
   } catch (error) {
-    if (version !== '0') throw new ArchiveStorageError('Cannot read archive config', { cause: error });
-    return { ...GENERIC_FALLBACK_CONFIG, version };
+    if (version === '0' && /no such table: (?:main\.)?archive_config/i.test(String(error))) {
+      return { ...GENERIC_FALLBACK_CONFIG, version };
+    }
+    throw new ArchiveStorageError('Cannot read archive config', { cause: error });
   }
 
   if (rows.length === 0) {
+    if (version !== '0') throw new ArchiveStorageError('Archive config missing for known version');
     return { ...GENERIC_FALLBACK_CONFIG, version };
   }
 
@@ -653,56 +696,127 @@ export async function getArchiveConfig(db: D1Database, knownVersion?: string): P
   return resolved;
 }
 
-const WIRE_BILINGUAL_TRIPLES: ReadonlyArray<readonly [string, string, string]> = [
-  ['bio', 'bioNl', 'bioEn'],
-  ['title', 'titleNl', 'titleEn'],
-  ['summary', 'summaryNl', 'summaryEn'],
-  ['body', 'bodyNl', 'bodyEn'],
-  ['description', 'descriptionNl', 'descriptionEn'],
-  ['name', 'nameNl', 'nameEn'],
-  ['occupation', 'occupationNl', 'occupationEn'],
-];
-
-function stripRedundantBilingualBase(row: Record<string, unknown>): Record<string, unknown> {
-  let copy: Record<string, unknown> | null = null;
-  for (let i = 0; i < WIRE_BILINGUAL_TRIPLES.length; i += 1) {
-    const [base, nl, en] = WIRE_BILINGUAL_TRIPLES[i]!;
-    const bv = row[base];
-    if (typeof bv !== 'string' || bv.length === 0) continue;
-    const ev = row[en];
-    const nv = row[nl];
-    // Omit `base` ONLY when rehydration (`en ?? nl`) reproduces `base` identically!
-    const matchesEn = typeof ev === 'string' && ev === bv;
-    const matchesNlOnly = ev === undefined && typeof nv === 'string' && nv === bv;
-    if (matchesEn || matchesNlOnly) {
-      if (!copy) copy = { ...row };
-      delete copy[base];
-    }
-  }
-  return copy ?? row;
+export interface ArchiveReadContext {
+  config: ArchiveSiteConfig;
+  noStore: boolean;
 }
 
-function isEventStrictSubset(
-  personEv: Record<string, unknown>,
-  topEv: Record<string, unknown>,
-): boolean {
-  for (const [key, val] of Object.entries(personEv)) {
-    if (val === undefined) continue;
-    const topVal = topEv[key];
-    if (Array.isArray(val)) {
-      if (!Array.isArray(topVal) || val.length !== topVal.length) return false;
-      for (let i = 0; i < val.length; i += 1) {
-        if (val[i] !== topVal[i]) return false;
-      }
-    } else if (topVal !== val) {
-      return false;
-    }
+// Use one config snapshot for membership, conditional requests and the payload.
+// The kit's ACLs are configurable. Demo defaults must never grant access to live rows.
+export async function getArchiveReadContext(db: D1Database): Promise<ArchiveReadContext> {
+  let version = '0';
+  try {
+    version = await getArchiveVersion(db);
+    return { config: await getArchiveConfig(db, version), noStore: false };
+  } catch (error) {
+    if (!(error instanceof ArchiveStorageError)) throw error;
+    return {
+      config: { ...GENERIC_FALLBACK_CONFIG, version, branches: [], treeScopes: [] },
+      noStore: true,
+    };
+  }
+}
+
+type WireRow = Record<string, unknown>;
+
+// Keep in sync with archiveHydrate. Precompute field names outside the record loops.
+const WIRE_BILINGUAL_TRIPLES = [
+  'bio', 'title', 'summary', 'body', 'description', 'name', 'occupation', 'subtitle',
+  'familyRelevance', 'relevance', 'history', 'heroCaption', 'photoCaption', 'epigraph',
+  'familyLabel', 'paragraphs', 'label', 'detail', 'region', 'country', 'caption', 'text', 'note',
+].map(base => [base, base + 'Nl', base + 'En'] as const);
+
+function wireEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] === b[i]) continue;
+    if (typeof a[i] !== 'object' || JSON.stringify(a[i]) !== JSON.stringify(b[i])) return false;
   }
   return true;
 }
 
+const localizedFields = new Map<string, readonly [string, string, string]>();
+for (const triple of WIRE_BILINGUAL_TRIPLES) {
+  for (const key of triple) localizedFields.set(key, triple);
+}
+
+function stripEmpty(value: unknown): unknown {
+  return value == null || value === '' || (Array.isArray(value) && !value.length)
+    ? undefined : value;
+}
+
+// Build a fresh record in a single pass. Avoid cloning and deleting dozens of
+// keys per row while the original scoped archive is still resident in memory.
+function compactRow(input: object, lang: ArchiveWireLang): WireRow {
+  const source = input as WireRow;
+  const row: WireRow = {};
+  for (const key of Object.keys(source)) {
+    const value = stripEmpty(source[key]);
+    if (value === undefined) continue;
+    const triple = localizedFields.get(key);
+    if (triple) {
+      const [base, nl, en] = triple;
+      if (lang !== 'both') {
+        const active = lang === 'nl' ? nl : en;
+        if (!(active in row)) {
+          row[active] = stripEmpty(source[active]) ?? stripEmpty(source[base]) ?? value;
+        }
+        continue;
+      }
+      if (key === base) {
+        const dutch = stripEmpty(source[nl]);
+        if (wireEqual(value, stripEmpty(source[en]) ?? dutch)) continue;
+        if (typeof value === 'string') {
+          // Escape literal marker text, including already prefixed strings.
+          row[key] = value === dutch ? '@nl' : /^@+nl$/.test(value) ? '@' + value : value;
+          continue;
+        }
+      }
+    }
+    if ((key === 'callouts' || key === 'gallery' || key === 'stops') && Array.isArray(value)) {
+      row[key] = value.map(item => item && typeof item === 'object' ? compactRow(item, lang) : item);
+    } else if ((key === 'pullQuote' || key === 'routeMap') && value && typeof value === 'object') {
+      row[key] = compactRow(value, lang);
+    } else {
+      row[key] = value;
+    }
+  }
+  return row;
+}
+
+// Diff the actual wire records. Never inherit a nonempty field when an inline
+// record explicitly cleared it, or a stale base when a translation changed.
+function compactEvent(item: WireRow, top: WireRow | undefined, lang: ArchiveWireLang) {
+  const event = compactRow(item, lang);
+  if (!top) return event;
+  // A translation may survive even when its base was explicitly cleared.
+  // Keep the inline record independent of the canonical event in every language.
+  let cleared = false;
+  for (const key in item) {
+    if (stripEmpty(item[key]) !== undefined) continue;
+    if (key in top || localizedFields.get(key)?.some(field => field in top)) {
+      cleared = true;
+      if (item[key] === '') event[key] = '';
+    }
+  }
+  if (cleared) return event;
+  const patch: WireRow = {};
+  for (const key of Object.keys(event)) {
+    if (!wireEqual(event[key], top[key])) patch[key] = event[key];
+  }
+  for (const key of Object.keys(top)) {
+    if (key in event) continue;
+    // A cleared base or alternate translation can disappear under the active key.
+    if (key in item || localizedFields.get(key)?.some(field => field in item)) return event;
+  }
+  if (!Object.keys(patch).length) return item.id;
+  const tuple = [item.id, patch];
+  return JSON.stringify(tuple).length < JSON.stringify(event).length ? tuple : event;
+}
+
 const CORE_WIRE = {
-  wireFormat: 'core-v2',
+  wireFormat: 'core-v3',
   deferred: { sources: true, films: true, storyBodies: true, artifactTexts: true },
 } as const;
 
@@ -768,141 +882,119 @@ function hasParsedText(a: ArtifactRow): boolean {
       isDistinctTranscription(text, nl) && isDistinctTranscription(text, en));
 }
 
-/**
- * Wire compaction for `GET /api/archive?mode=core`:
- * 1. Replaces duplicated `people[].events` entries that are strict subsets of top-level `events[]`
- *    with their string IDs, and factors repeated person-only event objects (seen >= 2 times) into
- *    `personEventsDict` while preserving all unique person-only events inline.
- * 2. Strips unambiguous `base === en` (or `base === nl` when `en` absent) duplicate strings.
- * 3. Factors repeated `verificationDetails.{summaryNl,summaryEn}` tier templates into
- *    `verificationSummaries`.
- * 4. Clears deferred `sources`, `curatedFilms`, and `filmAudioManifest` (served by scoped
- *    on-demand endpoints `/api/archive/sources` and `/api/archive/films`).
- * 5. Retains teasers and reading metadata while deferring story bodies and artifact text.
- */
+/** Compact only the already authorized archive. Keep the full dataset untouched. */
 function compactArchiveForCoreWire(
   filtered: ScopedArchiveResult['dataset'],
+  lang: ArchiveWireLang = 'both',
 ): ScopedArchiveResult['dataset'] {
-  const rawEvents = (filtered.events ?? []) as unknown as Record<string, unknown>[];
-  const topEventsById = new Map<string, Record<string, unknown>>();
-  for (let i = 0; i < rawEvents.length; i += 1) {
-    const ev = rawEvents[i]!;
-    if (typeof ev.id === 'string' && ev.id) topEventsById.set(ev.id, ev);
-  }
+  const compact = (row: object) => compactRow(row, lang);
+  const events = (filtered.events ?? []).map(compact);
+  const topEvents = new Map(events.map(event => [event.id, event]));
+  const people = (filtered.people ?? []) as unknown as WireRow[];
 
-  // Pass 1: count identical person-only event objects shared across >= 2 people so we factor them once
-  const rawPeople = (filtered.people ?? []) as unknown as Record<string, unknown>[];
-  const personOnlyCount = new Map<string, { sig: string; count: number; ev: Record<string, unknown>; conflict: boolean }>();
-  for (let i = 0; i < rawPeople.length; i += 1) {
-    const pevs = rawPeople[i]!.events;
-    if (!Array.isArray(pevs)) continue;
-    for (let j = 0; j < pevs.length; j += 1) {
-      const ev = pevs[j];
-      if (!ev || typeof ev !== 'object') continue;
-      const evObj = ev as Record<string, unknown>;
-      const id = typeof evObj.id === 'string' ? evObj.id : '';
-      if (!id || topEventsById.has(id)) continue;
-      const sig = JSON.stringify(evObj);
-      const existing = personOnlyCount.get(id);
-      if (!existing) {
-        personOnlyCount.set(id, { sig, count: 1, ev: evObj, conflict: false });
-      } else if (existing.sig === sig) {
-        existing.count += 1;
-      } else {
-        existing.conflict = true;
+  // A conflicting person-only ID cannot safely be replaced by a reference.
+  const seen = new Map<string, string | null>();
+  const personEventsDict: Record<string, WireRow> = Object.create(null);
+  for (const person of people) {
+    if (!Array.isArray(person.events)) continue;
+    for (const event of person.events) {
+      const id = event?.id;
+      if (!id || topEvents.has(id) || seen.get(id) === null) continue;
+      const signature = JSON.stringify(event);
+      if (!seen.has(id)) seen.set(id, signature);
+      else if (seen.get(id) === signature) personEventsDict[id] ??= compact(event);
+      else {
+        seen.set(id, null);
+        delete personEventsDict[id];
       }
     }
   }
 
-  const personEventsDict: Record<string, Record<string, unknown>> = Object.create(null);
-  for (const [id, info] of personOnlyCount.entries()) {
-    if (!info.conflict && info.count >= 2) {
-      personEventsDict[id] = stripRedundantBilingualBase(info.ev);
-    }
-  }
-
-  const verificationSummaries: Record<string, { summaryNl: string; summaryEn: string }> = Object.create(null);
-
-  const compactPeople = rawPeople.map((rawPerson) => {
-    const p = { ...stripRedundantBilingualBase(rawPerson) };
-
-    // Factor repeated verificationDetails tier summaries
-    const vd = p.verificationDetails as Record<string, unknown> | undefined;
-    if (vd && typeof vd === 'object' && typeof vd.tier === 'string' && vd.tier) {
-      const tier = vd.tier;
-      const sNl = typeof vd.summaryNl === 'string' ? vd.summaryNl : '';
-      const sEn = typeof vd.summaryEn === 'string' ? vd.summaryEn : '';
-      if (sNl && sEn) {
-        let tmpl = verificationSummaries[tier];
-        if (!tmpl) {
-          tmpl = { summaryNl: sNl, summaryEn: sEn };
-          verificationSummaries[tier] = tmpl;
-        }
-        if (tmpl.summaryNl === sNl && tmpl.summaryEn === sEn) {
-          const compactVd = { ...vd };
-          delete compactVd.summaryNl;
-          delete compactVd.summaryEn;
-          p.verificationDetails = compactVd;
-        }
+  const verificationFactorDict: WireRow[] = [];
+  const factorIds = new Map<string, number>();
+  const verificationSummaries: Record<string, VerificationSummary> = Object.create(null);
+  const compactPeople = people.map(person => {
+    const p = compact(person);
+    if (p.verificationDetails && typeof p.verificationDetails === 'object') {
+      const vd = compact(p.verificationDetails);
+      if (lang === 'nl') delete vd.warningsEn;
+      if (lang === 'en') delete vd.warningsNl;
+      if (Array.isArray(vd.factors)) {
+        vd.factors = vd.factors.map(factor => {
+          const entry = compact(factor);
+          const signature = JSON.stringify(entry);
+          let index = factorIds.get(signature);
+          if (index === undefined) {
+            index = verificationFactorDict.push(entry) - 1;
+            factorIds.set(signature, index);
+          }
+          return index;
+        });
       }
+      const { tier, summaryNl, summaryEn } = vd;
+      if (typeof tier === 'string' && (summaryNl || summaryEn)) {
+        const template = verificationSummaries[tier] ??= {
+          ...(typeof summaryNl === 'string' ? { summaryNl } : {}),
+          ...(typeof summaryEn === 'string' ? { summaryEn } : {}),
+        };
+        if (template.summaryNl === summaryNl && template.summaryEn === summaryEn) {
+          delete vd.summaryNl;
+          delete vd.summaryEn;
+        }
+      } else if (typeof tier === 'string') {
+        // Distinguish an absent summary from a reference to the tier template.
+        vd.noSummary = true;
+      }
+      p.verificationDetails = vd;
     }
-
-    // Compact people[].events losslessly
-    if (Array.isArray(p.events) && p.events.length > 0) {
-      p.events = (p.events as unknown[]).map((item) => {
-        if (typeof item === 'string') return item;
+    if (Array.isArray(p.events)) {
+      p.events = p.events.map(item => {
         if (!item || typeof item !== 'object') return item;
-        const evObj = item as Record<string, unknown>;
-        const id = typeof evObj.id === 'string' ? evObj.id : '';
-        if (id) {
-          const topEv = topEventsById.get(id);
-          if (topEv && isEventStrictSubset(evObj, topEv)) {
-            return id;
-          }
-          if (personEventsDict[id]) {
-            return id;
-          }
-        }
-        return stripRedundantBilingualBase(evObj);
+        if (personEventsDict[item.id]) return item.id;
+        return compactEvent(item, topEvents.get(item.id), lang);
       });
     }
     return p;
   });
 
-  const compactEvents = rawEvents.map(stripRedundantBilingualBase);
-  const compactArtifacts = (filtered.artifacts ?? []).map((artifact: ArtifactRow) => {
+  const artifacts = (filtered.artifacts ?? []).map((artifact: ArtifactRow) => {
     const rest: ResourceRow = { ...artifact, hasParsedText: hasParsedText(artifact) };
     delete rest.ocrText;
     for (const key of Object.keys(rest)) {
       if (key.startsWith('parsedText')) delete rest[key];
     }
-    return stripRedundantBilingualBase(rest);
+    return compact(rest);
   });
-  const compactStories = (filtered.stories ?? []).map((story) => {
+  const stories = (filtered.stories ?? []).map((story) => {
     const rest: ResourceRow = { ...story, ...storyMetadata(story) };
     for (const key of Object.keys(rest)) {
       if (key.startsWith('body')) delete rest[key];
     }
-    return stripRedundantBilingualBase(rest);
+    return compact(rest);
   });
-  const compactPlaces = ((filtered.places ?? []) as unknown as Record<string, unknown>[]).map(
-    stripRedundantBilingualBase,
-  );
-
   return {
     ...filtered,
-    people: compactPeople as unknown as ScopedArchiveResult['dataset']['people'],
-    events: compactEvents as unknown as ScopedArchiveResult['dataset']['events'],
-    artifacts: compactArtifacts as unknown as ScopedArchiveResult['dataset']['artifacts'],
-    stories: compactStories as unknown as ScopedArchiveResult['dataset']['stories'],
-    places: compactPlaces as unknown as ScopedArchiveResult['dataset']['places'],
+    people: compactPeople,
+    events,
+    artifacts,
+    stories,
+    places: (filtered.places ?? []).map(compact),
+    chapters: (filtered.chapters ?? []).map(compact),
+    pdfDossiers: (filtered.pdfDossiers ?? []).map(compact),
+    footnotes: (filtered.footnotes ?? []).map(row => compact(row as object)),
     sources: [],
     curatedFilms: {},
     filmAudioManifest: {},
-    ...CORE_WIRE,
+    wireFormat: CORE_WIRE.wireFormat,
+    wireLang: lang,
+    deferred: {
+      ...CORE_WIRE.deferred,
+      ...(lang === 'both' ? {} : { altLang: lang === 'nl' ? 'en' : 'nl' }),
+    },
+    verificationFactorDict,
     verificationSummaries,
     personEventsDict,
-  };
+  } as unknown as ScopedArchiveResult['dataset'];
 }
 
 function collectSourceIds(rows: Record<string, unknown>[], ids: Set<string>): void {
@@ -917,30 +1009,44 @@ async function staticEtag(json: string, prefix = ''): Promise<string> {
   return `"${prefix}static-${Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('')}"`;
 }
 
-/**
- * Queries the D1 archive tables directly for a signed-in viewer's `allowedTrees`,
- * runs strict `filterArchiveForTrees` double-check for defense-in-depth, attaches
- * a strictly scoped `config`, caches the serialized JSON per isolate keyed on
- * `${version}:${sortedTrees}:${role}`, and computes a strong `ETag`.
- */
+/** Internal callers need scoped records without building an HTTP body or cache entry. */
+export async function getScopedArchiveDatasetFromDb(
+  db: D1Database,
+  allowedTrees: string[],
+  _role: string,
+  preferredRootId?: string | null,
+  staticArchive?: StaticArchiveLoader,
+): Promise<Pick<ScopedArchiveResult, 'dataset' | 'version'>> {
+  const config = await getArchiveConfig(db);
+  const scopes = normalizeTreeScopes(allowedTrees, config).sort();
+  const dataset = await loadScopedArchive(db, config, scopes, preferredRootId, 'full', staticArchive);
+  return { dataset, version: config.version };
+}
+
+/** Serialize only HTTP reads. A failed ACL read bypasses both isolate caches. */
 export async function getScopedArchiveFromDb(
   db: D1Database,
   allowedTrees: string[],
   role: string,
   preferredRootId?: string | null,
-  modeOrStatic: ArchivePayloadMode | (() => Promise<unknown>) = 'full',
-  staticArchive?: () => Promise<unknown>,
+  modeOrStatic: ArchivePayloadMode | StaticArchiveLoader = 'full',
+  langOrStatic: ArchiveWireLang | StaticArchiveLoader = 'both',
+  staticArchive?: StaticArchiveLoader,
+  context?: ArchiveReadContext,
 ): Promise<ScopedArchiveResult> {
-  // Retain the kit's original fifth-argument static loader for existing callers.
+  // Keep both legacy positions for the kit's static loader.
   const mode = typeof modeOrStatic === 'function' ? 'full' : modeOrStatic;
+  const lang = mode === 'core' && typeof langOrStatic === 'string' ? langOrStatic : 'both';
   if (typeof modeOrStatic === 'function') staticArchive = modeOrStatic;
-  const core = mode === 'core';
-  const version = await getArchiveVersion(db);
-  const fullConfig = await getArchiveConfig(db, version);
-  const key = buildScopedCacheKey(fullConfig, version, allowedTrees, role, preferredRootId, mode);
+  else if (typeof langOrStatic === 'function') staticArchive = langOrStatic;
+  const { config, noStore } = context ?? await getArchiveReadContext(db);
+  const { version } = config;
+  const key = buildScopedCacheKey(config, version, allowedTrees, role, preferredRootId, mode, lang);
   const { sortedScopes, cacheKey } = key;
+  const scopeFingerprint = await shortDigest(key.scopeKey);
+  const metadata = { version, scopeFingerprint, noStore };
 
-  const cached = scopedArchiveCache.get(cacheKey);
+  const cached = !noStore && version !== '0' && scopedArchiveCache.get(cacheKey);
   if (cached && cached.version === version) {
     // Refresh LRU order
     scopedArchiveCache.delete(cacheKey);
@@ -950,16 +1056,41 @@ export async function getScopedArchiveFromDb(
       dataset: JSON.parse(json) as ScopedArchiveResult['dataset'],
       json,
       etag: cached.etag,
-      version,
+      ...metadata,
     };
   }
 
+  const scoped = await loadScopedArchive(db, config, sortedScopes, preferredRootId, mode, staticArchive);
+  const dataset = mode === 'core' ? compactArchiveForCoreWire(scoped, lang) : scoped;
+  const json = JSON.stringify(dataset);
+  if (noStore) return { ...metadata, dataset, json, etag: null };
+  if (version === '0') {
+    return { ...metadata, dataset, json, etag: await staticEtag(json, key.prefix + scopeFingerprint + '-') };
+  }
+  const etag = await computeScopedEtag(version, key);
+  // Avoid allocating an encoded copy of a body already over the byte limit.
+  if (json.length <= MAX_SCOPED_CACHE_BYTES) {
+    setScopedCacheEntry(cacheKey, { version, bytes: enc.encode(json), etag });
+  }
+  return { ...metadata, dataset, json, etag };
+}
+
+async function loadScopedArchive(
+  db: D1Database,
+  fullConfig: ArchiveSiteConfig,
+  sortedScopes: TreeScope[],
+  preferredRootId: string | null | undefined,
+  mode: ArchivePayloadMode,
+  staticArchive?: StaticArchiveLoader,
+): Promise<ScopedArchiveResult['dataset']> {
+  const { version } = fullConfig;
+  const core = mode === 'core';
   const allowedSet = new Set<string>(sortedScopes);
   const isFullScope = sortedScopes.length > 0 && sortedScopes.length === fullConfig.treeScopes.length;
 
   // Fail-closed: viewer with zero allowed trees receives an empty dataset + generic config
   if (sortedScopes.length === 0) {
-    const emptyDataset: ScopedArchiveResult['dataset'] = {
+    return {
       meta: {
         title: GENERIC_FALLBACK_SITE.shortTitleNl,
         defaultRootId: '',
@@ -990,17 +1121,10 @@ export async function getScopedArchiveFromDb(
       filmAudioManifest: {},
       config: { ...GENERIC_FALLBACK_CONFIG, version, branches: [], treeScopes: [] },
     };
-    const dataset = core ? compactArchiveForCoreWire(emptyDataset) : emptyDataset;
-    const json = JSON.stringify(dataset);
-    const etag = await computeScopedEtag(version, key);
-    return { dataset, json, etag, version };
   }
 
   if (version === '0' && staticArchive) {
-    const scoped = scopeDataset(await staticArchive(), fullConfig, sortedScopes, preferredRootId);
-    const dataset = core ? compactArchiveForCoreWire(scoped) : scoped;
-    const json = JSON.stringify(dataset);
-    return { dataset, json, etag: await staticEtag(json, key.prefix), version };
+    return scopeDataset(await staticArchive(), fullConfig, sortedScopes, preferredRootId);
   }
 
   // Always include 'core' in SQL candidate fetch so shared bridge records are fetched,
@@ -1079,26 +1203,13 @@ export async function getScopedArchiveFromDb(
     filmAudioManifest,
   };
 
-  const scoped = scopeDataset(assembledCandidate, fullConfig, sortedScopes, preferredRootId);
-  const filtered = core ? compactArchiveForCoreWire(scoped) : scoped;
+  const filtered = scopeDataset(assembledCandidate, fullConfig, sortedScopes, preferredRootId);
   // A full register can include unreferenced sources. Only use its seeded count at full scope.
   const total = (rawMeta.stats as { totalSources?: number } | undefined)?.totalSources;
   if (core && isFullScope && typeof total === 'number' && total > stubIds.size && filtered.meta?.stats) {
     (filtered.meta.stats as Record<string, unknown>).totalSources = total;
   }
-  const json = JSON.stringify(filtered);
-  const etag = await computeScopedEtag(version, key);
-  // A large string already exceeds the byte limit before UTF-8 encoding.
-  if (json.length <= MAX_SCOPED_CACHE_BYTES) {
-    setScopedCacheEntry(cacheKey, { version, bytes: enc.encode(json), etag });
-  }
-
-  return {
-    dataset: filtered,
-    json,
-    etag,
-    version,
-  };
+  return filtered;
 }
 
 function scopeDataset(
@@ -1197,7 +1308,7 @@ async function getScopedDetailFromDb(
 ) {
   const version = await getArchiveVersion(db);
   const config = await getArchiveConfig(db, version);
-  const key = buildScopedCacheKey(config, version, allowedTrees, role, id, kind);
+  const key = buildSubResourceCacheKey(config, version, allowedTrees, role, id, kind);
   if (!key.sortedScopes.length) return null;
   const useStatic = version === '0' && !!staticArchive;
   const candidates = useStatic ? await staticArchive() : await readDetailCandidates(db, kind, id, key.sortedScopes);
@@ -1326,7 +1437,7 @@ export async function getScopedArchiveResourceFromDb(
 ): Promise<{ json: string | null; version: string; etag: string } | null> {
   const version = await getArchiveVersion(db);
   const config = await getArchiveConfig(db, version);
-  const key = buildScopedCacheKey(config, version, allowedTrees, role, personId, resource);
+  const key = buildSubResourceCacheKey(config, version, allowedTrees, role, personId, resource);
   const { sortedScopes, cacheKey } = key;
   const scopes = new Set(sortedScopes);
   const full = scopes.size > 0 && config.treeScopes.every((scope) => scopes.has(scope.id));

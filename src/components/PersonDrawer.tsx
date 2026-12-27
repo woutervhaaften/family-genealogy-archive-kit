@@ -48,6 +48,20 @@ import {
 } from '../utils/treeLayout';
 import { pickLang, translateArtifactCategory, translateEventType, useLanguage } from '../utils/i18n';
 
+// Archive JSON sometimes stores text fields as numbers, including dates and captions.
+type RecordValue = string | number | null | undefined;
+export const recordText = (value: RecordValue) => String(value ?? '');
+export const pickRecordText = (lang: Lang, nl?: RecordValue, en?: RecordValue, fallback?: RecordValue) =>
+  pickLang(lang, recordText(nl), recordText(en), recordText(fallback));
+
+// The shared tree formatters call string methods on these fields.
+export const recordCardName = (person: Person) =>
+  typeof person.displayName === 'string' ? cardName(person) : recordText(person.displayName);
+export const withTextDates = (person: Person): Person =>
+  typeof person.birthDate === 'number' || typeof person.deathDate === 'number'
+    ? { ...person, birthDate: recordText(person.birthDate), deathDate: recordText(person.deathDate) }
+    : person;
+
 const MONTHS: Record<Lang, string[]> = {
   nl: ['januari', 'februari', 'maart', 'april', 'mei', 'juni', 'juli', 'augustus', 'september', 'oktober', 'november', 'december'],
   en: ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'],
@@ -83,7 +97,8 @@ const DATE_WORDS: [RegExp, string, string][] = [
 ];
 
 /** "bap. 1637-01-18" → "gedoopt 18 januari 1637". Wording it does not know stays as recorded. */
-export function formatRecordDate(date: string, lang: Lang): string {
+export function formatRecordDate(value: RecordValue, lang: Lang): string {
+  const date = recordText(value);
   const written = date
     .replace(/\b(0[1-9]|[12]\d|3[01])-(0[1-9]|1[0-2])-(\d{4})\b/g, '$3-$2-$1')
     .replace(
@@ -101,7 +116,9 @@ export function formatRecordDate(date: string, lang: Lang): string {
   );
   const out = DATE_WORDS.reduce((text, [re, nl, en]) => text.replace(re, lang === 'nl' ? nl : en), dated);
   // A word that opened with a capital keeps it; Dutch months stay lower case.
-  return /^(?:Born|Geboren|Baptised|Gedoopt|Undated|Ongedateerd)/.test(date) ? out.charAt(0).toUpperCase() + out.slice(1) : out;
+  return /^(?:Born|Geboren|Baptised|Gedoopt|Undated|Ongedateerd)/.test(date)
+    ? out.charAt(0).toUpperCase() + out.slice(1)
+    : out;
 }
 
 /** Translate name annotations after removing redundant birth names. */
@@ -121,7 +138,8 @@ const normalizeNameToken = (s: string) =>
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
-export const localizeName = (name: string, lang: Lang) => {
+export const localizeName = (value: RecordValue, lang: Lang) => {
+  const name = recordText(value);
   const cleaned = name.replace(/\s*\((?:born|geb\.)\s+([^)]+)\)\s*$/i, (match, bornName: string, offset: number) => {
     const baseName = name.slice(0, offset);
     return normalizeNameToken(baseName) === normalizeNameToken(bornName) ? '' : match;
@@ -132,7 +150,7 @@ export const personName = (person: Person, lang: Lang) => localizeName(person.di
 
 /** Years for a list row, always in the short form: "geb. 1950" also for people who have died. */
 export const rowLifespan = (person: Person, lang: Lang) =>
-  formatLifespan(person, lang)
+  formatLifespan(withTextDates(person), lang)
     .replace(/^Geb\. /, 'geb. ')
     .replace(/^Overl\. /, 'overl. ')
     .replace(/^Born /, 'b. ')
@@ -155,18 +173,20 @@ const DUTCH_PLACE: Record<string, string> = {
   Austria: 'Oostenrijk',
 };
 /** Dutch names for the places the archive records in English; only whole parts between commas or slashes change. */
-export const localizePlace = (place: string | undefined, lang: Lang) =>
-  lang === 'nl' && place
+export const localizePlace = (value: RecordValue, lang: Lang) => {
+  const place = recordText(value);
+  return lang === 'nl' && place
     ? place.split(/(, | \/ )/).map((part) => (Object.hasOwn(DUTCH_PLACE, part) ? DUTCH_PLACE[part] : part)).join('')
-    : place ?? '';
+    : place;
+};
 
 export const isGenerated = (e: LifeEvent) => /^ev-(birt|deat|mar)-/.test(e.id);
 
 const ABBREVIATION = /^(prof|geb|ged|overl|resp|afd|blz|jhr|mevr|dhr|wed|sept|capt|rev|hon)$/i;
 
 /** Keeps the paragraphs of the source text; one very long block is cut between sentences to stay readable. */
-export function toParagraphs(text: string): string[] {
-  return (text ?? '')
+export function toParagraphs(text: RecordValue): string[] {
+  return recordText(text)
     .split(/\n+/)
     .map((p) => p.trim())
     .filter(Boolean)
@@ -187,7 +207,7 @@ export function toParagraphs(text: string): string[] {
 
 /** Titles that exist only in English follow a few fixed patterns. */
 export const eventTitle = (e: LifeEvent, lang: Lang) => {
-  const title = pickLang(lang, e.titleNl, e.titleEn, e.title);
+  const title = pickRecordText(lang, e.titleNl, e.titleEn, e.title);
   if (lang === 'en' || e.titleNl) return title;
   return title
     .replace(/^Birth of /, 'Geboorte van ')
@@ -201,8 +221,8 @@ export const eventTitle = (e: LifeEvent, lang: Lang) => {
 /** The description, unless it only repeats the title, date and place. */
 export const eventText = (e: LifeEvent, lang: Lang) => {
   if (isGenerated(e)) return undefined;
-  const text = pickLang(lang, e.descriptionNl, e.descriptionEn, e.description);
-  return text && text !== pickLang(lang, e.titleNl, e.titleEn, e.title) ? text : undefined;
+  const text = pickRecordText(lang, e.descriptionNl, e.descriptionEn, e.description);
+  return text && text !== pickRecordText(lang, e.titleNl, e.titleEn, e.title) ? text : undefined;
 };
 
 /** Round portrait that falls back to branch-tinted initials (also when the image fails). */
@@ -234,7 +254,7 @@ export const PersonAvatar: React.FC<{
           className="h-full w-full object-cover object-top"
         />
       ) : (
-        <span className={textClassName}>{getInitials(cardName(person))}</span>
+        <span className={textClassName}>{getInitials(recordCardName(person))}</span>
       )}
     </div>
   );
@@ -452,7 +472,7 @@ export const SourceBadge: React.FC<{ source: SourceRecord }> = ({ source }) => {
   const { nl, en, cls } = medium ? SOURCE_MEDIUM[medium] : (SOURCE_TYPE[source.type] ?? SOURCE_TYPE.primary_archive);
   const Icon = medium ? SOURCE_MEDIUM[medium].Icon : null;
   // Running time, only when the record states exactly one (a second one may be a scene timestamp).
-  const times = isRecording(medium) ? source.reference?.match(/\b(?:\d{1,2}:)?\d{1,2}:\d{2}\b/g) : null;
+  const times = isRecording(medium) ? recordText(source.reference).match(/\b(?:\d{1,2}:)?\d{1,2}:\d{2}\b/g) : null;
   return (
     <span
       className={`inline-flex min-w-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${cls}`}
@@ -465,20 +485,22 @@ export const SourceBadge: React.FC<{ source: SourceRecord }> = ({ source }) => {
 };
 
 export const artifactTitle = (artifact: Artifact, lang: Lang) =>
-  pickLang(lang, artifact.titleNl, artifact.titleEn, artifact.title);
+  pickRecordText(lang, artifact.titleNl, artifact.titleEn, artifact.title);
 
 /** Date and one more detail; some archive documents have no date at all. */
 const artifactMeta = (artifact: Artifact, detail: string | undefined, lang: Lang) =>
   [artifact.date && formatRecordDate(artifact.date, lang), detail].filter(Boolean).join(' · ');
 
 /** "jaar onzeker / year uncertain" holds both languages. */
-export const photoYear = (year: string, lang: Lang) => {
-  const [nl, en] = year.split(' / ');
-  return formatRecordDate(en && !/\d/.test(year) ? (lang === 'nl' ? nl : en) : year, lang);
+export const photoYear = (year: string | number | null | undefined, lang: Lang): string => {
+  const raw = String(year ?? '').trim();
+  if (!raw) return '';
+  const [nl, en] = raw.split(' / ');
+  return formatRecordDate(en && !/\d/.test(raw) ? (lang === 'nl' ? nl : en) : raw, lang);
 };
 
-const isFamilyDocument = (url?: string) => !!url && url.startsWith('/documents/');
-const isFamilyPdf = (url?: string) => isFamilyDocument(url) && /\.pdf$/i.test(url!.split(/[?#]/)[0]);
+const isFamilyDocument = (url: RecordValue): url is string => typeof url === 'string' && url.startsWith('/documents/');
+const isFamilyPdf = (url: RecordValue) => isFamilyDocument(url) && /\.pdf$/i.test(url.split(/[?#]/)[0]);
 
 type Preview = { anchor: Box } & (
   | { kind: 'source'; source: SourceRecord }
@@ -543,7 +565,7 @@ const PreviewCard: React.FC<{ preview: Preview }> = ({ preview }) => {
   const { lang, t } = useLanguage();
   if (preview.kind === 'artifact') {
     const { artifact } = preview;
-    const summary = pickLang(lang, artifact.summaryNl, artifact.summaryEn, artifact.summary);
+    const summary = pickRecordText(lang, artifact.summaryNl, artifact.summaryEn, artifact.summary);
     return (
       <>
         <div className="flex h-60 items-center justify-center border-b border-[#ECE8DF] bg-[#F4F2EC] p-3">
@@ -551,7 +573,7 @@ const PreviewCard: React.FC<{ preview: Preview }> = ({ preview }) => {
         </div>
         <div className="space-y-1.5 p-4 text-xs">
           <div className="text-[11px] text-[#8C867B]">
-            {artifactMeta(artifact, translateArtifactCategory(artifact.category, lang), lang)}
+            {artifactMeta(artifact, translateArtifactCategory(recordText(artifact.category), lang), lang)}
           </div>
           <div className="text-[13px] leading-snug font-medium">{artifactTitle(artifact, lang)}</div>
           {summary && <p className="line-clamp-4 leading-relaxed text-[#5C5850]">{summary}</p>}
@@ -590,7 +612,7 @@ const PreviewCard: React.FC<{ preview: Preview }> = ({ preview }) => {
           {source.url && (
             <div>
               <dt className="text-[#8C867B]">{t('Locatie', 'Location')}</dt>
-              <dd className="truncate text-[#3B7A82]">{source.url.replace(/^https?:\/\//, '')}</dd>
+              <dd className="truncate text-[#3B7A82]">{recordText(source.url).replace(/^https?:\/\//, '')}</dd>
             </div>
           )}
         </dl>
@@ -685,6 +707,8 @@ const SourceCardSkeleton: React.FC = () => (
 );
 
 export type GalleryPhoto = NonNullable<Person['gallery']>[number];
+export const validGallery = (gallery: Person['gallery']) =>
+  Array.isArray(gallery) ? gallery.filter((ph) => typeof ph?.url === 'string' && ph.url.trim()) : [];
 
 const areFormerPartners = (a: Person, b: Person) =>
   !!a.formerSpouseIds?.includes(b.id) || !!b.formerSpouseIds?.includes(a.id);
@@ -724,7 +748,7 @@ export function getImmediateFamily(person: Person, peopleById: Map<string, Perso
 }
 
 export const photoCaption = (photo: GalleryPhoto, lang: Lang) =>
-  pickLang(lang, photo.captionNl, photo.captionEn, photo.caption);
+  pickRecordText(lang, photo.captionNl, photo.captionEn, photo.caption);
 
 const PHOTO_ZOOM = 2;
 const SWIPE_THRESHOLD = 45;
@@ -1144,7 +1168,7 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
     const byId = raw.some((e) => typeof e === 'string') ? new Map((events ?? []).map((e) => [e.id, e])) : undefined;
     const seen = new Set<string>();
     const when = (e: LifeEvent) => {
-      const iso = e.date?.match(/(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?/);
+      const iso = recordText(e.date).match(/(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?/);
       return `${e.year ?? iso?.[1] ?? 9999}-${iso?.[2] ?? '00'}-${iso?.[3] ?? '00'}`;
     };
     // Oldest first; the same event recorded twice shows once.
@@ -1161,6 +1185,9 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
   }, [person.events, events, lang]);
 
   const name = personName(person, lang);
+  const datedPerson = withTextDates(person);
+  const lifespan = formatLifespanWithAge(datedPerson, lang);
+  const age = formatDynamicAge(datedPerson, new Date(), lang);
   const recordings = linkedSources.filter((s) => isRecording(getSourceMedium(s)));
   const books = linkedSources.filter((s) => ['book', 'genealogy'].includes(getSourceMedium(s) ?? ''));
   const sourceGroups = [
@@ -1175,6 +1202,7 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
   // Portrait first; a gallery entry with the same url replaces it, since that one has a real caption.
   const [failedUrls, setFailedUrls] = useState<string[]>([]);
   const markFailed = (url: string) => setFailedUrls((urls) => (urls.includes(url) ? urls : [...urls, url]));
+  const gallery = useMemo(() => validGallery(person.gallery), [person.gallery]);
   const photos = useMemo(() => {
     const prov = person.portraitProvenance;
     const portrait: GalleryPhoto[] = person.portrait
@@ -1189,10 +1217,10 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
           },
         ]
       : [];
-    const byUrl = new Map([...portrait, ...(person.gallery ?? [])].map((ph) => [ph.url, ph]));
+    const byUrl = new Map([...portrait, ...gallery].map((ph) => [ph.url, ph]));
     return [...byUrl.values()].filter((ph) => !failedUrls.includes(ph.url));
-  }, [person, failedUrls, lang]);
-  const galleryPhotos = photos.filter((ph) => person.gallery?.some((g) => g.url === ph.url));
+  }, [person, gallery, failedUrls, lang]);
+  const galleryPhotos = photos.filter((ph) => gallery.some((g) => g.url === ph.url));
   const hasPortrait = !!person.portrait && !failedUrls.includes(person.portrait);
   const [openPhotoUrl, setOpenPhotoUrl] = useState<string | null>(null);
   const openPhotoIdx = photos.findIndex((ph) => ph.url === openPhotoUrl);
@@ -1352,7 +1380,7 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
                 </h2>
                 <p className="mt-0.5 text-xs text-[#6B665D]">
                   {isFormerOfRoot ? t('Voormalig partner (gescheiden)', 'Former spouse (divorced)') : relation}
-                  {formatLifespanWithAge(person, lang) ? ` · ${formatLifespanWithAge(person, lang)}` : ''}
+                  {lifespan ? ` · ${lifespan}` : ''}
                 </p>
               </div>
             </div>
@@ -1441,7 +1469,7 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
                         {pathsToRoot.length === 1
                           ? t('familielijn naar', 'family path to')
                           : t('familielijnen naar', 'family paths to')}{' '}
-                        {rootPerson?.firstName?.split(/\s+/)[0] || t('startpunt', 'root')}
+                        {recordText(rootPerson?.firstName).trim().split(/\s+/)[0] || t('startpunt', 'root')}
                       </span>
                       <ChevronRight
                         className={`h-3.5 w-3.5 transition-transform ${showPaths ? 'rotate-90' : ''}`}
@@ -1488,10 +1516,10 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
                       )}
                     </div>
                   )}
-                  {person.isLiving && formatDynamicAge(person, new Date(), lang) && (
+                  {person.isLiving && age && (
                     <div className="rounded-lg border border-[#EFECE4] bg-[#FAF9F5] p-2.5">
                       <div className="text-[10px] tracking-wider text-[#8C867B] uppercase">{t('Leeftijd', 'Age')}</div>
-                      <div className="mt-0.5 font-medium text-[#1C1A17]">{formatDynamicAge(person, new Date(), lang)}</div>
+                      <div className="mt-0.5 font-medium text-[#1C1A17]">{age}</div>
                       <div className="mt-0.5 text-[11px] text-[#6B665D]">
                         {t('Berekend uit geboortedatum', 'Calculated from birth date')}
                       </div>
@@ -1503,8 +1531,8 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
                       <div className="mt-0.5 font-medium text-[#1C1A17]">
                         {person.deathDate ? formatRecordDate(person.deathDate, lang) : person.deathYear || '—'}
                         {' '}
-                        {formatDynamicAge(person, new Date(), lang) && (
-                          <span className="whitespace-nowrap">({formatDynamicAge(person, new Date(), lang)})</span>
+                        {age && (
+                          <span className="whitespace-nowrap">({age})</span>
                         )}
                       </div>
                       {person.deathPlace && (
@@ -1518,7 +1546,7 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
                         {t('Beroep & rol', 'Occupation & Role')}
                       </div>
                       <div className="mt-0.5 font-medium break-words text-[#1C1A17]">
-                        {pickLang(lang, person.occupationNl, person.occupationEn, person.occupation)}
+                        {pickRecordText(lang, person.occupationNl, person.occupationEn, person.occupation)}
                       </div>
                     </div>
                   )}
@@ -1527,7 +1555,7 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
                 {/* Narrative Biography (bilingual NL/EN) */}
                 {(person.bioNl || person.bioEn || person.bio) && (
                   <div className="space-y-3 text-[13.5px] leading-relaxed break-words text-[#2F2C27]">
-                    {toParagraphs(pickLang(lang, person.bioNl, person.bioEn, person.bio)).map((p, i) => (
+                    {toParagraphs(pickRecordText(lang, person.bioNl, person.bioEn, person.bio)).map((p, i) => (
                       <p key={i}>{p}</p>
                     ))}
                   </div>
@@ -1551,6 +1579,8 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
 
                 {/* Qualitative Confidence Card */}
                 {person.verificationDetails && (() => {
+                  const { warningsNl, warningsEn } = person.verificationDetails;
+                  const warnings = lang === 'nl' ? warningsNl ?? warningsEn : warningsEn ?? warningsNl;
                   const conf = getConfidenceCategory(person.verificationDetails.score, lang);
                   return (
                   <div className="rounded-xl border border-[#E9E5DB] bg-[#FAF9F5] p-3 text-xs">
@@ -1598,12 +1628,9 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
                             </li>
                           ))}
                         </ul>
-                        {person.verificationDetails.warningsNl && person.verificationDetails.warningsNl.length > 0 && (
+                        {warnings && warnings.length > 0 && (
                           <div className="rounded-lg bg-[#F7ECE8] p-2 text-[#7A3A28]">
-                            {(lang === 'nl'
-                              ? person.verificationDetails.warningsNl
-                              : person.verificationDetails.warningsEn || person.verificationDetails.warningsNl
-                            ).map((w, i) => (
+                            {warnings.map((w, i) => (
                               <div key={i} className="flex items-start gap-1.5">
                                 <TriangleAlert className="mt-0.5 h-3 w-3 shrink-0" />
                                 <span>{w}</span>
@@ -1696,7 +1723,7 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
                         <div key={ev.id} className="relative">
                           <span className="absolute top-1.5 -left-[20.5px] h-2 w-2 rounded-full bg-[#B4AD9E]" />
                           <div className="text-[11px] font-medium text-[#7B756A]">
-                            {ev.date ? formatRecordDate(ev.date, lang) : ev.year || translateEventType(ev.type, lang)}
+                            {ev.date ? formatRecordDate(ev.date, lang) : ev.year || translateEventType(recordText(ev.type), lang)}
                             {ev.place ? ` · ${localizePlace(ev.place, lang)}` : ''}
                           </div>
                           <div className="mt-0.5 text-[13px] font-semibold text-[#1C1A17]">
@@ -1883,7 +1910,7 @@ const PersonRow: React.FC<{ p: Person; note?: string; onClick: () => void; onVie
   onViewTree,
 }) => {
   const { lang, t } = useLanguage();
-  const detail = rowLifespan(p, lang) || pickLang(lang, p.occupationNl, p.occupationEn, p.occupation);
+  const detail = rowLifespan(p, lang) || pickRecordText(lang, p.occupationNl, p.occupationEn, p.occupation);
   return (
     <div className="rounded-xl border border-[#EFECE4] bg-[#FAF9F5] transition hover:border-[#D5CFC2] hover:bg-[#F3F0E8]">
       <button onClick={onClick} className="flex w-full items-center gap-3 px-3 pt-2.5 pb-1 text-left">

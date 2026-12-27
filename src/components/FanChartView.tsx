@@ -1294,8 +1294,8 @@ const GenerationRail: React.FC<{
       <div
         className={`pointer-events-none absolute overflow-hidden ${
           horizontal
-            ? `inset-x-0 h-8 ${mode === 'pedigree' ? 'top-[98px] sm:top-16' : 'top-16'}`
-            : 'top-16 bottom-20 left-0 w-44'
+            ? `inset-x-0 h-8 ${mode === 'pedigree' ? 'top-[110px] sm:top-16' : 'top-16'}`
+            : `top-16 bottom-20 left-0 w-44 ${mode === 'pedigree' ? 'max-sm:[clip-path:inset(44px_0_0)]' : ''}`
         }`}
       >
         {layout.levels.map((lv) => {
@@ -1708,7 +1708,7 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
     return { width: rect.width - inset, height: rect.height };
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!svgRef.current || !gRef.current) return;
     const svg = d3.select(svgRef.current);
     const g = d3.select(gRef.current);
@@ -1755,7 +1755,7 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
   }, [endHover]);
 
   // Fit to view whenever the chart itself changes (root, mode, orientation, generations).
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!svgRef.current || !zoomRef.current || !containerRef.current) return;
     const { width, height } = usableSize();
     const small = width < 640;
@@ -1773,7 +1773,7 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
         left: small ? 12 : 32,
         right: small ? 12 : 32,
         // Clears the header, the generation labels and (pedigree on a phone) the side-branch button.
-        top: small && viewMode === 'pedigree' ? (vertical ? 130 : 146) : vertical ? 100 : 112,
+        top: small && viewMode === 'pedigree' ? 156 : vertical ? 100 : 112,
         // A phone stacks the tree controls and the archivist launcher above the navigation.
         bottom: showHelper ? (small ? 480 : Math.min(340, height * 0.42)) : small ? 132 : 88,
       };
@@ -1782,7 +1782,7 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
       const between = (lo: number, v: number, hi: number) => Math.max(lo, Math.min(hi, v));
       if (vertical && viewMode === 'pedigree') {
         // Give up a little size when that brings every generation out from under the header.
-        minK = between(small ? 0.54 : 0.6, (height - pad.top - pad.bottom) / (b.y1 - b.y0), minK);
+        minK = between(small ? 0.53 : 0.6, (height - pad.top - pad.bottom) / (b.y1 - b.y0), minK);
       } else if (vertical && small && viewMode === 'descendants') {
         // Likewise to show the root person together with all of their partners.
         minK = between(0.5, (width - pad.left - pad.right) / u.w, minK);
@@ -1841,7 +1841,11 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
     );
     const svg = d3.select(svgRef.current);
     svg.interrupt();
-    svg.call(zoomRef.current.transform, d3.zoomIdentity.translate(x, y).scale(k));
+    // Fit the HTML generation labels and the SVG in the same paint. Interactive
+    // zoom events can still batch subsequent view updates via requestAnimationFrame.
+    const fitted = d3.zoomIdentity.translate(x, y).scale(k);
+    svg.call(zoomRef.current.transform, fitted);
+    setView(fitted);
     // showHelper only matters for the initial framing; dismissing it must not move the camera.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [frame]);
@@ -2027,7 +2031,7 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
             'Broers, zussen en kinderen naast de directe lijn',
             'Siblings and children beside the direct line'
           )}
-          className={`pill-shadow absolute top-[62px] left-3 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[11px] font-medium backdrop-blur-md transition sm:top-[18px] sm:left-[17.5rem] sm:px-3.5 sm:py-2 sm:text-xs ${
+          className={`pill-shadow absolute top-[64px] left-3 inline-flex min-h-10 items-center sm:min-h-0 gap-1.5 rounded-full px-2.5 py-1.5 text-[11px] font-medium backdrop-blur-md transition sm:justify-center sm:min-w-[172px] md:top-[18px] md:left-[18.5rem] sm:px-3.5 sm:py-2 sm:text-xs ${
             allSidesShown ? 'bg-[#E4EEEF] text-[#2C626A]' : 'bg-white/95 text-[#2A2722] hover:bg-white'
           }`}
         >

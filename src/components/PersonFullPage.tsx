@@ -16,7 +16,6 @@ import {
 } from 'lucide-react';
 import { Artifact, Lang, LifeEvent, Person, SourceRecord, TimelineStory } from '../types/genealogy';
 import {
-  cardName,
   describeRelationToRoot,
   formatDynamicAge,
   formatLifespanWithAge,
@@ -26,7 +25,7 @@ import {
   getLinkedSources,
   isFormerCouple,
 } from '../utils/treeLayout';
-import { pickLang, translateArtifactCategory, useLanguage } from '../utils/i18n';
+import { translateArtifactCategory, useLanguage } from '../utils/i18n';
 import {
   artifactTitle,
   eventText,
@@ -46,12 +45,17 @@ import {
   photoCaption,
   PhotoModal,
   photoYear,
+  pickRecordText,
   PortraitProvenanceNote,
+  recordCardName,
+  recordText,
   rowLifespan,
   SourceBadge,
   toParagraphs,
   useCopyShareUrl,
+  validGallery,
   VerificationBadge,
+  withTextDates,
 } from './PersonDrawer';
 import { RichStoryText } from './RichStoryText';
 import { useStoryBody } from '../utils/archiveHydrate';
@@ -96,18 +100,19 @@ interface LifeEntry {
 
 /** Year, month and day as one comparable string; unknown parts sort before (or, for a death, after) known ones. */
 function sortKey(kind: LifeEntry['kind'], year?: number, date?: string): string {
-  const iso = date?.match(/(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?/);
+  const iso = recordText(date).match(/(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?/);
   const gap = kind === 'death' ? '99' : '00';
   const order = { birth: 0, event: 1, marriage: 1, family: 1, death: 2 }[kind];
   return `${String(year ?? iso?.[1] ?? 9999).padStart(4, '0')}-${iso?.[2] ?? gap}-${iso?.[3] ?? gap}-${order}`;
 }
 
 function yearFromDate(date?: string): number | undefined {
-  const m = date?.match(/\b(1\d{3}|20\d{2})\b/);
+  const m = recordText(date).match(/\b(1\d{3}|20\d{2})\b/);
   return m ? Number(m[1]) : undefined;
 }
 
-const titles = (e: LifeEvent) => [e.titleNl, e.titleEn, e.title].filter((x): x is string => !!x);
+const titles = (e: LifeEvent) => [e.titleNl, e.titleEn, e.title].map(recordText).filter(Boolean);
+const givenName = (p: Person) => recordText(p.firstName).trim().split(/\s+/)[0] || recordText(p.displayName);
 const BIRTH_TITLE = /^(birth of|geboorte van)\b|\b(is born|born|geboren)\b/i;
 const DEATH_TITLE = /^(death of|overlijden van)\b|\b(dies|died|overlijdt|overleden)\b/i;
 const MARRIAGE_TITLE = /\b(marr(y|ies|iage)|wedding|huwelijk|trouwen|trouwt|getrouwd)\b/i;
@@ -132,7 +137,7 @@ function buildLifeLine(
   for (const e of events) if ((e.personIds ?? []).includes(person.id)) own.set(e.id, e);
   const rest = new Set(own.values());
 
-  const firstName = person.firstName.split(/\s+/)[0];
+  const firstName = givenName(person);
   const take = (match: (e: LifeEvent) => boolean) => {
     const found = [...rest].filter(match);
     found.forEach((e) => rest.delete(e));
@@ -150,7 +155,7 @@ function buildLifeLine(
   const vital = (kind: 'birth' | 'death', year?: number, date?: string, place?: string) => {
     const records = take((e) => {
       const alone = (e.personIds ?? []).length <= 1;
-      if ((e.type ?? '').toLowerCase() === kind && alone && (!year || e.year === year)) return true;
+      if (recordText(e.type).toLowerCase() === kind && alone && (!year || e.year === year)) return true;
       const pattern = kind === 'birth' ? BIRTH_TITLE : DEATH_TITLE;
       return !!date && e.date === date && titles(e).some((x) => pattern.test(x) && x.includes(firstName));
     });
@@ -180,7 +185,7 @@ function buildLifeLine(
   // 1. Marriages & partners (uses dated Marriage events when recorded, or synthesizes a clean partner milestone)
   for (const partner of allPartners) {
     const partnerId = partner.id;
-    const partnerFirst = partner.firstName.split(/\s+/)[0] || partner.displayName;
+    const partnerFirst = givenName(partner);
     const weddings = [...rest]
       .filter(
         (e) =>
@@ -191,7 +196,7 @@ function buildLifeLine(
       .sort((a, b) => (b.date?.length ?? 0) - (a.date?.length ?? 0));
     const main = weddings[0];
     const former = isFormerCouple(person, partner);
-    const partnerDisplay = localizeName(cardName(partner), lang);
+    const partnerDisplay = localizeName(recordCardName(partner), lang);
 
     if (main) {
       const mainYear = main.year ?? yearFromDate(main.date);
@@ -240,10 +245,10 @@ function buildLifeLine(
   for (const child of family.children) {
     const childYear = child.birthYear ?? yearFromDate(child.birthDate);
     if (!childYear && !child.birthDate) continue;
-    const childFirst = (child.firstName.split(/\s+/)[0] || child.displayName).toLowerCase();
+    const childFirst = givenName(child).toLowerCase();
     const matched = take((e) => {
       const isBirthLike =
-        (e.type ?? '').toLowerCase() === 'birth' || titles(e).some((t) => BIRTH_TITLE.test(t));
+        recordText(e.type).toLowerCase() === 'birth' || titles(e).some((t) => BIRTH_TITLE.test(t));
       if (!isBirthLike) return false;
       const matchesChild =
         (e.personIds ?? []).includes(child.id) ||
@@ -268,7 +273,7 @@ function buildLifeLine(
     const otherParent = otherParentId ? partnerById.get(otherParentId) ?? peopleById.get(otherParentId) : undefined;
     const multiPartnerNote =
       allPartners.length >= 2 && otherParent
-        ? `${lang === 'nl' ? 'Met' : 'With'} ${localizeName(cardName(otherParent), lang)}`
+        ? `${lang === 'nl' ? 'Met' : 'With'} ${localizeName(recordCardName(otherParent), lang)}`
         : undefined;
     const childDate = child.birthDate ?? matched[0]?.date;
     entries.push({
@@ -278,8 +283,8 @@ function buildLifeLine(
       date: childDate,
       title:
         lang === 'nl'
-          ? `Geboorte van ${childLabel} ${localizeName(cardName(child), lang)}`
-          : `Birth of ${childLabel} ${localizeName(cardName(child), lang)}`,
+          ? `Geboorte van ${childLabel} ${localizeName(recordCardName(child), lang)}`
+          : `Birth of ${childLabel} ${localizeName(recordCardName(child), lang)}`,
       place: child.birthPlace ?? matched.find((e) => e.place)?.place,
       description: bestText(matched) ?? multiPartnerNote,
       artifactId: matched.find((e) => e.artifactId)?.artifactId,
@@ -298,10 +303,10 @@ function buildLifeLine(
     if (ownBirthYear !== undefined && pDeathYear < ownBirthYear) continue;
     if (ownDeathYear !== undefined && pDeathYear > ownDeathYear) continue;
 
-    const pFirst = (parent.firstName.split(/\s+/)[0] || parent.displayName).toLowerCase();
+    const pFirst = givenName(parent).toLowerCase();
     const matched = take((e) => {
       const isDeathLike =
-        (e.type ?? '').toLowerCase() === 'death' || titles(e).some((t) => DEATH_TITLE.test(t));
+        recordText(e.type).toLowerCase() === 'death' || titles(e).some((t) => DEATH_TITLE.test(t));
       if (!isDeathLike) return false;
       const matchesParent =
         (e.personIds ?? []).includes(parent.id) ||
@@ -330,8 +335,8 @@ function buildLifeLine(
       date: pDeathDate,
       title:
         lang === 'nl'
-          ? `Overlijden van ${role} ${localizeName(cardName(parent), lang)}`
-          : `Death of ${role} ${localizeName(cardName(parent), lang)}`,
+          ? `Overlijden van ${role} ${localizeName(recordCardName(parent), lang)}`
+          : `Death of ${role} ${localizeName(recordCardName(parent), lang)}`,
       place: parent.deathPlace ?? matched.find((e) => e.place)?.place,
       description: bestText(matched),
       artifactId: matched.find((e) => e.artifactId)?.artifactId,
@@ -369,7 +374,7 @@ function mainPlaces(entries: LifeEntry[], lang: Lang, max = 8): string[] {
   for (const { place } of entries) {
     // Skip routes and combined place names.
     if (!place || /\s[-–/]\s|\/|\s(en|and)\s\p{Lu}/u.test(place)) continue;
-    const parts = place.replace(/\s*\(.*\)/, '').split(',').map((x) => x.trim());
+    const parts = recordText(place).replace(/\s*\(.*\)/, '').split(',').map((x) => x.trim());
     // For a street address, use the town after the first comma.
     const raw = /\d/.test(parts[0]) && parts[1] ? parts[1] : parts[0];
     const town = localizePlace(raw, lang);
@@ -423,9 +428,9 @@ const StoryCard: React.FC<Pick<PersonFullPageProps, 'onEnsureStoryLoaded' | 'pre
   const { lang, t } = useLanguage();
   const [open, setOpen] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
-  const summary = pickLang(lang, story.summaryNl, story.summaryEn, story.summary);
-  const body = pickLang(lang, story.bodyNl, story.bodyEn, story.body);
-  const subtitle = pickLang(lang, story.subtitleNl, story.subtitleEn, story.subtitle);
+  const summary = pickRecordText(lang, story.summaryNl, story.summaryEn, story.summary);
+  const body = pickRecordText(lang, story.bodyNl, story.bodyEn, story.body);
+  const subtitle = pickRecordText(lang, story.subtitleNl, story.subtitleEn, story.subtitle);
   const image = imageFailed ? undefined : story.thumbnailUrl ?? artifact?.imageUrl;
   const hasMore = story.hasBody || (!!body && body !== summary);
   const { pending: bodyPending, failed: bodyFailed, retry } = useStoryBody(story, open, onEnsureStoryLoaded);
@@ -451,7 +456,7 @@ const StoryCard: React.FC<Pick<PersonFullPageProps, 'onEnsureStoryLoaded' | 'pre
           {story.place ? `, ${localizePlace(story.place, lang)}` : ''}
         </p>
         <h3 className="mt-1 font-serif-editorial text-[21px] leading-snug text-balance text-[#1B1917]">
-          {pickLang(lang, story.titleNl, story.titleEn, story.title)}
+          {pickRecordText(lang, story.titleNl, story.titleEn, story.title)}
         </h3>
         {subtitle && <p className="mt-1 font-serif-editorial text-base text-[#5C5850] italic">{subtitle}</p>}
         {bodyFailed ? (
@@ -508,7 +513,7 @@ const LifeLineRow: React.FC<{
 }> = ({ entry, showYear, artifact, onOpenArtifact, onSelectPerson }) => {
   const { lang } = useLanguage();
   // The year already stands in the margin, so the date line only adds what is more precise.
-  const date = entry.date && entry.date !== String(entry.year) ? formatRecordDate(entry.date, lang) : '';
+  const date = entry.date && recordText(entry.date) !== String(entry.year) ? formatRecordDate(entry.date, lang) : '';
   const isVital = entry.kind === 'birth' || entry.kind === 'death' || entry.kind === 'marriage';
   return (
     <li className="grid grid-cols-[3.25rem_1fr] gap-x-4 sm:grid-cols-[4.5rem_1fr] sm:gap-x-6">
@@ -780,7 +785,7 @@ const PersonArticle: React.FC<PersonFullPageProps> = ({
       : describeRelationToRoot(rootId, person.id, peopleById, lang, branches);
     // Without a direct relation the helper returns the branch name, which already stands in the top bar.
     if (!label || label === getBranchLabel(person.branch, lang, branches)) return '';
-    return `${label} ${t('van', 'of')} ${root.firstName.split(/\s+/)[0]}`;
+    return `${label} ${t('van', 'of')} ${givenName(root)}`;
   }, [root, rootId, person, peopleById, lang, t, branches]);
 
   const family = useMemo(() => getImmediateFamily(person, peopleById), [person, peopleById]);
@@ -802,7 +807,7 @@ const PersonArticle: React.FC<PersonFullPageProps> = ({
 
   // The portrait opens in the same viewer; a gallery entry with the same url wins, it has a real caption.
   const provenance = person.portraitProvenance;
-  const gallery = (person.gallery ?? []).filter((ph) => !failedUrls.includes(ph.url));
+  const gallery = validGallery(person.gallery).filter((ph) => !failedUrls.includes(ph.url));
   const hasPortrait = !!person.portrait && !failedUrls.includes(person.portrait);
   const photos: GalleryPhoto[] =
     hasPortrait && !gallery.some((ph) => ph.url === person.portrait)
@@ -831,10 +836,11 @@ const PersonArticle: React.FC<PersonFullPageProps> = ({
   };
 
   const color = getBranchColor(person.branch, branches);
-  const lifespan = formatLifespanWithAge(person, lang);
-  const age = formatDynamicAge(person, new Date(), lang);
-  const paragraphs = toParagraphs(pickLang(lang, person.bioNl, person.bioEn, person.bio));
-  const occupation = pickLang(lang, person.occupationNl, person.occupationEn, person.occupation);
+  const datedPerson = withTextDates(person);
+  const lifespan = formatLifespanWithAge(datedPerson, lang);
+  const age = formatDynamicAge(datedPerson, new Date(), lang);
+  const paragraphs = toParagraphs(pickRecordText(lang, person.bioNl, person.bioEn, person.bio));
+  const occupation = pickRecordText(lang, person.occupationNl, person.occupationEn, person.occupation);
   const places = useMemo(() => mainPlaces(lifeLine, lang), [lifeLine, lang]);
   const verification = person.verificationDetails;
   const warnings =
@@ -883,7 +889,7 @@ const PersonArticle: React.FC<PersonFullPageProps> = ({
               className="flex h-36 w-36 shrink-0 items-center justify-center rounded-full border-[5px] border-white font-serif-display text-5xl text-[#1B1917] ring-1 ring-[#E6E2D8] sm:h-48 sm:w-48 sm:text-7xl"
               style={{ backgroundColor: `${color}40` }}
             >
-              {getInitials(cardName(person))}
+              {getInitials(recordCardName(person))}
             </div>
           )}
           <div className="min-w-0 flex-1">
@@ -1086,7 +1092,7 @@ const PersonArticle: React.FC<PersonFullPageProps> = ({
                       {artifactTitle(a, lang)}
                     </span>
                     <span className="mt-0.5 block text-[13px] leading-snug text-[#6B665D]">
-                      {[a.date && formatRecordDate(a.date, lang), translateArtifactCategory(a.category, lang)].filter(Boolean).join(', ')}
+                      {[a.date && formatRecordDate(a.date, lang), translateArtifactCategory(recordText(a.category), lang)].filter(Boolean).join(', ')}
                     </span>
                   </button>
                 ))}
@@ -1208,7 +1214,7 @@ export const PersonFullPage: React.FC<PersonFullPageProps> = (props) => {
               </li>
               <li className="flex min-w-0 items-center gap-2" aria-current="page">
                 <span aria-hidden="true">/</span>
-                <span className="truncate text-[#1B1917]">{localizeName(cardName(person), lang)}</span>
+                <span className="truncate text-[#1B1917]">{localizeName(recordCardName(person), lang)}</span>
               </li>
             </ol>
           </nav>

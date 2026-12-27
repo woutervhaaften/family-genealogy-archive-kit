@@ -20,7 +20,7 @@ import {
   MessageSquarePlus,
   Smartphone,
 } from 'lucide-react';
-import { Artifact, LineageBranch, SourceRecord, TimelineStory } from './types/genealogy';
+import { Artifact, Lang, LineageBranch, SourceRecord, TimelineStory } from './types/genealogy';
 import { FanChartView } from './components/FanChartView';
 import { PersonDrawer } from './components/PersonDrawer';
 import type {
@@ -42,6 +42,7 @@ import { clearSwCaches, registerServiceWorker, usePwaInstall } from './utils/pwa
 import {
   canPrefetch,
   hydrateArchiveDataset,
+  mergeArchiveLanguage,
   type CompactWireArchive,
   type FilmPayloadBundle,
   type HydratedArchiveDataset,
@@ -133,6 +134,31 @@ function OverlayLoadingFallback() {
   );
 }
 
+type ArchiveSnapshot = HydratedArchiveDataset & {
+  snapshotId: number;
+  version: string | null;
+  scopeFingerprint: string | null;
+};
+
+function archiveIdentity(response: Response) {
+  return {
+    version: response.headers.get('X-Archive-Version'),
+    scopeFingerprint: response.headers.get('X-Archive-Scope'),
+  };
+}
+
+async function clearSwCachesBounded(timeoutMs = 1000) {
+  let timer: number | undefined;
+  try {
+    await Promise.race([
+      clearSwCaches().catch(() => {}),
+      new Promise<void>(resolve => { timer = window.setTimeout(resolve, timeoutMs); }),
+    ]);
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 type TabKey = 'tree' | 'stories' | 'artifacts' | 'timeline' | 'places' | 'summary';
 type TreeViewMode = 'fan' | 'pedigree' | 'descendants';
 
@@ -216,17 +242,18 @@ export function App() {
 
 type DetailLoader = (id: string) => Promise<void>;
 
-// Each boot/refresh gets its own request maps. The people array is stable through
-// incremental merges and replaced on refresh, so old responses cannot cross sessions.
+// Language merges rebuild people for React memoization. Keep detail requests
+// alive across those merges, scoped to the boot/refresh that created them.
 function createDetailLoaders(
-  { people, stories, artifacts, deferred }: HydratedArchiveDataset,
-  setArchive: React.Dispatch<React.SetStateAction<HydratedArchiveDataset | null>>,
+  { snapshotId, stories, artifacts, deferred }: ArchiveSnapshot,
+  setArchive: React.Dispatch<React.SetStateAction<ArchiveSnapshot | null>>,
+  fetchArchive: (url: string) => Promise<Response>,
 ) {
   function makeLoader<T extends { id: string }>(
     kind: 'story' | 'artifact',
     eligible: Set<string>,
     fields: (keyof T)[],
-    merge: (archive: HydratedArchiveDataset, detail: T) => HydratedArchiveDataset,
+    merge: (archive: ArchiveSnapshot, detail: T) => ArchiveSnapshot,
   ): DetailLoader {
     const inFlight = new Map<string, Promise<void>>();
     return (id) => {
@@ -234,7 +261,7 @@ function createDetailLoaders(
       const existing = inFlight.get(id);
       if (existing) return existing;
 
-      const task = fetch(`/api/archive/${kind}/${encodeURIComponent(id)}`, { credentials: 'same-origin' })
+      const task = fetchArchive(`/api/archive/${kind}/${encodeURIComponent(id)}`)
         .then(async (response) => {
           if (!response.ok) throw new Error(`Archive ${kind}: ${response.status}`);
           const detail = (await response.json())[kind] as T | undefined;
@@ -243,7 +270,7 @@ function createDetailLoaders(
               !fields.some(key => detail[key])) {
             throw new Error('Invalid archive detail');
           }
-          setArchive(current => current?.people === people ? merge(current, detail) : current);
+          setArchive(current => current?.snapshotId === snapshotId ? merge(current, detail) : current);
           eligible.delete(id);
         })
         .finally(() => { inFlight.delete(id); });
@@ -291,30 +318,109 @@ function createDetailLoaders(
 function ArchiveApp() {
   const [detailLoaders, setDetailLoaders] = useState<ReturnType<typeof createDetailLoaders> | null>(null);
   const initParams = useMemo(() => new URLSearchParams(window.location.search), []);
-  const [archive, setArchive] = useState<HydratedArchiveDataset | null>(null);
+  const [archive, setArchive] = useState<ArchiveSnapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [viewer, setViewer] = useState<ViewerIdentity | null>(null);
   const [initialRootId, setInitialRootId] = useState<string>('');
   const [initialMaxGenerations, setInitialMaxGenerations] = useState<number>(16);
 
-  // Only the Vite development build can fall back to the bundled demo.
+  const sourceRequests = useRef(new Set<string>());
+  const [sourceStatus, setSourceStatus] = useState<'idle' | 'loading' | 'error'>('idle');
+
+  const { lang } = useLanguage();
+  const bootLang = useRef(lang).current;
+  const refreshSeqRef = useRef(0);
+  const refreshInFlightRef = useRef(0);
+  const loadedLangsRef = useRef<Set<Lang>>(new Set());
+  const pendingLangRef = useRef<Lang | null>(null);
+  const expiredRef = useRef(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const snapshotId = archive?.snapshotId;
+
   useEffect(() => {
-    let cancelled = false;
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) window.location.reload();
+    };
+    window.addEventListener('pageshow', handlePageShow);
+    return () => window.removeEventListener('pageshow', handlePageShow);
+  }, []);
+
+  const resetSourceLoads = useCallback(() => {
+    sourceRequests.current = new Set();
+    setSourceStatus('idle');
+  }, []);
+
+  const clearSession = useCallback(() => {
+    expiredRef.current = true;
+    ++refreshSeqRef.current;
+    loadedLangsRef.current.clear();
+    pendingLangRef.current = null;
+    resetSourceLoads();
+    setArchive(null);
+    setViewer(null);
+    setDetailLoaders(null);
+    setInitialRootId('');
+    try {
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const key = localStorage.key(i);
+        if (key?.startsWith('archivist_history_') || key?.startsWith('archivist_model_prefs_')) {
+          localStorage.removeItem(key);
+        }
+      }
+    } catch {
+      // Restricted browser storage must not block server logout.
+    }
+    resetTelemetry();
+  }, [resetSourceLoads]);
+
+  // A 401 is authoritative even when a newer request has already succeeded.
+  const fetchArchive = useCallback(async (url: string, init?: RequestInit) => {
+    if (expiredRef.current) throw new Error('Session expired');
+    const response = await fetch(url, { credentials: 'same-origin', ...init });
+    if (response.status === 401 && !expiredRef.current) {
+      clearSession();
+      await clearSwCachesBounded(1000);
+      window.location.replace('/login');
+    }
+    if (expiredRef.current) throw new Error('Session expired');
+    return response;
+  }, [clearSession]);
+
+  const replaceArchive = useCallback((data: HydratedArchiveDataset, seq: number, identity: ReturnType<typeof archiveIdentity>) => {
+    const next = { ...data, snapshotId: seq, ...identity };
+    loadedLangsRef.current = new Set(data.wireLang && data.wireLang !== 'both'
+      ? [data.wireLang] : ['nl', 'en']);
+    pendingLangRef.current = null;
+    resetSourceLoads();
+    setDetailLoaders(createDetailLoaders(next, setArchive, fetchArchive));
+    setArchive(next);
+    const resolvedRoot = [
+      initParams.get('root'),
+      data.config?.site?.defaultRootId,
+      data.meta.defaultRootId,
+    ].find((id) => id && data.people.some((p) => p.id === id));
+    setInitialRootId(resolvedRoot || data.people[0]?.id || '');
+    setInitialMaxGenerations(
+      Math.min(17, Math.max(8, data.meta.stats.maxGenerations || 16))
+    );
+  }, [fetchArchive, initParams, resetSourceLoads]);
+
+  useEffect(() => {
+    const seq = ++refreshSeqRef.current;
     async function boot() {
       try {
         const dev = import.meta.env.DEV;
         const request = (path: string) =>
-          fetch(path, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+          fetchArchive(path, { headers: { Accept: 'application/json' } })
             .catch((error: unknown) => {
-              if (dev) return null;
+              if (dev && !expiredRef.current) return null;
               throw error;
             });
-        const [meRes, archRes] = await Promise.all([request('/api/auth/me'), request('/api/archive?mode=core')]);
-        if (cancelled) return;
-        if (archRes?.status === 401 || meRes?.status === 401) {
-          window.location.href = '/login';
-          return;
-        }
+        const [meRes, archRes] = await Promise.all([
+          request('/api/auth/me'),
+          request(`/api/archive?mode=core&lang=${bootLang}`),
+        ]);
+        if (seq !== refreshSeqRef.current) return;
 
         // A missing Vite route can return the HTML app shell with a 200 status.
         const hasData = (res: Response) =>
@@ -333,6 +439,7 @@ function ArchiveApp() {
           ]);
           rawData = {
             ...familyArchive,
+            wireLang: 'both',
             curatedFilms: films.films,
             filmAudioManifest: audio.clips,
             config: {
@@ -346,10 +453,9 @@ function ArchiveApp() {
           throw new Error('Kon de stamboomgegevens niet laden.');
         }
 
-        if (cancelled) return;
+        if (seq !== refreshSeqRef.current) return;
         const archData = hydrateArchiveDataset(rawData);
-        setDetailLoaders(createDetailLoaders(archData, setArchive));
-        setArchive(archData);
+        replaceArchive(archData, seq, archRes ? archiveIdentity(archRes) : { version: null, scopeFingerprint: null });
         if (meData && typeof meData.email === 'string') {
           setViewer(meData);
           initTelemetry(meData, meData.analytics);
@@ -358,34 +464,17 @@ function ArchiveApp() {
         if (configTitle) {
           document.title = configTitle;
         }
-        const resolvedRoot = [
-          initParams.get('root'),
-          archData.config?.site?.defaultRootId,
-          archData.meta.defaultRootId,
-        ].find((id) => id && archData.people.some((p) => p.id === id));
-        setInitialRootId(resolvedRoot || archData.people[0]?.id || '');
-        setInitialMaxGenerations(
-          Math.min(17, Math.max(8, archData.meta.stats.maxGenerations || 16))
-        );
       } catch (err: unknown) {
-        if (!cancelled) {
+        if (seq === refreshSeqRef.current) {
           setLoadError(err instanceof Error ? err.message : 'Laden mislukt.');
         }
       }
     }
-    boot();
-    return () => {
-      cancelled = true;
-    };
-  }, [initParams]);
+    void boot();
+    return () => { ++refreshSeqRef.current; };
+  }, [bootLang, initParams, fetchArchive, replaceArchive]);
 
-  // The people array is stable across partial updates, and replaced on archive refresh.
-  // Keep requests scoped to that snapshot so a late reply cannot repopulate a new scope.
-  const people = archive?.people;
   const deferSources = archive?.deferred?.sources;
-  const sourceRequests = useRef(new Set<string>());
-  const [sourceStatus, setSourceStatus] = useState<'idle' | 'loading' | 'error'>('idle');
-
   const loadSources = useCallback(async (personId?: string) => {
     const requests = sourceRequests.current;
     const key = personId ?? '';
@@ -396,13 +485,13 @@ function ArchiveApp() {
       const url = personId
         ? `/api/archive/sources?personId=${encodeURIComponent(personId)}`
         : '/api/archive/sources';
-      const response = await fetch(url, { credentials: 'same-origin' });
+      const response = await fetchArchive(url);
       if (!response.ok) throw new Error('Source request failed');
       const { sources }: { sources: SourceRecord[] } = await response.json();
       if (requests !== sourceRequests.current) return;
       if (!Array.isArray(sources)) throw new Error('Missing sources');
       setArchive((current) => {
-        if (!current?.deferred?.sources || current.people !== people) return current;
+        if (!current?.deferred?.sources || current.snapshotId !== snapshotId) return current;
         if (!personId) {
           return { ...current, sources, deferred: { ...current.deferred, sources: false } };
         }
@@ -417,32 +506,70 @@ function ArchiveApp() {
       requests.delete(key);
       if (!personId) setSourceStatus('error');
     }
-  }, [deferSources, people]);
+  }, [deferSources, fetchArchive, snapshotId]);
 
   const ensureAllSources = useCallback(() => { void loadSources(); }, [loadSources]);
   const handleFilmsLoaded = useCallback(({ curatedFilms, filmAudioManifest }: FilmPayloadBundle) => {
-    setArchive((current) => current && current.people === people
+    setArchive((current) => current && current.snapshotId === snapshotId
       ? { ...current, curatedFilms, filmAudioManifest, deferred: { ...current.deferred, films: false } }
       : current
     );
-  }, [people]);
+  }, [snapshotId]);
 
   const refreshArchive = useCallback(async () => {
+    if (expiredRef.current) return;
+    const seq = ++refreshSeqRef.current;
+    pendingLangRef.current = null;
+    refreshInFlightRef.current += 1;
+    setRefreshing(true);
     try {
-      const archRes = await fetch('/api/archive?mode=core', {
-        credentials: 'same-origin',
-        cache: 'no-cache',
-      });
-      if (!archRes.ok) return;
-      const refreshed = hydrateArchiveDataset(await archRes.json());
-      sourceRequests.current = new Set();
-      setDetailLoaders(createDetailLoaders(refreshed, setArchive));
-      setArchive(refreshed);
-      setSourceStatus('idle');
+      const response = await fetchArchive(`/api/archive?mode=core&lang=${lang}`, { cache: 'no-cache' });
+      if (!response.ok || seq !== refreshSeqRef.current) return;
+      const data: CompactWireArchive = await response.json();
+      if (seq !== refreshSeqRef.current) return;
+      replaceArchive(hydrateArchiveDataset(data), seq, archiveIdentity(response));
     } catch {
-      // Ignore transient refresh errors; user can still continue seamlessly.
+      // Keep the previous snapshot on transient errors.
+    } finally {
+      refreshInFlightRef.current = Math.max(0, refreshInFlightRef.current - 1);
+      setRefreshing(refreshInFlightRef.current > 0);
     }
-  }, []);
+  }, [lang, fetchArchive, replaceArchive]);
+
+  const version = archive?.version;
+  const scopeFingerprint = archive?.scopeFingerprint;
+  useEffect(() => {
+    // Let a refresh finish first. A switch back during a language fetch can
+    // reuse the same request, since merging leaves the active language intact.
+    if (!snapshotId || refreshing || refreshInFlightRef.current || expiredRef.current ||
+        loadedLangsRef.current.has(lang) || pendingLangRef.current === lang) return;
+    const seq = ++refreshSeqRef.current;
+    pendingLangRef.current = lang;
+    async function loadLanguage() {
+      try {
+        const response = await fetchArchive(`/api/archive?mode=core&lang=${lang}`);
+        if (!response.ok || seq !== refreshSeqRef.current) return;
+        const data: CompactWireArchive = await response.json();
+        if (seq !== refreshSeqRef.current) return;
+        const incoming = hydrateArchiveDataset(data);
+        const identity = archiveIdentity(response);
+        if (!version || !scopeFingerprint || identity.version !== version || identity.scopeFingerprint !== scopeFingerprint) {
+          // Viewer permissions and preferred roots can change independently of the data.
+          replaceArchive(incoming, seq, identity);
+          return;
+        }
+        loadedLangsRef.current.add(lang);
+        setArchive(current => current && current.snapshotId === snapshotId
+          ? { ...mergeArchiveLanguage(current, incoming, lang), snapshotId, ...identity }
+          : current);
+      } catch {
+        // Keep the available language. A later switch retries the request.
+      } finally {
+        if (seq === refreshSeqRef.current) pendingLangRef.current = null;
+      }
+    }
+    void loadLanguage();
+  }, [lang, snapshotId, version, scopeFingerprint, refreshing, fetchArchive, replaceArchive]);
 
   if (loadError) {
     return (
@@ -451,7 +578,7 @@ function ArchiveApp() {
         <p className="mt-2 max-w-md text-xs text-[#6B665D]">{loadError}</p>
         <button
           onClick={() => window.location.reload()}
-          className="mt-4 rounded-full bg-[#1C1A17] px-4 py-2 text-xs font-medium text-[#FAF9F5]"
+          className="mt-4 min-h-11 rounded-full bg-[#1C1A17] px-4 py-2 text-xs font-medium text-[#FAF9F5]"
         >
           Opnieuw proberen
         </button>
@@ -471,6 +598,8 @@ function ArchiveApp() {
   return (
     <ArchiveConfigProvider config={archive.config}>
       <ArchiveShell
+        key={archive.scopeFingerprint}
+        fetchArchive={fetchArchive}
         archive={archive}
         viewer={viewer}
         initParams={initParams}
@@ -482,13 +611,15 @@ function ArchiveApp() {
         onEnsureAllSources={ensureAllSources}
         onFilmsLoaded={handleFilmsLoaded}
         onRefreshArchive={refreshArchive}
+        onLogoutClear={clearSession}
       />
     </ArchiveConfigProvider>
   );
 }
 
 interface ArchiveShellProps {
-  archive: HydratedArchiveDataset;
+  fetchArchive: (url: string, init?: RequestInit) => Promise<Response>;
+  archive: ArchiveSnapshot;
   viewer: ViewerIdentity | null;
   initParams: URLSearchParams;
   initialRootId: string;
@@ -499,9 +630,11 @@ interface ArchiveShellProps {
   onEnsureAllSources: () => void;
   onFilmsLoaded: (bundle: FilmPayloadBundle) => void;
   onRefreshArchive: () => Promise<void>;
+  onLogoutClear: () => void;
 }
 
 function ArchiveShell({
+  fetchArchive,
   archive,
   viewer,
   initParams,
@@ -513,6 +646,7 @@ function ArchiveShell({
   onEnsureAllSources,
   onFilmsLoaded,
   onRefreshArchive,
+  onLogoutClear,
 }: ArchiveShellProps) {
   const { lang, setLang, t } = useLanguage();
   const {
@@ -575,7 +709,7 @@ function ArchiveShell({
     initParams.get('artifact')
   );
   const [artifactContext, setArtifactContext] = useState<{
-    people: HydratedArchiveDataset['people'];
+    snapshotId: number;
     list: Artifact[];
   } | null>(null);
   const [focusTrigger, setFocusTrigger] = useState<{ personId: string; ts: number } | null>(null);
@@ -583,7 +717,9 @@ function ArchiveShell({
     { kind: 'person'; personId: string } | { kind: 'branch'; branch: LineageBranch } | null
   >(initialFilmTarget);
   const [filmMenuOpen, setFilmMenuOpen] = useState(false);
-  const [placeDrawerOpen, setPlaceDrawerOpen] = useState(false);
+  const [placeDrawerOpen, setPlaceDrawerOpen] = useState<boolean>(
+    () => initialTab === 'places' && Boolean(initParams.get('place')?.trim())
+  );
   const [storyReaderOpen, setStoryReaderOpen] = useState(false);
 
   const [zoomPercent, setZoomPercent] = useState<number>(62);
@@ -665,9 +801,7 @@ function ArchiveShell({
   const refreshPendingContributions = useCallback(async () => {
     if (viewer?.role !== 'admin') return;
     try {
-      const res = await fetch('/api/admin/contributions?status=pending', {
-        credentials: 'same-origin',
-      });
+      const res = await fetchArchive('/api/admin/contributions?status=pending');
       if (!res.ok) return;
       const json = (await res.json()) as { pendingCount?: number };
       if (typeof json.pendingCount === 'number') {
@@ -676,7 +810,7 @@ function ArchiveShell({
     } catch {
       // ignore non-fatal badge fetch errors
     }
-  }, [viewer?.role]);
+  }, [viewer?.role, fetchArchive]);
 
   useEffect(() => {
     refreshPendingContributions();
@@ -714,9 +848,9 @@ function ArchiveShell({
 
   const selectedPerson = selectedPersonId ? peopleById.get(selectedPersonId) || null : null;
   // Keep the filtered order but use hydrated rows and discard lists from older scopes.
-  const artifactContextList = useMemo(() => artifactContext?.people === archive.people
+  const artifactContextList = useMemo(() => artifactContext?.snapshotId === archive.snapshotId
     ? artifactContext.list.map(a => artifactsById.get(a.id) ?? a)
-    : null, [artifactContext, archive.people, artifactsById]);
+    : null, [artifactContext, archive.snapshotId, artifactsById]);
 
   // Scans opened from the source register may exist only in the context list, not in the archive itself.
   const activeArtifact = activeArtifactId
@@ -894,7 +1028,7 @@ function ArchiveShell({
   const handleOpenArtifact = useCallback(
     (id: string, list?: Artifact[]) => {
       setActiveArtifactId(id);
-      setArtifactContext(list?.length ? { people: archive.people, list } : null);
+      setArtifactContext(list?.length ? { snapshotId: archive.snapshotId, list } : null);
       const art = artifactsById.get(id) || list?.find((a) => a.id === id);
       trackEvent('artifact_view', {
         targetType: 'artifact',
@@ -902,7 +1036,7 @@ function ArchiveShell({
         targetLabel: art ? pickLang(lang, art.titleNl, art.titleEn, art.title) : id,
       });
     },
-    [archive.people, artifactsById, lang],
+    [archive.snapshotId, artifactsById, lang],
   );
 
   const handleShowInTree = useCallback(
@@ -1030,34 +1164,41 @@ function ArchiveShell({
     return availableBranchFilms.some((film) => film.branch === activeFilm.branch);
   }, [archive, activeFilm, peopleById, availableBranchFilms]);
 
-  const stepZoom = (delta: number) => {
-    if (activeTab === 'places') {
-      setZoomPercent((z) => Math.max(40, Math.min(3500, Math.round(z * (delta > 0 ? 1.35 : 0.74)))));
-    } else if (activeTab === 'tree') {
-      setTreeZoomCommand({ factor: delta > 0 ? 1.3 : 1 / 1.3 });
-    } else {
-      setZoomPercent((z) => Math.max(15, Math.min(350, z + delta)));
+  // Resolve the deferred bundle through the same session guard before mounting the player.
+  const needsFilms = hasValidActiveFilm && !!archive.deferred?.films;
+  const [filmLoadFailed, setFilmLoadFailed] = useState(false);
+  useEffect(() => {
+    if (!needsFilms || filmLoadFailed) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function loadFilms() {
+      try {
+        const response = await fetchArchive('/api/archive/films', { signal });
+        if (!response.ok) throw new Error('Film request failed');
+        const bundle: FilmPayloadBundle = await response.json();
+        if (!bundle.curatedFilms || !bundle.filmAudioManifest) throw new Error('Incomplete film data');
+        if (!signal.aborted) onFilmsLoaded(bundle);
+      } catch {
+        if (!signal.aborted) setFilmLoadFailed(true);
+      }
     }
+    void loadFilms();
+    return () => controller.abort();
+  }, [needsFilms, filmLoadFailed, fetchArchive, onFilmsLoaded]);
+
+  const stepZoom = (delta: number) => {
+    setTreeZoomCommand({ factor: delta > 0 ? 1.3 : 1 / 1.3 });
   };
 
   const handleLogout = async () => {
-    setArchivistMounted(false);
+    onLogoutClear();
     try {
-      for (let i = localStorage.length - 1; i >= 0; i--) {
-        const key = localStorage.key(i);
-        if (key?.startsWith('archivist_history_') || key?.startsWith('archivist_model_prefs_')) {
-          localStorage.removeItem(key);
-        }
-      }
-    } catch {
-      // Restricted browser storage must not block server logout.
-    }
-    resetTelemetry();
-    try {
-      await clearSwCaches().catch(() => {});
-      await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+      await Promise.allSettled([
+        clearSwCachesBounded(1000),
+        fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }),
+      ]);
     } finally {
-      window.location.href = '/login';
+      window.location.replace('/login');
     }
   };
 
@@ -1085,9 +1226,9 @@ function ArchiveShell({
               setProfileMenuOpen(false);
             }}
             aria-expanded={rootMenuOpen}
-            className="pill-shadow inline-flex items-center gap-2 rounded-full bg-white/95 px-3 py-1.5 whitespace-nowrap backdrop-blur-md transition hover:bg-white sm:px-4 sm:py-2"
+            className="pill-shadow inline-flex min-h-10 items-center gap-2 rounded-full bg-white/95 px-3 py-1.5 whitespace-nowrap backdrop-blur-md transition hover:bg-white sm:min-h-0 sm:px-4 sm:py-2"
           >
-            <span className="max-sm:max-w-[calc(100vw-270px)] truncate font-serif-editorial text-[15px] italic tracking-tight text-[#1C1A17] sm:text-[17px]">
+            <span className="max-sm:max-w-[calc(100vw-270px)] sm:min-w-[88px] truncate font-serif-editorial text-[15px] italic tracking-tight text-[#1C1A17] sm:text-[17px]">
               {shortTreeLabel}
             </span>
             <ChevronDown className="h-3.5 w-3.5 text-[#7B756A]" />
@@ -1139,11 +1280,11 @@ function ArchiveShell({
                 setProfileMenuOpen(false);
               }}
               aria-expanded={filmMenuOpen}
-              className="pill-shadow inline-flex min-h-9 items-center gap-1.5 rounded-full bg-[#265D5A] px-3 py-1.5 text-xs font-medium whitespace-nowrap text-white backdrop-blur-md transition hover:bg-[#1E4C49] sm:px-3.5 sm:py-2"
+              className="pill-shadow inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[#265D5A] px-3 py-1.5 text-xs font-medium whitespace-nowrap text-white backdrop-blur-md transition hover:bg-[#1E4C49] sm:min-h-9 sm:px-3.5 sm:py-2"
               aria-label={t('Bekijk takfilms', 'Watch branch films')}
             >
               <Film className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden xs:inline sm:inline">{t('Takfilms', 'Films')}</span>
+              <span className="hidden sm:inline sm:min-w-[52px]">{t('Takfilms', 'Films')}</span>
               <ChevronDown className="h-3 w-3 opacity-80" />
             </button>
 
@@ -1209,7 +1350,7 @@ function ArchiveShell({
         <button
           onClick={() => setLang(lang === 'nl' ? 'en' : 'nl')}
           aria-label={t('Taal: Nederlands. Wissel naar Engels', 'Language: English. Switch to Dutch')}
-          className="pill-shadow inline-flex h-9 items-center rounded-full bg-white/95 px-2.5 text-[11px] font-semibold text-[#1C1A17] backdrop-blur-md transition hover:bg-white md:hidden"
+          className="pill-shadow inline-flex h-10 min-w-10 items-center justify-center rounded-full bg-white/95 px-2.5 text-[11px] font-semibold text-[#1C1A17] backdrop-blur-md transition hover:bg-white md:hidden"
         >
           {lang === 'nl' ? 'NL' : 'EN'}
         </button>
@@ -1245,8 +1386,8 @@ function ArchiveShell({
           }}
           {...intentProps(loadCommandSearch)}
           aria-label={t('Zoeken', 'Search')}
-          className={`pill-shadow inline-flex h-9 w-9 items-center justify-center gap-2.5 rounded-full bg-white/95 text-xs text-[#5C5850] backdrop-blur-md transition hover:bg-white hover:text-[#1C1A17] ${
-            rightDrawerOpen ? '' : 'lg:w-auto lg:px-3.5'
+          className={`pill-shadow inline-flex h-10 w-10 items-center justify-center gap-2.5 rounded-full bg-white/95 text-xs text-[#5C5850] backdrop-blur-md transition hover:bg-white hover:text-[#1C1A17] sm:h-9 sm:w-9 ${
+            rightDrawerOpen ? '' : 'lg:w-auto lg:min-w-[108px] lg:px-3.5 min-[85rem]:min-w-[136px]'
           }`}
         >
           <Search className="h-3.5 w-3.5" />
@@ -1267,7 +1408,7 @@ function ArchiveShell({
             title={t('Correctie, verhaal of foto bijdragen', 'Share a correction, story, or photo')}
             aria-label={t('Bijdragen', 'Contribute')}
             className={`pill-shadow hidden h-9 items-center justify-center gap-1.5 rounded-full bg-white/95 text-xs font-medium text-[#265D5A] backdrop-blur-md transition hover:bg-white hover:text-[#1B4744] md:inline-flex ${
-              rightDrawerOpen ? 'w-9' : 'w-9 xl:w-auto xl:px-3'
+              rightDrawerOpen ? 'w-9' : 'w-9 xl:w-auto xl:min-w-[112px] xl:px-3'
             }`}
           >
             <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
@@ -1278,7 +1419,7 @@ function ArchiveShell({
         {/* Below md this lives in the profile menu; it stays visible when there is no profile pill */}
         <button
           onClick={() => setAboutOpen(true)}
-          className={`pill-shadow h-9 w-9 items-center justify-center rounded-full bg-white/95 text-[#5C5850] backdrop-blur-md transition hover:bg-white hover:text-[#1C1A17] ${
+          className={`pill-shadow h-10 w-10 items-center justify-center rounded-full bg-white/95 text-[#5C5850] backdrop-blur-md transition hover:bg-white hover:text-[#1C1A17] sm:h-9 sm:w-9 ${
             viewer ? 'hidden md:flex' : 'flex'
           }`}
           title={t('Over deze stamboom, validatie & bronnen', 'About this archive, validation & sources')}
@@ -1298,7 +1439,7 @@ function ArchiveShell({
                 setGenMenuOpen(false);
                 setViewMenuOpen(false);
               }}
-              className={`pill-shadow relative flex items-center gap-1.5 rounded-full bg-[#F3F2EE]/95 py-1 pr-2 pl-1 text-left backdrop-blur-md transition hover:bg-white sm:pl-1.5 ${
+              className={`pill-shadow relative flex min-h-10 items-center gap-1.5 rounded-full bg-[#F3F2EE]/95 py-1 pr-2 pl-1.5 text-left backdrop-blur-md transition hover:bg-white sm:min-h-0 ${
                 rightDrawerOpen ? 'sm:pr-2.5' : 'sm:pr-2.5 lg:gap-2.5 lg:pr-3.5'
               }`}
               aria-label="Account & rechten"
@@ -1505,7 +1646,7 @@ function ArchiveShell({
               peopleById={peopleById}
               onOpenArtifact={handleOpenArtifact}
               onSelectPerson={handleSelectPerson}
-              zoomPercent={zoomPercent}
+              zoomPercent={100}
             />
           </Suspense>
         )}
@@ -1541,8 +1682,6 @@ function ArchiveShell({
               onSelectPerson={handleSelectPerson}
               onDismissPerson={() => setSelectedPersonId(null)}
               onOpenArtifact={handleOpenArtifact}
-              zoomPercent={zoomPercent}
-              onZoomChange={setZoomPercent}
               onPlaceSelectionChange={(open) => {
                 setPlaceDrawerOpen(open);
                 if (open) {
@@ -1571,13 +1710,13 @@ function ArchiveShell({
       >
         <div className="pill-shadow no-scrollbar flex w-max max-w-[calc(100vw-16px)] items-center overflow-x-auto rounded-full bg-white/95 p-1 backdrop-blur-md">
           {([
-            ['tree', t('Stamboom', 'Tree')],
-            ['stories', t('Verhalen', 'Stories')],
-            ['artifacts', t('Archiefstukken', 'Artifacts')],
-            ['timeline', t('Tijdlijn', 'Timeline')],
-            ['places', t('Kaart', 'Places')],
-            ['summary', t('Kroniek', 'Summary')],
-          ] as [TabKey, string][]).map(([key, label]) => (
+            ['tree', t('Stamboom', 'Tree'), 'min-[85rem]:min-w-[92px]'],
+            ['stories', t('Verhalen', 'Stories'), 'min-[85rem]:min-w-[100px]'],
+            ['artifacts', t('Archiefstukken', 'Artifacts'), 'min-[85rem]:min-w-[118px]'],
+            ['timeline', t('Tijdlijn', 'Timeline'), 'min-[85rem]:min-w-[80px]'],
+            ['places', t('Kaart', 'Places'), 'min-[85rem]:min-w-[68px]'],
+            ['summary', t('Kroniek', 'Summary'), 'min-[85rem]:min-w-[84px]'],
+          ] as [TabKey, string, string][]).map(([key, label, minWidth]) => (
             <button
               key={key}
               {...intentProps(tabLoaders[key])}
@@ -1587,9 +1726,8 @@ function ArchiveShell({
                 setTreeZoomCommand(null);
                 setGenMenuOpen(false);
                 setViewMenuOpen(false);
-                if (key === 'artifacts' || key === 'timeline') setZoomPercent(100);
               }}
-              className={`inline-flex max-sm:min-h-10 max-sm:min-w-10 justify-center shrink-0 items-center gap-1 rounded-full px-2 py-2 text-[11px] font-medium whitespace-nowrap transition sm:gap-1.5 sm:px-3.5 sm:py-1.5 sm:text-xs ${
+              className={`${minWidth} inline-flex max-sm:min-h-10 max-sm:min-w-10 justify-center shrink-0 items-center gap-1 rounded-full px-2 py-2 text-[11px] font-medium whitespace-nowrap transition sm:gap-1.5 sm:px-3.5 sm:py-1.5 sm:text-xs ${
                 activeTab === key
                   ? 'bg-[#EFECE4] text-[#1C1A17]'
                   : 'text-[#6B665D] hover:text-[#1C1A17]'
@@ -1621,7 +1759,7 @@ function ArchiveShell({
               }}
             />
           )}
-          <div className="fixed bottom-[3.9rem] left-1/2 z-20 flex w-max -translate-x-1/2 items-center gap-1.5 text-[11px] font-medium whitespace-nowrap text-[#2A2722] sm:hidden">
+          <div className="fixed bottom-[4.35rem] left-1/2 z-20 flex w-max -translate-x-1/2 items-center gap-1.5 text-[11px] font-medium whitespace-nowrap text-[#2A2722] sm:hidden">
             <div className="relative">
               <button
                 onClick={() => {
@@ -1747,137 +1885,129 @@ function ArchiveShell({
         </>
       )}
 
-      {/* BOTTOM-RIGHT CONTEXTUAL CONTROLS */}
-      {/* Beside the nav pill where that fits, otherwise in the row above it. Archivist's launcher and the map
-          controls are positioned around these offsets, so change them together. */}
-      {activeTab !== 'summary' && activeTab !== 'stories' && (
+      {/* Desktop tree controls sit above the navigation until both fit side by side. */}
+      {activeTab === 'tree' && (
         <div
           className={`fixed z-20 items-center gap-2 transition-[right,bottom] duration-200 ${
             rightDrawerOpen
               ? 'right-[462px] bottom-[4.25rem] hidden lg:flex min-[1540px]:bottom-5'
-              : activeTab !== 'tree'
-              ? 'right-5 bottom-[7.75rem] hidden sm:flex md:bottom-5'
               : treeViewMode === 'fan'
               ? 'right-5 bottom-[4.25rem] hidden sm:flex md:bottom-[7.25rem] lg:bottom-5'
               : 'right-5 bottom-[4.25rem] hidden sm:flex lg:bottom-5'
           }`}
         >
-          {activeTab === 'tree' && (
-            <>
-              <div className="relative" data-dropdown-root="gen">
-                <button
-                  onClick={() => {
-                    setGenMenuOpen((v) => !v);
-                    setViewMenuOpen(false);
-                    setRootMenuOpen(false);
-                    setFilmMenuOpen(false);
-                    setProfileMenuOpen(false);
-                  }}
-                  className="pill-shadow inline-flex items-center gap-1.5 rounded-full bg-white/95 px-3.5 py-2 text-xs font-medium text-[#2A2722] backdrop-blur-md hover:bg-white"
-                >
-                  <Layers className="h-3.5 w-3.5 text-[#7B756A]" />
-                  <span>{shownGenerations} {t('generaties', 'generations')}</span>
-                  <ChevronDown className="h-3 w-3 text-[#8C867B]" />
-                </button>
-                {genMenuOpen && (
-                  <div className="pill-shadow absolute right-0 bottom-12 w-40 overflow-hidden rounded-2xl bg-white py-1.5">
-                    {(isPedigree ? [3, 4, 5, 6, 8, 10, 14, 17] : [4, 6, 8, 10, 12, 14, 16, 17]).map((n) => (
-                      <button
-                        key={n}
-                        onClick={() => {
-                          (isPedigree ? setPedigreeGenerations : setMaxGenerations)(n);
-                          setGenMenuOpen(false);
-                        }}
-                        className={`flex w-full items-center justify-between px-4 py-1.5 text-xs ${
-                          shownGenerations === n
-                            ? 'bg-[#F4F2EC] font-semibold text-[#1C1A17]'
-                            : 'text-[#5C5850] hover:bg-[#FAF9F5]'
-                        }`}
-                      >
-                        <span>{n} {t('generaties', 'generations')}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
+          <div className="relative" data-dropdown-root="gen">
+            <button
+              onClick={() => {
+                setGenMenuOpen((v) => !v);
+                setViewMenuOpen(false);
+                setRootMenuOpen(false);
+                setFilmMenuOpen(false);
+                setProfileMenuOpen(false);
+              }}
+              className="pill-shadow inline-flex items-center justify-center gap-1.5 rounded-full bg-white/95 px-3.5 py-2 min-[85rem]:min-w-[154px] text-xs font-medium text-[#2A2722] backdrop-blur-md hover:bg-white"
+            >
+              <Layers className="h-3.5 w-3.5 text-[#7B756A]" />
+              <span>{shownGenerations} {t('generaties', 'generations')}</span>
+              <ChevronDown className="h-3 w-3 text-[#8C867B]" />
+            </button>
+            {genMenuOpen && (
+              <div className="pill-shadow absolute right-0 bottom-12 w-40 overflow-hidden rounded-2xl bg-white py-1.5">
+                {(isPedigree ? [3, 4, 5, 6, 8, 10, 14, 17] : [4, 6, 8, 10, 12, 14, 16, 17]).map((n) => (
+                  <button
+                    key={n}
+                    onClick={() => {
+                      (isPedigree ? setPedigreeGenerations : setMaxGenerations)(n);
+                      setGenMenuOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between px-4 py-1.5 text-xs ${
+                      shownGenerations === n
+                        ? 'bg-[#F4F2EC] font-semibold text-[#1C1A17]'
+                        : 'text-[#5C5850] hover:bg-[#FAF9F5]'
+                    }`}
+                  >
+                    <span>{n} {t('generaties', 'generations')}</span>
+                  </button>
+                ))}
               </div>
+            )}
+          </div>
 
-              {treeViewMode !== 'fan' && (
-                <div
-                  role="group"
-                  aria-label={t('Richting', 'Tree orientation')}
-                  className="pill-shadow inline-flex items-center rounded-full bg-white/95 p-1 backdrop-blur-md"
-                >
-                  {([
-                    ['horizontal', t('Horizontaal', 'Horizontal'), MoveHorizontal],
-                    ['vertical', t('Verticaal', 'Vertical'), MoveVertical],
-                  ] as const).map(([key, label, Icon]) => (
-                    <button
-                      key={key}
-                      onClick={() => setTreeOrientation(key)}
-                      aria-pressed={treeOrientation === key}
-                      aria-label={label}
-                      title={label}
-                      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition ${
-                        treeOrientation === key
-                          ? 'bg-[#EFECE4] text-[#1C1A17]'
-                          : 'text-[#6B665D] hover:text-[#1C1A17]'
-                      }`}
-                    >
-                      <Icon className="h-3.5 w-3.5" />
-                      <span className={`hidden ${rightDrawerOpen ? '' : 'xl:inline'}`}>{label}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <div className="relative" data-dropdown-root="view">
+          {treeViewMode !== 'fan' && (
+            <div
+              role="group"
+              aria-label={t('Richting', 'Tree orientation')}
+              className="pill-shadow inline-flex items-center rounded-full bg-white/95 p-1 backdrop-blur-md"
+            >
+              {([
+                ['horizontal', t('Horizontaal', 'Horizontal'), MoveHorizontal],
+                ['vertical', t('Verticaal', 'Vertical'), MoveVertical],
+              ] as const).map(([key, label, Icon]) => (
                 <button
-                  onClick={() => {
-                    setViewMenuOpen((v) => !v);
-                    setGenMenuOpen(false);
-                    setRootMenuOpen(false);
-                    setFilmMenuOpen(false);
-                    setProfileMenuOpen(false);
-                  }}
-                  className="pill-shadow inline-flex items-center gap-1.5 rounded-full bg-white/95 px-3.5 py-2 text-xs font-medium text-[#2A2722] backdrop-blur-md hover:bg-white"
+                  key={key}
+                  onClick={() => setTreeOrientation(key)}
+                  aria-pressed={treeOrientation === key}
+                  aria-label={label}
+                  title={label}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition ${rightDrawerOpen ? '' : 'min-[85rem]:min-w-[108px]'} ${
+                    treeOrientation === key
+                      ? 'bg-[#EFECE4] text-[#1C1A17]'
+                      : 'text-[#6B665D] hover:text-[#1C1A17]'
+                  }`}
                 >
-                  <Eye className="h-3.5 w-3.5 text-[#7B756A]" />
-                  <span>
-                    {treeViewMode === 'fan'
-                      ? t('Waaier', 'Fan chart')
-                      : treeViewMode === 'pedigree'
-                      ? t('Kwartierstaat', 'Pedigree')
-                      : t('Nazaten', 'Descendants')}
-                  </span>
-                  <ChevronDown className="h-3 w-3 text-[#8C867B]" />
+                  <Icon className="h-3.5 w-3.5" />
+                  <span className={`hidden ${rightDrawerOpen ? '' : 'xl:inline'}`}>{label}</span>
                 </button>
-                {viewMenuOpen && (
-                  <div className="pill-shadow absolute right-0 bottom-12 w-44 overflow-hidden rounded-2xl bg-white py-1.5">
-                    {([
-                      ['fan', t('Waaierdiagram', 'Fan chart')],
-                      ['pedigree', t('Kwartierstaat', 'Pedigree tree')],
-                      ['descendants', t('Nazaten', 'Descendant view')],
-                    ] as const).map(([m, label]) => (
-                      <button
-                        key={m}
-                        onClick={() => {
-                          setTreeViewMode(m);
-                          setViewMenuOpen(false);
-                        }}
-                        className={`flex w-full px-4 py-2 text-left text-xs ${
-                          treeViewMode === m
-                            ? 'bg-[#F4F2EC] font-semibold text-[#1C1A17]'
-                            : 'text-[#5C5850] hover:bg-[#FAF9F5]'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </>
+              ))}
+            </div>
           )}
+
+          <div className="relative" data-dropdown-root="view">
+            <button
+              onClick={() => {
+                setViewMenuOpen((v) => !v);
+                setGenMenuOpen(false);
+                setRootMenuOpen(false);
+                setFilmMenuOpen(false);
+                setProfileMenuOpen(false);
+              }}
+              className="pill-shadow inline-flex items-center justify-center gap-1.5 rounded-full bg-white/95 px-3.5 py-2 min-[85rem]:min-w-[144px] text-xs font-medium text-[#2A2722] backdrop-blur-md hover:bg-white"
+            >
+              <Eye className="h-3.5 w-3.5 text-[#7B756A]" />
+              <span>
+                {treeViewMode === 'fan'
+                  ? t('Waaier', 'Fan chart')
+                  : treeViewMode === 'pedigree'
+                  ? t('Kwartierstaat', 'Pedigree')
+                  : t('Nazaten', 'Descendants')}
+              </span>
+              <ChevronDown className="h-3 w-3 text-[#8C867B]" />
+            </button>
+            {viewMenuOpen && (
+              <div className="pill-shadow absolute right-0 bottom-12 w-44 overflow-hidden rounded-2xl bg-white py-1.5">
+                {([
+                  ['fan', t('Waaierdiagram', 'Fan chart')],
+                  ['pedigree', t('Kwartierstaat', 'Pedigree tree')],
+                  ['descendants', t('Nazaten', 'Descendant view')],
+                ] as const).map(([m, label]) => (
+                  <button
+                    key={m}
+                    onClick={() => {
+                      setTreeViewMode(m);
+                      setViewMenuOpen(false);
+                    }}
+                    className={`flex w-full px-4 py-2 text-left text-xs ${
+                      treeViewMode === m
+                        ? 'bg-[#F4F2EC] font-semibold text-[#1C1A17]'
+                        : 'text-[#5C5850] hover:bg-[#FAF9F5]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
 
           <div className="pill-shadow inline-flex items-center gap-1 rounded-full bg-white/95 px-2.5 py-1.5 text-xs text-[#2A2722] backdrop-blur-md">
             <button
@@ -1958,7 +2088,22 @@ function ArchiveShell({
       )}
 
       {/* MOTION-DESIGN DOCUMENTARY FILM PLAYER (PER PERSON & PER BRANCH) */}
-      {hasValidActiveFilm && activeFilm && (
+      {needsFilms && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center gap-4 bg-[#181512]/90 text-sm text-white">
+          {filmLoadFailed ? (
+            <button type="button" className="min-h-10 underline" onClick={() => setFilmLoadFailed(false)}>
+              {t('Film opnieuw laden', 'Retry loading film')}
+            </button>
+          ) : <span role="status">{t('Documentaire laden…', 'Loading documentary…')}</span>}
+          <button type="button" className="min-h-10" onClick={() => {
+            setFilmLoadFailed(false);
+            setActiveFilm(null);
+          }}>
+            {t('Sluiten', 'Close')}
+          </button>
+        </div>
+      )}
+      {!needsFilms && hasValidActiveFilm && activeFilm && (
         <Suspense fallback={<OverlayLoadingFallback />}>
           <FilmPlayerModal
             activeFilm={activeFilm}
@@ -2105,7 +2250,7 @@ function ArchiveShell({
               aria-expanded={false}
               aria-label={lang === 'nl' ? `Vraag ${archivistName}` : `Ask ${archivistName}`}
               title={lang === 'nl' ? `Vraag ${archivistName}` : `Ask ${archivistName}`}
-              className={`fixed z-40 ${launcherPosition} group flex h-11 w-11 items-center justify-center gap-2.5 sm:h-auto sm:w-auto sm:justify-start sm:pl-1.5 sm:pr-4 sm:py-1.5 rounded-full bg-[#1B1917] text-[#FAF8F3] shadow-[0_10px_28px_rgba(27,25,23,0.34)] hover:bg-[#272421] hover:shadow-[0_14px_34px_rgba(27,25,23,0.42)] active:scale-[0.98] transition-[background-color,box-shadow,transform] duration-200 border border-white/10`}
+              className={`fixed z-40 ${launcherPosition} group flex h-11 w-11 items-center justify-center gap-2.5 sm:h-auto sm:w-auto sm:min-w-[196px] sm:justify-start sm:pl-1.5 sm:pr-4 sm:py-1.5 rounded-full bg-[#1B1917] text-[#FAF8F3] shadow-[0_10px_28px_rgba(27,25,23,0.34)] hover:bg-[#272421] hover:shadow-[0_14px_34px_rgba(27,25,23,0.42)] active:scale-[0.98] transition-[background-color,box-shadow,transform] duration-200 border border-white/10`}
             >
               <span className="relative flex shrink-0">
                 <img

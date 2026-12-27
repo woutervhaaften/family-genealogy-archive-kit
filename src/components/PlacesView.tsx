@@ -52,8 +52,6 @@ interface PlacesViewProps {
   onSelectPerson: (id: string) => void;
   onDismissPerson?: () => void;
   onOpenArtifact: (id: string) => void;
-  zoomPercent: number;
-  onZoomChange: (pct: number) => void;
   /** Tells the app shell whether the Place Detail Sheet is open, so shared controls can make room. */
   onPlaceSelectionChange?: (hasSelectedPlace: boolean) => void;
 }
@@ -712,8 +710,6 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
   onSelectPerson,
   onDismissPerson,
   onOpenArtifact,
-  zoomPercent,
-  onZoomChange,
   onPlaceSelectionChange,
 }) => {
   const { lang, t } = useLanguage();
@@ -727,8 +723,6 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const popupRef = useRef<maplibregl.Popup | null>(null);
-  const internalZoomRef = useRef(false);
-  const prevZoomPercentRef = useRef(zoomPercent);
   const styleGenRef = useRef(0);
 
   const [era, setEra] = useState<EraFilter>('all');
@@ -1138,8 +1132,6 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
       applyProjectionAndSky(map, projectionModeRef.current);
       const latest = latestMapDataRef.current;
       attachDataLayers(map, latest.placesGeoJson, latest.routesGeoJson, latest.showRoutes);
-      internalZoomRef.current = true;
-      onZoomChange(Math.round(map.getZoom() * 14));
       if (initPlace) {
         map.flyTo({
           center: [initPlace.lng, initPlace.lat],
@@ -1149,11 +1141,6 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
         });
       }
       setMapReady(true);
-    });
-
-    map.on('zoomend', () => {
-      internalZoomRef.current = true;
-      onZoomChange(Math.round(map.getZoom() * 14));
     });
 
     // Click on cluster -> smooth flyTo expansion
@@ -1310,22 +1297,6 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
     },
     [applyProjectionAndSky],
   );
-
-  // Sync external +/- zoom pill to MapLibre (only when zoomPercent actually changed externally)
-  useEffect(() => {
-    if (prevZoomPercentRef.current === zoomPercent) return;
-    prevZoomPercentRef.current = zoomPercent;
-    if (internalZoomRef.current) {
-      internalZoomRef.current = false;
-      return;
-    }
-    const map = mapRef.current;
-    if (!map || !mapReady) return;
-    const targetZoom = Math.max(1.0, Math.min(15, zoomPercent / 14));
-    if (Math.abs(map.getZoom() - targetZoom) > 0.35) {
-      map.easeTo({ zoom: targetZoom, duration: 240 });
-    }
-  }, [zoomPercent, mapReady]);
 
   // Smooth region flyTo presets (rotates/flies cleanly across the 3D globe)
   const goToPreset = useCallback((target: RegionPreset) => {
@@ -1637,8 +1608,8 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
       } ${
         // Keep the map credits clear of the Archivist button, the controls row and the open drawer
         selectedPlace
-          ? 'sm:max-lg:[&_.maplibregl-ctrl-bottom-right]:bottom-[108px]! lg:[&_.maplibregl-ctrl-bottom-right]:right-[630px]! lg:[&_.maplibregl-ctrl-bottom-right]:bottom-[108px]!'
-          : 'sm:[&_.maplibregl-ctrl-bottom-right]:right-[182px]! sm:max-xl:[&_.maplibregl-ctrl-bottom-right]:bottom-[108px]!'
+          ? 'sm:max-lg:[&_.maplibregl-ctrl-bottom-right]:bottom-[108px]! lg:[&_.maplibregl-ctrl-bottom-right]:right-[666px]! lg:[&_.maplibregl-ctrl-bottom-right]:bottom-[108px]!'
+          : 'max-sm:[&_.maplibregl-ctrl-bottom-right]:bottom-[166px]! max-sm:[&_.maplibregl-ctrl-attrib]:max-w-[calc(100vw-24px)] sm:[&_.maplibregl-ctrl-bottom-right]:right-[224px]! sm:max-xl:[&_.maplibregl-ctrl-bottom-right]:bottom-[108px]!'
       } ${mapStyle === 'archival' ? 'maplibregl-canvas-warm' : ''}`}
     >
       {/* Top-Center Region + Uniform FilterDropdown Bar: below the global header until 2xl, hidden behind the
@@ -1660,7 +1631,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
             <button
               key={key}
               onClick={() => goToPreset(key)}
-              className={`max-sm:min-h-10 rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition ${
+              className={`min-h-10 min-w-10 rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition md:min-h-0 md:min-w-0 ${
                 preset === key ? 'bg-[#1C1A17] text-[#FAF9F5]' : 'text-[#5C5850] hover:text-[#1C1A17]'
               }`}
             >
@@ -1670,7 +1641,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
         </div>
 
         {/* Uniform Branch + Place Scope (Herkomst vs Reizen) Dropdown Filters */}
-        <div className="flex flex-wrap items-center justify-center gap-1.5">
+        <div className="flex max-w-full items-center justify-center gap-1.5 max-md:[&_button]:min-h-10 max-sm:w-[min(18rem,calc(100vw-24px))] max-sm:[&>div]:flex-1 max-sm:[&>div>button]:w-full max-sm:[&>div>button]:justify-center">
           <FilterDropdown
             variant="pill"
             label={t('Alle takken', 'All branches')}
@@ -1682,7 +1653,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
             value={branchFilter}
             onChange={(v) => setBranchFilter(v as BranchFilter)}
             align="left"
-            panelClassName="w-68"
+            panelClassName="w-68 max-sm:w-[min(18rem,calc(100vw-24px))]!"
           />
 
           <FilterDropdown
@@ -1696,7 +1667,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
             value={placeScope}
             onChange={(v) => setPlaceScope(v as PlaceScopeFilter)}
             align="right"
-            panelClassName="w-72"
+            panelClassName="w-72 max-sm:w-[min(18rem,calc(100vw-24px))]!"
           />
         </div>
       </div>
@@ -1706,26 +1677,26 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
 
       {/* Map Controls (3D/2D, Style, Routes, Era): bottom-left above the nav on phones (the Archivist button is on the
           right), bottom-right from sm up. They sit one row above the nav until there is room beside it.
-          With the drawer open they also stay left of the zoom pill and the Archivist button beside the drawer */}
+          The second mobile row leaves room for the launcher and the upward era menu. */}
       <div
-        className={`fixed bottom-[4.0rem] left-3 z-20 w-max items-center gap-1.5 transition-[right] duration-200 sm:bottom-[4.25rem] sm:left-auto sm:gap-2 ${
+        className={`fixed bottom-[4.375rem] left-3 z-20 w-max grid-cols-[max-content_minmax(0,1fr)] items-center gap-1.5 max-sm:min-w-[13.5rem] max-sm:max-w-[calc(100vw-5rem)] max-sm:[&>button]:justify-center transition-[right] duration-200 sm:bottom-[4.25rem] sm:left-auto sm:gap-2 ${
           selectedPlace
-            ? 'hidden sm:right-[456px] sm:flex sm:max-w-[calc(100vw-476px)] sm:flex-wrap sm:justify-end lg:right-[634px] lg:max-w-[calc(100vw-654px)] min-[1540px]:bottom-5'
-            : 'flex sm:right-48 xl:bottom-5'
+            ? 'hidden sm:right-[456px] sm:flex sm:max-w-[calc(100vw-476px)] sm:flex-wrap sm:justify-end lg:right-[666px] lg:max-w-[calc(100vw-686px)] min-[1540px]:bottom-5'
+            : 'grid sm:right-56 sm:flex sm:max-w-[calc(100vw-236px)] sm:flex-wrap sm:justify-end xl:bottom-5'
         }`}
       >
         {/* 3D Globe / 2D Flat Map Toggle */}
         <div
           role="group"
           aria-label={t('Kaartprojectie', 'Map projection')}
-          className="pill-shadow inline-flex h-11 items-center rounded-full bg-white/95 p-0.5 text-[11px] font-medium backdrop-blur-md sm:h-8 sm:text-xs"
+          className="pill-shadow inline-flex h-10 items-center justify-center rounded-full bg-white/95 text-[11px] font-medium backdrop-blur-md md:h-8 md:p-0.5 sm:text-xs"
         >
           <button
             type="button"
             onClick={() => switchProjection('globe')}
             aria-pressed={projectionMode === 'globe'}
             title={t('3D wereldbol', '3D globe')}
-            className={`inline-flex h-full items-center gap-1 rounded-full px-2 transition sm:px-2.5 ${
+            className={`inline-flex h-full min-h-10 min-w-10 items-center justify-center gap-1 rounded-full px-2 transition md:min-h-0 md:min-w-0 sm:px-2.5 ${
               projectionMode === 'globe'
                 ? 'bg-[#1C1A17] text-[#FAF9F5]'
                 : 'text-[#5C5850] hover:text-[#1C1A17]'
@@ -1739,7 +1710,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
             onClick={() => switchProjection('mercator')}
             aria-pressed={projectionMode === 'mercator'}
             title={t('2D platte kaart', '2D flat map')}
-            className={`inline-flex h-full max-sm:min-w-10 justify-center items-center rounded-full px-2 transition sm:px-2.5 ${
+            className={`inline-flex h-full min-h-10 min-w-10 items-center justify-center rounded-full px-2 transition md:min-h-0 md:min-w-0 sm:px-2.5 ${
               projectionMode === 'mercator'
                 ? 'bg-[#1C1A17] text-[#FAF9F5]'
                 : 'text-[#5C5850] hover:text-[#1C1A17]'
@@ -1752,7 +1723,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
         {/* Map Style Switcher */}
         <button
           onClick={() => switchMapStyle(mapStyle === 'archival' ? 'topographic' : 'archival')}
-          className="pill-shadow inline-flex h-10 items-center gap-1.5 rounded-full bg-white/95 px-2.5 text-[11px] font-medium whitespace-nowrap text-[#2A2722] backdrop-blur-md hover:bg-white sm:h-8 sm:px-3 sm:text-xs"
+          className="pill-shadow inline-flex h-10 items-center gap-1.5 rounded-full bg-white/95 px-2.5 text-[11px] font-medium whitespace-nowrap text-[#2A2722] backdrop-blur-md hover:bg-white md:h-8 sm:px-3 sm:text-xs"
           title={t('Wissel kaartstijl', 'Switch map style')}
         >
           <Layers className="h-3.5 w-3.5 text-[#6B665D]" />
@@ -1763,7 +1734,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
         <button
           onClick={() => setShowRoutes((v) => !v)}
           aria-pressed={showRoutes}
-          className={`pill-shadow inline-flex h-10 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-medium whitespace-nowrap backdrop-blur-md transition sm:h-8 sm:px-3 sm:text-xs ${
+          className={`pill-shadow inline-flex h-10 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-medium whitespace-nowrap backdrop-blur-md transition md:h-8 sm:px-3 sm:text-xs ${
             showRoutes
               ? 'bg-[#1C1A17] text-[#FAF9F5]'
               : 'bg-white/95 text-[#5C5850] hover:bg-white hover:text-[#1C1A17]'
@@ -1777,6 +1748,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
         <FilterDropdown
           variant="pill"
           placement="top"
+          className="max-md:[&_button]:min-h-10 max-sm:[&>button]:w-full max-sm:[&>button]:justify-center"
           align="right"
           label={t('Alle jaren', 'All years')}
           ariaLabel={t('Filter op tijdperk', 'Filter by era')}
@@ -1786,7 +1758,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
           options={eraDropdownOptions}
           value={era}
           onChange={(v) => setEra(v as EraFilter)}
-          panelClassName="w-52"
+          panelClassName="w-52! max-sm:mb-[54px]! [&>div:last-child]:max-h-[min(320px,100dvh-244px)]! max-sm:[&>div:last-child]:max-h-[min(320px,100dvh-292px)]!"
         />
       </div>
 

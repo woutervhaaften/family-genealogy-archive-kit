@@ -33,6 +33,7 @@ let vectorLoadFailedAt = 0;
 const EMBED_MODEL = 'gemini-embedding-001';
 const EMBED_DIMS = 256;
 const RRF_K = 60;
+const ENTITY_KINDS: readonly VectorEntityKind[] = ['p', 's', 'l', 'a', 'c', 'd'];
 
 const STOP_WORDS = new Set([
   'wat', 'wie', 'waar', 'hoe', 'wanneer', 'waarom', 'vertel', 'mij', 'ons', 'onze', 'over',
@@ -56,7 +57,10 @@ export function normalizeText(raw: string): string {
 }
 
 export function tokenizeQuery(raw: string, maxTokens = 12): string[] {
-  const norm = normalizeText(raw);
+  return tokenizeNormalized(normalizeText(raw), maxTokens);
+}
+
+function tokenizeNormalized(norm: string, maxTokens: number): string[] {
   if (!norm) return [];
   const out: string[] = [];
   const seen = new Set<string>();
@@ -284,30 +288,43 @@ export function vectorSearchAllowed(
   const matrix = index.matrix;
   const dims = index.meta.dims;
   const results: VectorHit[] = [];
+  topK = Math.trunc(topK);
+  if (!(topK > 0)) return results;
 
+  const enabled: Partial<Record<VectorEntityKind, Set<string>>> = Object.create(null);
+  let hasCandidates = false;
+  for (const kind of ENTITY_KINDS) {
+    const ids = allowed[kind];
+    if (!ids?.size || (allowedKinds && !allowedKinds.has(kind))) continue;
+    enabled[kind] = ids;
+    hasCandidates = true;
+  }
+  if (!hasCandidates) return results;
+
+  let minTopScore = 0.25;
   for (let i = 0; i < items.length; i++) {
     const item = items[i]!;
-    if (allowedKinds && !allowedKinds.has(item.k)) continue;
     // STRICT BRANCH ISOLATION GATE: only score entities present in the user's filteredArchive!
-    if (!allowed[item.k].has(item.id)) continue;
+    if (!enabled[item.k]?.has(item.id)) continue;
 
     const offset = i * dims;
     let dot = 0;
     for (let j = 0; j < dims; j++) {
       dot += queryVec[j]! * matrix[offset + j]!;
     }
-    if (dot > 0.25) {
-      results.push({
-        key: `${item.k}:${item.id}`,
-        kind: item.k,
-        id: item.id,
-        score: dot,
-      });
+    if (!(dot > minTopScore)) continue;
+
+    // Keep the small result list sorted. Earlier equal scores win, as in a stable sort.
+    let pos = Math.min(results.length, topK - 1);
+    while (pos > 0 && results[pos - 1]!.score < dot) {
+      results[pos] = results[pos - 1]!;
+      pos--;
     }
+    results[pos] = { key: `${item.k}:${item.id}`, kind: item.k, id: item.id, score: dot };
+    if (results.length === topK) minTopScore = results[topK - 1]!.score;
   }
 
-  results.sort((a, b) => b.score - a.score);
-  return results.slice(0, topK);
+  return results;
 }
 
 export interface Bm25Hit {
@@ -315,6 +332,89 @@ export interface Bm25Hit {
   kind: VectorEntityKind;
   id: string;
   score: number;
+}
+
+interface NormalizedDoc {
+  key: string;
+  kind: VectorEntityKind;
+  id: string;
+  titleNorm: string;
+  bodyNorm: string;
+  len: number;
+}
+
+// Each filtered snapshot owns its own lazily built documents. Query data and
+// document frequencies stay local to a single search, even within a chat turn.
+const normalizedDocs = new WeakMap<FilteredArchive, Partial<Record<VectorEntityKind, NormalizedDoc[]>>>();
+
+function countWords(s: string): number {
+  // Normalized fields have single spaces. Keep the old length of 1 for an empty field.
+  let count = 1;
+  for (let i = 0; i < s.length; i++) {
+    if (s.charCodeAt(i) === 32) count++;
+  }
+  return count;
+}
+
+function buildNormalizedDocs(filtered: FilteredArchive, kind: VectorEntityKind): NormalizedDoc[] {
+  const docs: NormalizedDoc[] = [];
+  function add(id: string, titleNorm: string, bodyNorm: string) {
+    docs.push({
+      key: `${kind}:${id}`, kind, id, titleNorm, bodyNorm,
+      len: countWords(titleNorm) + countWords(bodyNorm),
+    });
+  }
+
+  if (kind === 'p') {
+    for (const p of filtered.people || []) {
+      const titleNorm = normalizeText(
+        `${p.displayName || ''} ${p.firstName || ''} ${p.lastName || ''} ${p.nickname || ''}`,
+      );
+      const bodyNorm = normalizeText(
+        `${p.birthDate || ''} ${p.birthYear || ''} ${p.deathDate || ''} ${p.deathYear || ''} ${p.birthPlace || ''} ${p.deathPlace || ''} ${p.occupationNl || ''} ${p.occupationEn || ''} ${p.bioNl || ''} ${p.bioEn || ''}`,
+      );
+      add(p.id, titleNorm, bodyNorm);
+    }
+  } else if (kind === 's') {
+    for (const st of filtered.stories || []) {
+      const titleNorm = normalizeText(`${st.titleNl || ''} ${st.title || ''} ${st.titleEn || ''} ${st.yearLabel || st.year || ''}`);
+      const bodyNorm = normalizeText(
+        `${st.place || ''} ${st.summaryNl || ''} ${st.summaryEn || ''} ${st.bodyNl || ''}`,
+      );
+      add(st.id, titleNorm, bodyNorm);
+    }
+  } else if (kind === 'l') {
+    for (const pl of filtered.places || []) {
+      const titleNorm = normalizeText(`${pl.nameNl || ''} ${pl.name || ''} ${pl.regionNl || ''} ${pl.countryNl || ''}`);
+      const bodyNorm = normalizeText(`${pl.summaryNl || ''} ${pl.summaryEn || ''}`);
+      add(pl.id, titleNorm, bodyNorm);
+    }
+  } else if (kind === 'a') {
+    for (const art of filtered.artifacts || []) {
+      const titleNorm = normalizeText(`${art.titleNl || ''} ${art.title || ''} ${art.titleEn || ''} ${art.date || art.year || ''}`);
+      const bodyNorm = normalizeText(
+        `${art.archiveSource || ''} ${art.summaryNl || ''} ${art.summaryEn || ''} ${art.parsedTextNl || ''}`,
+      );
+      add(art.id, titleNorm, bodyNorm);
+    }
+  } else if (kind === 'c') {
+    for (const ch of filtered.chapters || []) {
+      const titleNorm = normalizeText(`${ch.titleNl || ''} ${ch.title || ''} ${ch.familyLabelNl || ''} ${ch.years || ''}`);
+      const paragraphs = ch.paragraphsNl || ch.paragraphs;
+      const bodyNorm = normalizeText(
+        `${ch.epigraphNl || ''} ${paragraphs?.[0] ?? ''} ${paragraphs?.[1] ?? ''} ${paragraphs?.[2] ?? ''}`,
+      );
+      add(ch.id, titleNorm, bodyNorm);
+    }
+  } else if (kind === 'd') {
+    for (const pdf of filtered.pdfDossiers || []) {
+      const titleNorm = normalizeText(`${pdf.titleNl || ''} ${pdf.title || ''} ${pdf.titleEn || ''} ${pdf.year || ''}`);
+      const bodyNorm = normalizeText(`${pdf.archiveSource || ''} ${pdf.category || ''}`);
+      add(pdf.id, titleNorm, bodyNorm);
+    }
+  }
+
+  return docs;
 }
 
 /**
@@ -328,158 +428,72 @@ export function bm25SearchArchive(
   activePersonId?: string | null,
 ): Bm25Hit[] {
   const normQ = normalizeText(query);
-  const tokens = tokenizeQuery(query, 12);
+  const tokens = tokenizeNormalized(normQ, 12);
   if (tokens.length === 0) return [];
 
-  interface DocEntry {
-    key: string;
-    kind: VectorEntityKind;
-    id: string;
-    titleNorm: string;
-    bodyNorm: string;
-    len: number;
+  let cached = normalizedDocs.get(filtered);
+  if (!cached) {
+    cached = {};
+    normalizedDocs.set(filtered, cached);
   }
 
-  const docs: DocEntry[] = [];
-
-  if (!allowedKinds || allowedKinds.has('p')) {
-    for (const p of filtered.people || []) {
-      const titleNorm = normalizeText(
-        `${p.displayName || ''} ${p.firstName || ''} ${p.lastName || ''} ${p.nickname || ''}`,
-      );
-      const bodyNorm = normalizeText(
-        `${p.birthDate || ''} ${p.birthYear || ''} ${p.deathDate || ''} ${p.deathYear || ''} ${p.birthPlace || ''} ${p.deathPlace || ''} ${p.occupationNl || ''} ${p.occupationEn || ''} ${p.bioNl || ''} ${p.bioEn || ''}`,
-      );
-      docs.push({
-        key: `p:${p.id}`,
-        kind: 'p',
-        id: p.id,
-        titleNorm,
-        bodyNorm,
-        len: Math.max(1, titleNorm.split(' ').length + bodyNorm.split(' ').length),
-      });
-    }
-  }
-
-  if (!allowedKinds || allowedKinds.has('s')) {
-    for (const st of filtered.stories || []) {
-      const titleNorm = normalizeText(`${st.titleNl || ''} ${st.title || ''} ${st.titleEn || ''} ${st.yearLabel || st.year || ''}`);
-      const bodyNorm = normalizeText(
-        `${st.place || ''} ${st.summaryNl || ''} ${st.summaryEn || ''} ${st.bodyNl || ''}`,
-      );
-      docs.push({
-        key: `s:${st.id}`,
-        kind: 's',
-        id: st.id,
-        titleNorm,
-        bodyNorm,
-        len: Math.max(1, titleNorm.split(' ').length + bodyNorm.split(' ').length),
-      });
-    }
-  }
-
-  if (!allowedKinds || allowedKinds.has('l')) {
-    for (const pl of filtered.places || []) {
-      const titleNorm = normalizeText(`${pl.nameNl || ''} ${pl.name || ''} ${pl.regionNl || ''} ${pl.countryNl || ''}`);
-      const bodyNorm = normalizeText(`${pl.summaryNl || ''} ${pl.summaryEn || ''}`);
-      docs.push({
-        key: `l:${pl.id}`,
-        kind: 'l',
-        id: pl.id,
-        titleNorm,
-        bodyNorm,
-        len: Math.max(1, titleNorm.split(' ').length + bodyNorm.split(' ').length),
-      });
-    }
-  }
-
-  if (!allowedKinds || allowedKinds.has('a')) {
-    for (const art of filtered.artifacts || []) {
-      const titleNorm = normalizeText(`${art.titleNl || ''} ${art.title || ''} ${art.titleEn || ''} ${art.date || art.year || ''}`);
-      const bodyNorm = normalizeText(
-        `${art.archiveSource || ''} ${art.summaryNl || ''} ${art.summaryEn || ''} ${art.parsedTextNl || ''}`,
-      );
-      docs.push({
-        key: `a:${art.id}`,
-        kind: 'a',
-        id: art.id,
-        titleNorm,
-        bodyNorm,
-        len: Math.max(1, titleNorm.split(' ').length + bodyNorm.split(' ').length),
-      });
-    }
-  }
-
-  if (!allowedKinds || allowedKinds.has('c')) {
-    for (const ch of filtered.chapters || []) {
-      const titleNorm = normalizeText(`${ch.titleNl || ''} ${ch.title || ''} ${ch.familyLabelNl || ''} ${ch.years || ''}`);
-      const bodyNorm = normalizeText(`${ch.epigraphNl || ''} ${(ch.paragraphsNl || ch.paragraphs || []).slice(0, 3).join(' ')}`);
-      docs.push({
-        key: `c:${ch.id}`,
-        kind: 'c',
-        id: ch.id,
-        titleNorm,
-        bodyNorm,
-        len: Math.max(1, titleNorm.split(' ').length + bodyNorm.split(' ').length),
-      });
-    }
-  }
-
-  if (!allowedKinds || allowedKinds.has('d')) {
-    for (const pdf of filtered.pdfDossiers || []) {
-      const titleNorm = normalizeText(`${pdf.titleNl || ''} ${pdf.title || ''} ${pdf.titleEn || ''} ${pdf.year || ''}`);
-      const bodyNorm = normalizeText(`${pdf.archiveSource || ''} ${pdf.category || ''}`);
-      docs.push({
-        key: `d:${pdf.id}`,
-        kind: 'd',
-        id: pdf.id,
-        titleNorm,
-        bodyNorm,
-        len: Math.max(1, titleNorm.split(' ').length + bodyNorm.split(' ').length),
-      });
-    }
-  }
-
-  if (docs.length === 0) return [];
-
-  // Compute document frequency per token & average doc length
-  const df = new Map<string, number>();
+  // Two bits per token (title, body) fit in one integer for up to 12 tokens.
+  // Keep only matches for scoring, but include all selected docs in N and avgLen.
+  const matches: NormalizedDoc[] = [];
+  const matchBits: number[] = [];
+  const df = new Uint32Array(tokens.length);
   let totalLen = 0;
-  for (const doc of docs) {
-    totalLen += doc.len;
-    const hay = `${doc.titleNorm} ${doc.bodyNorm}`;
-    for (const tok of tokens) {
-      if (hay.includes(tok)) {
-        df.set(tok, (df.get(tok) || 0) + 1);
+  let N = 0;
+  for (const kind of ENTITY_KINDS) {
+    if (allowedKinds && !allowedKinds.has(kind)) continue;
+    const docs = cached[kind] ??= buildNormalizedDocs(filtered, kind);
+    N += docs.length;
+    for (const doc of docs) {
+      totalLen += doc.len;
+      let bits = 0;
+      for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i]!;
+        const inTitle = doc.titleNorm.includes(tok);
+        const inBody = doc.bodyNorm.includes(tok);
+        if (!inTitle && !inBody) continue;
+        df[i]++;
+        if (inTitle) bits |= 1 << (2 * i);
+        if (inBody) bits |= 2 << (2 * i);
+      }
+      if (bits) {
+        matches.push(doc);
+        matchBits.push(bits);
       }
     }
   }
-  const avgLen = totalLen / docs.length || 1;
-  const N = docs.length;
+  if (!matches.length) return [];
+
+  const avgLen = totalLen / N;
   const k1 = 1.5;
   const b = 0.75;
+  const idfs = Float64Array.from(df, freq => Math.log(1 + (N - freq + 0.5) / (freq + 0.5)));
 
   const hits: Bm25Hit[] = [];
-  for (const doc of docs) {
+  for (let m = 0; m < matches.length; m++) {
+    const doc = matches[m]!;
+    const bits = matchBits[m]!;
     let score = 0;
     let matchedTokens = 0;
-    for (const tok of tokens) {
-      const inTitle = doc.titleNorm.includes(tok);
-      const inBody = doc.bodyNorm.includes(tok);
-      if (!inTitle && !inBody) continue;
+    for (let i = 0; i < tokens.length; i++) {
+      const flags = (bits >>> (2 * i)) & 3;
+      if (!flags) continue;
       matchedTokens++;
 
       // Weighted term frequency (title/name hits count 3x)
-      const tf = (inTitle ? 3 : 0) + (inBody ? 1 : 0);
-      const docFreq = df.get(tok) || 1;
-      const idf = Math.log(1 + (N - docFreq + 0.5) / (docFreq + 0.5));
+      const tf = (flags & 1 ? 3 : 0) + (flags & 2 ? 1 : 0);
+      const idf = idfs[i]!;
       const denom = tf + k1 * (1 - b + b * (doc.len / avgLen));
       score += idf * ((tf * (k1 + 1)) / denom);
     }
 
     if (score <= 0) continue;
 
-    // Exact phrase boost in title/name (huge win for full names like "Hendrik van der Meer")
+    // Boost exact title and display-name matches.
     if (normQ.length >= 4 && doc.titleNorm.includes(normQ)) {
       score += 8;
     } else if (matchedTokens === tokens.length && tokens.length >= 2) {

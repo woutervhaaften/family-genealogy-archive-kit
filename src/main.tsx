@@ -54,7 +54,7 @@ class AppErrorBoundary extends React.Component<
             <button
               type="button"
               onClick={() => window.location.assign('/')}
-              className="mt-4 inline-flex items-center justify-center rounded-full bg-[#1B433B] px-5 py-2 text-xs font-medium text-white hover:bg-[#15352E]"
+              className="mt-4 inline-flex min-h-[44px] items-center justify-center rounded-full bg-[#1B433B] px-5 py-2.5 text-xs font-medium text-white hover:bg-[#15352E]"
             >
               Terug naar de stamboom / Reload
             </button>

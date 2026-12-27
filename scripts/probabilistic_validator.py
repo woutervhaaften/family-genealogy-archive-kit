@@ -135,6 +135,16 @@ def score_and_validate_archive(
 
     for p in people:
         pid = p["id"]
+        for index, photo in enumerate(p.get("gallery") or []):
+            if isinstance(photo, dict) and "year" in photo and not isinstance(photo["year"], str):
+                anomalies.append({
+                    "severity": "P2",
+                    "type": "gallery_year_type",
+                    "personId": pid,
+                    "name": p.get("displayName", ""),
+                    "detail": f"gallery[{index}].year must be a string, got {type(photo['year']).__name__}",
+                })
+
         by = p.get("birthYear")
         dy = p.get("deathYear")
         is_living = bool(p.get("isLiving"))

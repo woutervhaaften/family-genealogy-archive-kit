@@ -15,6 +15,10 @@
     --quad-de-vries: #C2CEDE;
     --quad-bakker: #DFCDBB;
     --quad-jansen: #DFC4C6;
+    /* Unified UI Typography Scale */
+    --fs-ui-label: 0.75rem;   /* 12px — interactive UI labels: nav, header, filter pills, tabs, chips */
+    --fs-ui-meta: 0.6875rem;  /* 11px — secondary dates, counts, uppercase micro-labels, captions */
+    --fs-ui-body: 0.875rem;   /* 14px — readable UI prose & descriptions */
   }
 
   html, body, #root {
@@ -24,6 +28,22 @@
     color: var(--ink-primary);
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
   }
+}
+
+.ui-label {
+  font-size: var(--fs-ui-label);
+  line-height: 1.2;
+  font-weight: 500;
+}
+
+.ui-meta {
+  font-size: var(--fs-ui-meta);
+  line-height: 1.25;
+}
+
+.ui-body {
+  font-size: var(--fs-ui-body);
+  line-height: 1.5;
 }
 
 /* Metric-adjusted fallbacks calibrated to Newsreader optical-size advance width & line box (normal + italic) */
@@ -49,7 +69,10 @@
   line-gap-override: 0%;
 }
 
-.font-serif-display,
+.font-serif-display {
+  font-family: 'Cormorant Garamond', 'Newsreader Fallback', Georgia, serif;
+}
+
 .font-serif-editorial {
   font-family: 'Newsreader', 'Newsreader Fallback', Georgia, serif;
 }

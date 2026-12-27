@@ -103,6 +103,13 @@ export function filterArchiveForTrees(
   const filteredSources = (archive.sources || []).filter((s: any) => full || referencedSourceIds.has(s.id));
   const allowedSourceIds = new Set<string>(filteredSources.map((s: any) => s.id));
 
+  const sanitizeEvent = (ev: any) => ({
+    ...ev,
+    personIds: (ev.personIds || []).filter((id: string) => allowedPeopleIds.has(id)),
+    artifactId: ev.artifactId && allowedArtifactIds.has(ev.artifactId) ? ev.artifactId : undefined,
+    sourceIds: (ev.sourceIds || []).filter((id: string) => allowedSourceIds.has(id)),
+  });
+
   // 6. Sanitize person links so NO dangling IDs to excluded branches remain
   const sanitizedPeople = rawAllowedPeople.map((p: any) => {
     const fatherId = p.fatherId && allowedPeopleIds.has(p.fatherId) ? p.fatherId : undefined;
@@ -114,13 +121,15 @@ export function filterArchiveForTrees(
     const childrenIds = (p.childrenIds || []).filter((id: string) => allowedPeopleIds.has(id));
     const artifactIds = (p.artifactIds || []).filter((id: string) => allowedArtifactIds.has(id));
     const sourceIds = (p.sourceIds || []).filter((id: string) => allowedSourceIds.has(id));
-    const events = (p.events || []).filter((ev: any) => {
-      const pids: string[] = ev.personIds || [];
-      // A shortened nested copy cannot override a mixed top-level participant list.
-      if (excludedEventIds.has(ev.id)) return false;
-      if (pids.length === 0) return full || allowedEventIds.has(ev.id);
-      return pids.every((pid) => allowedPeopleIds.has(pid));
-    });
+    const events = (p.events || [])
+      .filter((ev: any) => {
+        const pids: string[] = ev.personIds || [];
+        // A shortened nested copy cannot override a mixed top-level participant list.
+        if (excludedEventIds.has(ev.id)) return false;
+        if (pids.length === 0) return full || allowedEventIds.has(ev.id);
+        return pids.every((pid) => allowedPeopleIds.has(pid));
+      })
+      .map(sanitizeEvent);
     const gallery = Array.isArray(p.gallery)
       ? p.gallery.filter((item: any) => !item.branch || branchAllowed(item.branch))
       : undefined;
@@ -128,6 +137,9 @@ export function filterArchiveForTrees(
       ...p,
       ...(fatherId ? { fatherId } : { fatherId: undefined }),
       ...(motherId ? { motherId } : { motherId: undefined }),
+      ...(Array.isArray(p.parentIds)
+        ? { parentIds: p.parentIds.filter((id: string) => allowedPeopleIds.has(id)) }
+        : {}),
       spouseIds,
       ...(formerSpouseIds ? { formerSpouseIds } : {}),
       ...(gallery ? { gallery } : {}),
@@ -154,6 +166,14 @@ export function filterArchiveForTrees(
     if (sc === null || sc === 'core') return full;
     return allowed.has(sc);
   });
+  const referencedFootnoteIds = new Set<string>();
+  if (!full) {
+    for (const chapter of filteredChapters) {
+      for (const paragraph of chapter.paragraphs || []) {
+        for (const id of paragraph.footnotes || []) referencedFootnoteIds.add(String(id));
+      }
+    }
+  }
   const filteredGaps = (archive.researchGaps || []).filter((g: any) => {
     const scope = scopeFor(g.branch);
     return scope && scope !== 'core' ? allowed.has(scope) : full;
@@ -223,9 +243,9 @@ export function filterArchiveForTrees(
   return {
     ...archive,
     ...(!full ? {
-      books: (archive.books || []).filter((b: any) => branchAllowed(b.branch)),
-      audioInterviews: (archive.audioInterviews || []).filter((a: any) => branchAllowed(a.branch)),
-      footnotes: (archive.footnotes || []).filter((n: any) => branchAllowed(n?.branch)),
+      books: [],
+      audioInterviews: [],
+      footnotes: (archive.footnotes || []).filter((n: any) => referencedFootnoteIds.has(String(n?.id))),
       validationSummary: undefined,
     } : {}),
     meta: {
@@ -257,12 +277,7 @@ export function filterArchiveForTrees(
       linkedPersonIds: (st.linkedPersonIds || []).filter((id: string) => allowedPeopleIds.has(id)),
       artifactId: st.artifactId && allowedArtifactIds.has(st.artifactId) ? st.artifactId : undefined,
     })),
-    events: filteredEvents.map((ev: any) => ({
-      ...ev,
-      personIds: (ev.personIds || []).filter((id: string) => allowedPeopleIds.has(id)),
-      artifactId: ev.artifactId && allowedArtifactIds.has(ev.artifactId) ? ev.artifactId : undefined,
-      sourceIds: (ev.sourceIds || []).filter((id: string) => allowedSourceIds.has(id)),
-    })),
+    events: filteredEvents.map(sanitizeEvent),
     places: filteredPlaces,
     sources: filteredSources,
     chapters: filteredChapters,

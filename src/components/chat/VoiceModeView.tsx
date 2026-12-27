@@ -78,19 +78,19 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
         : 'Connecting to live voice…'
       : phase === 'thinking'
         ? activeToolStatus?.label ||
-          (lang === 'nl' ? 'De archivaris kijkt in het archief…' : 'The archivist is checking the archive…')
+          (lang === 'nl' ? `${archivistName} kijkt in het archief…` : `${archivistName} is checking the archive…`)
         : phase === 'speaking'
           ? lang === 'nl'
-            ? 'De archivaris spreekt…'
-            : 'The archivist is speaking…'
+            ? `${archivistName} spreekt…`
+            : `${archivistName} is speaking…`
           : phase === 'listening'
             ? micMuted
               ? lang === 'nl'
                 ? 'Microfoon gedempt'
                 : 'Microphone muted'
               : lang === 'nl'
-                ? 'De archivaris luistert live…'
-                : 'The archivist is listening live…'
+                ? `${archivistName} luistert live…`
+                : `${archivistName} is listening live…`
             : phase === 'error'
               ? lang === 'nl'
                 ? 'Verbinding onderbroken'
@@ -119,7 +119,7 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
   return (
     <div className="flex-1 flex flex-col items-center justify-between px-4 sm:px-5 py-4 sm:py-6 bg-gradient-to-b from-[#FAF9F5] via-[#F5F2EA] to-[#EFEAE0] overflow-y-auto">
       {/* Top Status Bar */}
-      <div className="w-full max-w-[560px] flex items-center justify-between gap-2 text-[11.5px] text-[#6B655C]">
+      <div className="w-full max-w-[560px] flex items-center justify-between gap-2 text-[12px] text-[#6B655C]">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="inline-flex items-center gap-2 min-w-0 px-3 py-1 rounded-full bg-white/90 border border-[#E5DFD3]">
             <span
@@ -149,7 +149,7 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
                 ? 'Realtime spraakgesprek via Gemini Live'
                 : 'Real-time voice conversation via Gemini Live'
             }
-            className="inline-flex items-center gap-1 shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full bg-white/75 border border-[#E5DFD3] text-[11px] text-[#5C564C]"
+            className="hidden sm:inline-flex items-center gap-1 shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full bg-white/75 border border-[#E5DFD3] text-[11px] text-[#5C564C]"
           >
             <Sparkles className="w-3 h-3 text-[#1F514C] shrink-0" />
             <span>{modelLabel}</span>
@@ -161,7 +161,7 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
           onClick={onToggleSpeakerMute}
           title={speakerLabel}
           aria-label={speakerLabel}
-          className="inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap h-9 w-9 sm:h-auto sm:w-auto sm:px-3 sm:py-1 rounded-full bg-white/90 hover:bg-white border border-[#E5DFD3] text-[#4C473F] transition-colors"
+          className="inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap h-10 w-10 sm:h-auto sm:w-auto sm:px-3 sm:py-1 rounded-full bg-white/90 hover:bg-white border border-[#E5DFD3] text-[#4C473F] transition-colors"
         >
           {speakerMuted ? (
             <VolumeX className="w-3.5 h-3.5 text-[#B43D24]" />
@@ -221,7 +221,7 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
           )}
 
           {userTranscript && (
-            <p className="text-[13.5px] text-[#5C564C] bg-[#F1EFE9]/90 rounded-2xl px-4 py-2 border border-[#E6DFD2] inline-block max-w-full">
+            <p className="text-[14px] text-[#5C564C] bg-[#F1EFE9]/90 rounded-2xl px-4 py-2 border border-[#E6DFD2] inline-block max-w-full">
               “{userTranscript}”
             </p>
           )}
@@ -245,7 +245,7 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
                   <button
                     type="button"
                     onClick={() => openCitationTarget(cit, nav)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/90 hover:bg-white border border-[#E3DDD1] text-[11.5px] text-[#2B2723] transition-colors"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/90 hover:bg-white border border-[#E3DDD1] text-[12px] text-[#2B2723] transition-colors"
                   >
                     <span className="font-semibold text-[#1F514C]">[{cit.index}]</span>
                     <span className="truncate max-w-[160px]">{cit.title}</span>
@@ -256,7 +256,7 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
           )}
 
           {error && (
-            <p className="text-[12.5px] text-[#9A3412] bg-[#FDF1EE] border border-[#F3C9BE] rounded-xl px-3.5 py-2">
+            <p className="text-[12px] text-[#9A3412] bg-[#FDF1EE] border border-[#F3C9BE] rounded-xl px-3.5 py-2">
               {error}
             </p>
           )}
@@ -269,10 +269,20 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
           <button
             type="button"
             onClick={onReconnect}
-            className="flex items-center gap-2 px-6 py-3 rounded-full bg-[#1F514C] hover:bg-[#163D39] text-white font-semibold text-[13.5px] shadow-md transition-all"
+            className="flex items-center gap-2 px-6 py-3 rounded-full bg-[#1F514C] hover:bg-[#163D39] text-white font-semibold text-[14px] shadow-md transition-all"
           >
             <RotateCcw className="w-4 h-4" />
             <span>{lang === 'nl' ? 'Opnieuw verbinden' : 'Reconnect'}</span>
+          </button>
+        ) : phase === 'connecting' ? (
+          <button
+            type="button"
+            disabled
+            aria-busy="true"
+            className="flex items-center gap-2 px-5 py-3 rounded-full bg-[#E8E3D9] text-[#5C564C] font-semibold text-[14px] cursor-wait transition-all"
+          >
+            <Loader2 className="w-4 h-4 animate-spin text-[#B8633C]" />
+            <span>{lang === 'nl' ? 'Verbinden…' : 'Connecting…'}</span>
           </button>
         ) : (
           <>
@@ -297,7 +307,7 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
                     ? 'Microfoon dempen'
                     : 'Mute microphone'
               }
-              className={`flex items-center gap-2 px-4 sm:px-5 py-3 rounded-full font-semibold text-[13.5px] shadow-md transition-all ${
+              className={`flex items-center gap-2 px-4 sm:px-5 py-3 rounded-full font-semibold text-[14px] shadow-md transition-all ${
                 micMuted
                   ? 'bg-[#D96B3B] hover:bg-[#C25A2C] text-white'
                   : 'bg-[#1F514C] hover:bg-[#163D39] text-white'
@@ -319,8 +329,8 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
               <button
                 type="button"
                 onClick={onInterrupt}
-                title={lang === 'nl' ? 'Onderbreek de archivaris' : 'Interrupt the archivist'}
-                className="flex items-center gap-1.5 px-3.5 sm:px-4 py-3 rounded-full bg-white hover:bg-[#F3F1EB] text-[#2B2723] border border-[#E2DACD] font-medium text-[13px] shadow-xs transition-colors"
+                title={lang === 'nl' ? `Onderbreek ${archivistName}` : `Interrupt ${archivistName}`}
+                className="flex items-center gap-1.5 px-3.5 sm:px-4 py-3 rounded-full bg-white hover:bg-[#F3F1EB] text-[#2B2723] border border-[#E2DACD] font-medium text-[12px] shadow-xs transition-colors"
               >
                 <Hand className="w-4 h-4 text-[#B8633C]" />
                 <span>{lang === 'nl' ? 'Onderbreek' : 'Interrupt'}</span>

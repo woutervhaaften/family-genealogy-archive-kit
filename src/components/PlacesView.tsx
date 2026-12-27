@@ -41,6 +41,8 @@ import { stripStoryMarkdown } from './RichStoryText';
 import { TREE_SCOPES, pickLang, useLanguage } from '../utils/i18n';
 
 interface PlacesViewProps {
+  preview?: React.ReactNode;
+  initialPlaceId?: string | null;
   places: PlaceNode[];
   peopleById: Map<string, Person>;
   eventsById: Map<string, LifeEvent>;
@@ -121,17 +123,40 @@ function buildCurvedArc(
   return coords;
 }
 
-// A deployment can point this at a Positron/Liberty styles directory.
-// With no tile service configured the globe uses the same local atlas as the chronicle.
+// A deployment can point this at a Positron/Liberty styles directory (e.g. https://tiles.openfreemap.org/styles).
+// With no tile service configured the globe uses the bundled Natural Earth local atlas.
 const styleBase = import.meta.env.VITE_MAP_STYLE_BASE?.trim().replace(/\/+$/, '');
 const countries = styleBase ? null : feature(
   countriesAtlas as unknown as Topology<{ countries: GeometryCollection }>,
   'countries',
 );
 
+// Start parsing alongside the lazy chunk. A tap during prefetch can reuse
+// the same pending request without delaying creation of the WebGL context.
+let archivalStyle: maplibregl.StyleSpecification | undefined;
+let loadingStyle: Promise<void> | undefined;
+export function preparePlacesStyle(style: Promise<unknown>) {
+  if (!styleBase) return;
+  loadingStyle = style
+    .then((value) => {
+      const parsed = value as maplibregl.StyleSpecification | null;
+      if (parsed?.version === 8 && parsed.sources && Array.isArray(parsed.layers)) {
+        archivalStyle = parsed;
+      }
+    })
+    .catch(() => {})
+    .finally(() => {
+      loadingStyle = undefined;
+    });
+}
+
 function getMapStyle(mode: MapStyleMode): string | maplibregl.StyleSpecification {
   const archival = mode === 'archival';
-  if (!countries) return styleBase + (archival ? '/positron' : '/liberty');
+  if (!countries) {
+    return archival && archivalStyle
+      ? structuredClone(archivalStyle)
+      : styleBase + (archival ? '/positron' : '/liberty');
+  }
   return {
     version: 8,
     sources: { atlas: { type: 'geojson', data: countries, attribution: 'Natural Earth' } },
@@ -139,13 +164,13 @@ function getMapStyle(mode: MapStyleMode): string | maplibregl.StyleSpecification
       {
         id: 'water',
         type: 'background',
-        paint: { 'background-color': archival ? '#D8E2DF' : '#ADCFDF' },
+        paint: { 'background-color': archival ? '#D6E2E3' : '#ADCFDF' },
       },
       {
         id: 'land',
         type: 'fill',
         source: 'atlas',
-        paint: { 'fill-color': archival ? '#F6F2E8' : '#E2ECDA' },
+        paint: { 'fill-color': archival ? '#EAE5D9' : '#E2ECDA' },
       },
       {
         id: 'borders',
@@ -169,6 +194,68 @@ function getMapStyle(mode: MapStyleMode): string | maplibregl.StyleSpecification
       },
     ],
   };
+}
+
+function applyMapLabelLanguage(map: maplibregl.Map, lang: Lang) {
+  const layers = map.getStyle()?.layers;
+  if (!layers) return;
+  const primary = lang === 'nl' ? 'name:nl' : 'name:en';
+  const expr: maplibregl.ExpressionSpecification = [
+    'coalesce',
+    ['get', primary],
+    ['get', 'name:latin'],
+    ['get', 'name'],
+  ];
+  for (const layer of layers) {
+    if (layer.type !== 'symbol') continue;
+    if (
+      layer.id === 'cluster-count' ||
+      layer.id === 'unclustered-count' ||
+      layer.id === 'unclustered-label' ||
+      /shield|ref|number|highway|motorway|road|airport|poi/i.test(layer.id)
+    ) {
+      continue;
+    }
+    const tf = map.getLayoutProperty(layer.id, 'text-field');
+    if (!tf) continue;
+    const raw = typeof tf === 'string' ? tf : JSON.stringify(tf);
+    if (!raw.includes('name')) continue;
+    try {
+      map.setLayoutProperty(layer.id, 'text-field', expr);
+    } catch {
+      // Ignore read-only or style-transition layer errors
+    }
+  }
+}
+
+function collapseMapAttribution(map: maplibregl.Map) {
+  try {
+    const attrib = map.getContainer().querySelector('.maplibregl-ctrl-attrib');
+    if (!attrib) return;
+    attrib.classList.remove('maplibregl-compact-show');
+    attrib.removeAttribute('open');
+  } catch {
+    // ignore
+  }
+}
+
+function applyParchment(map: maplibregl.Map, lang: Lang) {
+  const layers = map.getStyle()?.layers;
+  if (!layers) return;
+  const background = layers.find((layer) => layer.type === 'background');
+  if (background) map.setPaintProperty(background.id, 'background-color', '#EAE5D9');
+  else {
+    map.addLayer(
+      { id: 'parchment', type: 'background', paint: { 'background-color': '#EAE5D9' } },
+      layers[0]?.id,
+    );
+  }
+  for (const layer of layers) {
+    if (layer.type === 'fill' && layer['source-layer'] === 'water') {
+      map.setPaintProperty(layer.id, 'fill-color', '#D6E2E3');
+    }
+  }
+  applyMapLabelLanguage(map, lang);
 }
 
 /** Netherlands framing; phones zoom out so the western and eastern markers stay in view. */
@@ -699,6 +786,8 @@ const PlaceImagePreview: React.FC<{ image: PlaceImage; onClose: () => void }> = 
 };
 
 export const PlacesView: React.FC<PlacesViewProps> = ({
+  preview,
+  initialPlaceId,
   places,
   peopleById,
   eventsById,
@@ -747,9 +836,25 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
   );
 
   const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(() => {
-    const p = new URLSearchParams(window.location.search).get('place');
-    return p && places.some((x) => x.id === p) ? p : null;
+    const candidate = initialPlaceId || new URLSearchParams(window.location.search).get('place');
+    return candidate && places.some((x) => x.id === candidate) ? candidate : null;
   });
+
+  useEffect(() => {
+    if (!initialPlaceId || !places.some((x) => x.id === initialPlaceId)) return;
+    setSelectedPlaceId(initialPlaceId);
+    const target = places.find((x) => x.id === initialPlaceId);
+    const map = mapRef.current;
+    if (target && map) {
+      map.flyTo({
+        center: [target.lng, target.lat],
+        zoom: Math.max(map.getZoom(), 5.8),
+        padding: { right: window.innerWidth >= 768 ? 420 : 0, top: 60, bottom: 60, left: 40 },
+        duration: 600,
+        essential: true,
+      });
+    }
+  }, [initialPlaceId, places]);
   const [drawerFilter, setDrawerFilter] = useState('');
   const deferredDrawerFilter = useDeferredValue(drawerFilter);
   const [drawerPeopleLimit, setDrawerPeopleLimit] = useState(50);
@@ -1102,7 +1207,8 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
     try {
       map = new maplibregl.Map({
         container: mapContainerRef.current,
-        style: getMapStyle('archival'),
+        style: !countries && loadingStyle ? undefined : getMapStyle('archival'),
+        fadeDuration: 150,
         center: initPlace ? [initPlace.lng, initPlace.lat] : initialGlobeFraming.center,
         zoom: initPlace ? 5.8 : initialGlobeFraming.zoom,
         pitch: projectionModeRef.current === 'globe' ? initialGlobeFraming.pitch : 0,
@@ -1115,6 +1221,12 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
       return;
     }
     mapRef.current = map;
+    requestAnimationFrame(() => collapseMapAttribution(map));
+    if (!countries && loadingStyle) {
+      void loadingStyle.then(() => {
+        if (mapRef.current === map && styleGenRef.current === 0) map.setStyle(getMapStyle('archival'));
+      });
+    }
 
     const popup = new maplibregl.Popup({
       closeButton: false,
@@ -1125,13 +1237,20 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
     popupRef.current = popup;
 
     map.on('style.load', () => {
-      applyProjectionAndSky(map, projectionModeRef.current);
-    });
-
-    map.on('load', () => {
+      const generation = styleGenRef.current;
+      if (!countries) applyParchment(map, langRef.current);
       applyProjectionAndSky(map, projectionModeRef.current);
       const latest = latestMapDataRef.current;
       attachDataLayers(map, latest.placesGeoJson, latest.routesGeoJson, latest.showRoutes);
+      collapseMapAttribution(map);
+      // Draw the base and family markers without waiting on every vector tile.
+      map.once('render', () => {
+        if (mapRef.current === map && styleGenRef.current === generation) setMapReady(true);
+      });
+    });
+
+    map.on('load', () => {
+      collapseMapAttribution(map);
       if (initPlace) {
         map.flyTo({
           center: [initPlace.lng, initPlace.lat],
@@ -1262,24 +1381,23 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
     }
   }, [showRoutes, mapReady]);
 
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady || countries) return;
+    applyMapLabelLanguage(map, lang);
+  }, [lang, mapReady]);
+
   // Switch basemap style cleanly with style.load + generation guard (zero stale-data race!)
   const switchMapStyle = useCallback(
     (next: MapStyleMode) => {
       setMapStyle(next);
       const map = mapRef.current;
       if (!map) return;
-      const gen = ++styleGenRef.current;
+      ++styleGenRef.current;
       setMapReady(false);
-      map.setStyle(getMapStyle(next));
-      map.once('style.load', () => {
-        if (styleGenRef.current !== gen) return;
-        applyProjectionAndSky(map, projectionModeRef.current);
-        const latest = latestMapDataRef.current;
-        attachDataLayers(map, latest.placesGeoJson, latest.routesGeoJson, latest.showRoutes);
-        setMapReady(true);
-      });
+      map.setStyle(getMapStyle(next), { diff: false });
     },
-    [attachDataLayers, applyProjectionAndSky],
+    [],
   );
 
   // Toggle between native 3D Globe and 2D flat Mercator projection
@@ -1601,15 +1719,11 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
 
   return (
     <div
-      className={`relative h-full w-full overflow-hidden select-none [&_.maplibregl-ctrl-attrib-inner]:pr-4 ${
-        projectionMode === 'globe'
-          ? 'bg-[radial-gradient(ellipse_at_center,#F6F2E8_0%,#E8E2D4_64%,#DDD5C4_100%)]'
-          : 'bg-[#E5ECEE]'
-      } ${
+      className={`relative h-full w-full overflow-hidden bg-[#EAE5D9] select-none [&_.maplibregl-ctrl-attrib-inner]:pr-4 ${
         // Keep the map credits clear of the Archivist button, the controls row and the open drawer
         selectedPlace
           ? 'sm:max-lg:[&_.maplibregl-ctrl-bottom-right]:bottom-[108px]! lg:[&_.maplibregl-ctrl-bottom-right]:right-[666px]! lg:[&_.maplibregl-ctrl-bottom-right]:bottom-[108px]!'
-          : 'max-sm:[&_.maplibregl-ctrl-bottom-right]:bottom-[166px]! max-sm:[&_.maplibregl-ctrl-attrib]:max-w-[calc(100vw-24px)] sm:[&_.maplibregl-ctrl-bottom-right]:right-[224px]! sm:max-xl:[&_.maplibregl-ctrl-bottom-right]:bottom-[108px]!'
+          : 'max-sm:[&_.maplibregl-ctrl-bottom-right]:bottom-[calc(166px+env(safe-area-inset-bottom,0px))]! max-sm:[&_.maplibregl-ctrl-attrib]:max-w-[calc(100vw-24px)] sm:[&_.maplibregl-ctrl-bottom-right]:right-[224px]! sm:max-xl:[&_.maplibregl-ctrl-bottom-right]:bottom-[108px]!'
       } ${mapStyle === 'archival' ? 'maplibregl-canvas-warm' : ''}`}
     >
       {/* Top-Center Region + Uniform FilterDropdown Bar: below the global header until 2xl, hidden behind the
@@ -1631,7 +1745,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
             <button
               key={key}
               onClick={() => goToPreset(key)}
-              className={`min-h-10 min-w-10 rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition md:min-h-0 md:min-w-0 ${
+              className={`min-h-10 min-w-10 rounded-full px-3.5 py-1.5 text-[12px] font-medium whitespace-nowrap transition ${
                 preset === key ? 'bg-[#1C1A17] text-[#FAF9F5]' : 'text-[#5C5850] hover:text-[#1C1A17]'
               }`}
             >
@@ -1641,9 +1755,10 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
         </div>
 
         {/* Uniform Branch + Place Scope (Herkomst vs Reizen) Dropdown Filters */}
-        <div className="flex max-w-full items-center justify-center gap-1.5 max-md:[&_button]:min-h-10 max-sm:w-[min(18rem,calc(100vw-24px))] max-sm:[&>div]:flex-1 max-sm:[&>div>button]:w-full max-sm:[&>div>button]:justify-center">
+        <div className="flex flex-wrap items-center justify-center gap-1.5">
           <FilterDropdown
             variant="pill"
+            className="[&>button]:min-h-10 [&>button]:text-[12px]!"
             label={t('Alle takken', 'All branches')}
             ariaLabel={t('Filter op familietak', 'Filter by family branch')}
             panelTitle={t('Familietak', 'Family branch')}
@@ -1658,6 +1773,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
 
           <FilterDropdown
             variant="pill"
+            className="[&>button]:min-h-10 [&>button]:text-[12px]!"
             label={t('Alle plekken', 'All places')}
             ariaLabel={t('Filter op locatietype of herkomst', 'Filter by place type or origin')}
             panelTitle={t('Locatietype & herkomst', 'Place type & origins')}
@@ -1673,13 +1789,23 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
       </div>
 
       {/* Live MapLibre GL JS Canvas */}
-      <div ref={mapContainerRef} className="h-full w-full" />
+      <div ref={mapContainerRef} className="h-full w-full bg-[#EAE5D9] [&_.maplibregl-canvas-container]:bg-[#EAE5D9]" />
+      {preview && (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-0 transition-opacity duration-500 motion-reduce:transition-none ${
+            mapReady ? 'opacity-0' : 'opacity-100'
+          }`}
+        >
+          {preview}
+        </div>
+      )}
 
       {/* Map Controls (3D/2D, Style, Routes, Era): bottom-left above the nav on phones (the Archivist button is on the
           right), bottom-right from sm up. They sit one row above the nav until there is room beside it.
-          The second mobile row leaves room for the launcher and the upward era menu. */}
+          The two mobile rows leave space for the launcher and let the era menu open above the controls. */}
       <div
-        className={`fixed bottom-[4.375rem] left-3 z-20 w-max grid-cols-[max-content_minmax(0,1fr)] items-center gap-1.5 max-sm:min-w-[13.5rem] max-sm:max-w-[calc(100vw-5rem)] max-sm:[&>button]:justify-center transition-[right] duration-200 sm:bottom-[4.25rem] sm:left-auto sm:gap-2 ${
+        className={`fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))] left-3 z-20 max-sm:right-[68px] sm:w-max grid-cols-[max-content_minmax(0,1fr)] items-center gap-1.5 max-sm:max-w-80 max-sm:[&>button]:justify-center transition-[right] duration-200 sm:bottom-[4.75rem] sm:left-auto sm:gap-2 ${
           selectedPlace
             ? 'hidden sm:right-[456px] sm:flex sm:max-w-[calc(100vw-476px)] sm:flex-wrap sm:justify-end lg:right-[666px] lg:max-w-[calc(100vw-686px)] min-[1540px]:bottom-5'
             : 'grid sm:right-56 sm:flex sm:max-w-[calc(100vw-236px)] sm:flex-wrap sm:justify-end xl:bottom-5'
@@ -1689,14 +1815,14 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
         <div
           role="group"
           aria-label={t('Kaartprojectie', 'Map projection')}
-          className="pill-shadow inline-flex h-10 items-center justify-center rounded-full bg-white/95 text-[11px] font-medium backdrop-blur-md md:h-8 md:p-0.5 sm:text-xs"
+          className="pill-shadow inline-flex h-10 items-center justify-center rounded-full bg-white/95 text-[12px] font-medium backdrop-blur-md"
         >
           <button
             type="button"
             onClick={() => switchProjection('globe')}
             aria-pressed={projectionMode === 'globe'}
             title={t('3D wereldbol', '3D globe')}
-            className={`inline-flex h-full min-h-10 min-w-10 items-center justify-center gap-1 rounded-full px-2 transition md:min-h-0 md:min-w-0 sm:px-2.5 ${
+            className={`inline-flex h-full min-h-10 min-w-10 items-center justify-center gap-1 rounded-full px-2 transition sm:px-2.5 ${
               projectionMode === 'globe'
                 ? 'bg-[#1C1A17] text-[#FAF9F5]'
                 : 'text-[#5C5850] hover:text-[#1C1A17]'
@@ -1710,7 +1836,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
             onClick={() => switchProjection('mercator')}
             aria-pressed={projectionMode === 'mercator'}
             title={t('2D platte kaart', '2D flat map')}
-            className={`inline-flex h-full min-h-10 min-w-10 items-center justify-center rounded-full px-2 transition md:min-h-0 md:min-w-0 sm:px-2.5 ${
+            className={`inline-flex h-full min-h-10 min-w-10 items-center justify-center rounded-full px-2 transition sm:px-2.5 ${
               projectionMode === 'mercator'
                 ? 'bg-[#1C1A17] text-[#FAF9F5]'
                 : 'text-[#5C5850] hover:text-[#1C1A17]'
@@ -1723,7 +1849,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
         {/* Map Style Switcher */}
         <button
           onClick={() => switchMapStyle(mapStyle === 'archival' ? 'topographic' : 'archival')}
-          className="pill-shadow inline-flex h-10 items-center gap-1.5 rounded-full bg-white/95 px-2.5 text-[11px] font-medium whitespace-nowrap text-[#2A2722] backdrop-blur-md hover:bg-white md:h-8 sm:px-3 sm:text-xs"
+          className="pill-shadow inline-flex h-10 items-center gap-1.5 rounded-full bg-white/95 px-2.5 text-[12px] font-medium whitespace-nowrap text-[#2A2722] backdrop-blur-md hover:bg-white sm:px-3"
           title={t('Wissel kaartstijl', 'Switch map style')}
         >
           <Layers className="h-3.5 w-3.5 text-[#6B665D]" />
@@ -1734,7 +1860,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
         <button
           onClick={() => setShowRoutes((v) => !v)}
           aria-pressed={showRoutes}
-          className={`pill-shadow inline-flex h-10 items-center gap-1.5 rounded-full px-2.5 text-[11px] font-medium whitespace-nowrap backdrop-blur-md transition md:h-8 sm:px-3 sm:text-xs ${
+          className={`pill-shadow inline-flex h-10 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium whitespace-nowrap backdrop-blur-md transition sm:px-3 ${
             showRoutes
               ? 'bg-[#1C1A17] text-[#FAF9F5]'
               : 'bg-white/95 text-[#5C5850] hover:bg-white hover:text-[#1C1A17]'
@@ -1748,7 +1874,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
         <FilterDropdown
           variant="pill"
           placement="top"
-          className="max-md:[&_button]:min-h-10 max-sm:[&>button]:w-full max-sm:[&>button]:justify-center"
+          className="[&>button]:min-h-10 [&>button]:text-[12px]! max-sm:[&>button]:w-full max-sm:[&>button]:justify-center"
           align="right"
           label={t('Alle jaren', 'All years')}
           ariaLabel={t('Filter op tijdperk', 'Filter by era')}
@@ -1851,7 +1977,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
           ) : (
             <div className="flex items-start justify-between border-b border-[#F0EDE6] px-6 pt-5 pb-3.5">
               <div>
-                <div className="flex items-center gap-1.5 text-xs text-[#7B756A]">
+                <div className="flex items-center gap-1.5 text-[12px] text-[#7B756A]">
                   <MapPin className="h-3 w-3" />
                   <span>{[selectedRegion, selectedCountry].filter(Boolean).join(', ')}</span>
                 </div>
@@ -1859,7 +1985,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                   {selectedName}
                 </h2>
                 {placeYears(selectedPlace) && (
-                  <div className="mt-1 text-xs text-[#5C5850]">{placeYears(selectedPlace)}</div>
+                  <div className="mt-1 text-[12px] text-[#5C5850]">{placeYears(selectedPlace)}</div>
                 )}
               </div>
               <button
@@ -1897,7 +2023,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
             </span>
             {branchFilter !== 'all' ? (
               <span
-                className="inline-flex max-w-full items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-medium whitespace-nowrap text-[#2A2722]"
+                className="inline-flex max-w-full items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-[#2A2722]"
                 style={{ backgroundColor: getBranchMeta(branchFilter).tintHex }}
               >
                 <span
@@ -1910,7 +2036,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
               </span>
             ) : selectedBranch ? (
               <span
-                className="inline-flex max-w-full items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-medium whitespace-nowrap text-[#2A2722]"
+                className="inline-flex max-w-full items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-[#2A2722]"
                 style={{ backgroundColor: getBranchMeta(selectedBranch).tintHex }}
               >
                 <span
@@ -1927,7 +2053,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
             {/* Expandable Family History Essay at This Location */}
             {(selectedLocationStory || branchContextNote) && (
               <div className="border-b border-[#ECE8DF] px-6 py-4">
-                <div className="mb-1.5 flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-[#3B7A82] uppercase">
+                <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-[#3B7A82] uppercase">
                   <Sparkles className="h-3 w-3" />
                   {t('Onze familiegeschiedenis hier', 'Our family history here')}
                 </div>
@@ -1941,7 +2067,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                     <div
                       className={
                         !storyExpanded && locationStoryNeedsExpand
-                          ? 'relative max-h-[6.9em] overflow-hidden'
+                          ? 'relative max-h-[94px] overflow-hidden'
                           : ''
                       }
                     >
@@ -1953,12 +2079,12 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                         archiveLookup={archiveLookup}
                         lang={lang}
                         onSelectPerson={onSelectPerson}
-                        className="font-serif-editorial text-[14.5px] leading-[1.68] text-[#2E2B26]"
+                        className="font-serif-editorial text-[14px] leading-[1.68] text-[#2E2B26]"
                       />
                       {!storyExpanded && locationStoryNeedsExpand && (
                         <div
                           aria-hidden="true"
-                          className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-white via-white/85 to-transparent"
+                          className="pointer-events-none absolute inset-x-0 bottom-0 h-7 bg-gradient-to-t from-white via-white/85 to-transparent"
                         />
                       )}
                     </div>
@@ -1967,7 +2093,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                         type="button"
                         onClick={() => setStoryExpanded((v) => !v)}
                         aria-expanded={storyExpanded}
-                        className="mt-2 inline-flex max-sm:min-h-10 items-center gap-1 text-xs font-medium text-[#1F514C] transition hover:text-[#143734] focus-visible:underline focus-visible:outline-none"
+                        className="mt-1 inline-flex min-h-10 items-center gap-1 text-[12px] font-medium text-[#1F514C] transition hover:text-[#143734] focus-visible:underline focus-visible:outline-none sm:mt-2 sm:min-h-0"
                       >
                         {storyExpanded
                           ? t('Toon minder ↑', 'Show less ↑')
@@ -1983,7 +2109,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
             {placeStories.length > 0 && (
               <div className="border-b border-[#ECE8DF] px-6 py-3.5">
                 <div className="mb-2 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-[#8C867B] uppercase">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-[#8C867B] uppercase">
                     <BookOpen className="h-3 w-3 text-[#3B7A82]" />
                     <span>
                       {t('Verhalen van deze plek', 'Stories from this place')} ({placeStories.length})
@@ -2012,7 +2138,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                           className="flex w-full items-start justify-between gap-2 px-3.5 py-2.5 text-left"
                         >
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5 text-[10.5px] text-[#7B756A]">
+                            <div className="flex items-center gap-1.5 text-[11px] text-[#7B756A]">
                               {story.yearLabel || story.year ? (
                                 <span className="font-mono font-medium text-[#3B7A82]">
                                   {story.yearLabel || story.year}
@@ -2020,11 +2146,11 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                               ) : null}
                               {story.place && <span className="truncate">· {story.place}</span>}
                             </div>
-                            <div className="mt-0.5 font-serif-editorial text-[14.5px] leading-snug font-medium text-[#1C1A17]">
+                            <div className="mt-0.5 font-serif-editorial text-[14px] leading-snug font-medium text-[#1C1A17]">
                               {storyTitle}
                             </div>
                             {!isOpen && storySummary && (
-                              <p className="mt-1 line-clamp-2 text-[11.5px] leading-relaxed text-[#5C5850]">
+                              <p className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-[#5C5850]">
                                 {storySummary}
                               </p>
                             )}
@@ -2058,14 +2184,14 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                                 archiveLookup={archiveLookup}
                                 lang={lang}
                                 onSelectPerson={onSelectPerson}
-                                className="font-serif-editorial text-[13.5px] leading-[1.65] text-[#2E2B26]"
+                                className="font-serif-editorial text-[14px] leading-[1.65] text-[#2E2B26]"
                               />
                             )}
                             {story.artifactId && artifactsById.has(story.artifactId) && (
                               <button
                                 type="button"
                                 onClick={() => onOpenArtifact(story.artifactId!)}
-                                className="mt-2.5 inline-flex max-sm:min-h-10 items-center gap-1 rounded-full bg-[#F3EFE6] px-2.5 py-1 text-[11px] font-medium text-[#1F514C] transition hover:bg-[#E7E1D4]"
+                                className="mt-2.5 inline-flex min-h-10 items-center gap-1 rounded-full bg-[#F3EFE6] px-2.5 py-1 text-[11px] font-medium text-[#1F514C] transition hover:bg-[#E7E1D4] sm:min-h-0"
                               >
                                 <span>{t('Bekijk gekoppeld archiefstuk', 'View linked artifact')}</span>
                                 <ExternalLink className="h-3 w-3" />
@@ -2081,7 +2207,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowAllPlaceStories((v) => !v)}
-                    className="mt-2 max-sm:min-h-10 text-xs font-medium text-[#1F514C] transition hover:text-[#143734]"
+                    className="mt-1 inline-flex min-h-10 items-center text-[12px] font-medium text-[#1F514C] transition hover:text-[#143734] sm:mt-2 sm:min-h-0"
                   >
                     {showAllPlaceStories
                       ? t('Toon minder verhalen', 'Show fewer stories')
@@ -2094,7 +2220,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
             {/* Artifact Thumbnails Strip */}
             {placeArtifacts.length > 0 && (
               <div className="border-b border-[#ECE8DF] px-6 py-3.5">
-                <div className="mb-2 text-[10px] font-semibold tracking-wider text-[#8C867B] uppercase">
+                <div className="mb-2 text-[11px] font-semibold tracking-wider text-[#8C867B] uppercase">
                   {t('Archiefstukken & kaarten', 'Archival scans & maps')} ({placeArtifacts.length})
                 </div>
                 <div className="flex gap-2.5 overflow-x-auto pb-1">
@@ -2127,7 +2253,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                 {branchFilter !== 'all' && otherBranchCount > 0 && (
                   <button
                     onClick={() => setShowOtherBranchesInDrawer((v) => !v)}
-                    className="max-sm:min-h-10 rounded-full border border-[#E2DDD2] bg-[#FAF9F5] px-2.5 py-1 text-[10.5px] font-medium text-[#5C5850] transition hover:border-[#1C1A17] hover:text-[#1C1A17]"
+                    className="inline-flex min-h-10 items-center rounded-full border border-[#E2DDD2] bg-[#FAF9F5] px-2.5 py-1 text-[11px] font-medium text-[#5C5850] transition hover:border-[#1C1A17] hover:text-[#1C1A17] sm:min-h-0"
                   >
                     {showOtherBranchesInDrawer
                       ? t('Alleen gefilterde tak', 'Filtered branch only')
@@ -2142,7 +2268,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                   value={drawerFilter}
                   onChange={(e) => setDrawerFilter(e.target.value)}
                   placeholder={t('Filter op naam, jaar of gebeurtenis', 'Filter by name, year or event')}
-                  className="w-full rounded-xl bg-[#F3F1EB] py-2 pr-3 pl-9 text-[16px] text-[#1C1A17] placeholder:text-[13px] placeholder:text-[#7B756A] focus:outline-none sm:text-xs sm:placeholder:text-xs focus:ring-1 focus:ring-[#1C1A17]"
+                  className="w-full rounded-xl bg-[#F3F1EB] py-2 pr-3 pl-9 text-[16px] text-[#1C1A17] placeholder:text-[13px] placeholder:text-[#7B756A] focus:outline-none sm:text-[12px] sm:placeholder:text-[12px] focus:ring-1 focus:ring-[#1C1A17]"
                 />
               </div>
             </div>}
@@ -2177,7 +2303,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                             const conf = getConfidenceCategory(person.verificationScore, lang);
                             return (
                               <span
-                                className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap ${conf.pillCls}`}
+                                className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap ${conf.pillCls}`}
                               >
                                 <ShieldCheck className="h-2.5 w-2.5" />
                                 {conf.label}
@@ -2193,7 +2319,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                       {events.length > 0 && (
                         <div className="mt-1.5 space-y-1">
                           {events.slice(0, 3).map((ev) => (
-                            <div key={ev.id} className="text-xs text-[#3C3933]">
+                            <div key={ev.id} className="text-[12px] text-[#3C3933]">
                               <span className="font-medium">{ev.date || ev.year}</span>
                               <span className="text-[#8C867B]">
                                 {' · '}
@@ -2212,7 +2338,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setDrawerPeopleLimit((n) => n + 50)}
-                    className="max-sm:min-h-10 rounded-full border border-[#DFD8C8] bg-[#FAF9F5] px-4 py-1.5 text-xs font-medium text-[#1B433B] transition hover:border-[#1B433B] hover:bg-white"
+                    className="inline-flex min-h-10 items-center rounded-full border border-[#DFD8C8] bg-[#FAF9F5] px-4 py-1.5 text-[12px] font-medium text-[#1B433B] transition hover:border-[#1B433B] hover:bg-white sm:min-h-0"
                   >
                     {t(
                       `Toon meer personen (${visiblePlacePeople.length} van ${placePeopleList.length})`,

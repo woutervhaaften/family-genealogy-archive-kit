@@ -373,9 +373,9 @@ const RootMedallion: React.FC<
 /* Pedigree / descendants                                              */
 /* ------------------------------------------------------------------ */
 
-const PILL_H = 16;
-const PILL_FONT = 9;
-const pillWidth = (text: string) => estimateTextWidth(text, PILL_FONT) + 14;
+const PILL_H = 20;
+const PILL_FONT = 10.5;
+const pillWidth = (text: string) => estimateTextWidth(text, PILL_FONT) + 16;
 
 /** Small button inside the chart; `x` is its left edge. */
 const SvgPill: React.FC<{
@@ -406,8 +406,8 @@ const SvgPill: React.FC<{
         onActivate();
       }}
     >
-      {/* Larger hit area than the pill itself */}
-      <rect x={x - 2} y={y - 3} width={w + 4} height={PILL_H + 6} fill="transparent" />
+      {/* Generous transparent hit area for comfortable mobile tapping */}
+      <rect x={x - 6} y={y - 8} width={w + 12} height={PILL_H + 16} fill="transparent" />
       <rect
         className="tree-pill-body"
         x={x}
@@ -1308,7 +1308,7 @@ const GenerationRail: React.FC<{
               key={lv.depth}
               data-gen={lv.depth + 1}
               className={`absolute rounded-full border border-[#E5DFD3]/70 bg-[#F4F1EA]/88 whitespace-nowrap text-[#7B756A] backdrop-blur-xs ${
-                horizontal ? 'px-2.5 py-0.5 text-[11px]' : 'px-1.5 py-0.5 text-[10px] sm:px-2 sm:text-[10.5px]'
+                horizontal ? 'px-2.5 py-0.5 text-[11px]' : 'px-1.5 py-0.5 text-[11px] sm:px-2 sm:text-[11px]'
               }`}
               style={
                 horizontal
@@ -1364,11 +1364,11 @@ const PersonHoverCard: React.FC<{
       : '',
   ].filter(Boolean);
   return (
-    <div className="p-3.5 text-xs" data-hover-card={person.id}>
+    <div className="p-3.5 text-[12px]" data-hover-card={person.id}>
       <div className="flex items-start gap-3">
-        <PersonAvatar person={person} className="h-12 w-12" textClassName="text-sm font-medium" />
+        <PersonAvatar person={person} className="h-12 w-12" textClassName="text-[14px] font-medium" />
         <div className="min-w-0 flex-1">
-          <div className="text-[13px] leading-snug font-medium">{person.displayName}</div>
+          <div className="text-[12px] leading-snug font-medium">{person.displayName}</div>
           <div className="mt-0.5 text-[11px] text-[#6B665D]">
             {[formatLifespanWithAge(person, lang), label].filter(Boolean).join(' · ')}
           </div>
@@ -1421,7 +1421,7 @@ const ProgenitorHelper: React.FC<{
   return (
     <div
       data-helper
-      className={`pill-shadow absolute w-[min(530px,calc(100%-2rem))] -translate-x-1/2 rounded-2xl bg-white/95 p-4 text-xs backdrop-blur-md ${
+      className={`pill-shadow absolute w-[min(530px,calc(100%-2rem))] -translate-x-1/2 rounded-2xl bg-white/95 p-4 text-[12px] backdrop-blur-md ${
         drawerOpen ? 'bottom-[10.25rem] left-1/2 sm:bottom-32 lg:left-[calc(50%-223px)]'
           : 'bottom-[10.25rem] left-1/2 sm:bottom-32 lg:bottom-20'
       }`}
@@ -1505,7 +1505,7 @@ const FanLegend: React.FC<{ rootId: string; peopleById: Map<string, Person>; dra
   const swatches = ancestors.map((p) => getBranchStyle(p?.branch || 'core', branches).border);
   return (
     <div
-      className={`pointer-events-none absolute bottom-[10.25rem] left-1/2 w-max -translate-x-1/2 grid-cols-[auto_auto] items-center gap-x-4 gap-y-1 rounded-2xl bg-white/80 px-3.5 py-2 text-[10.5px] text-[#6B665D] backdrop-blur-sm sm:hidden md:bottom-20 md:gap-4 md:rounded-full md:px-4 md:py-1.5 md:text-[11px] ${
+      className={`pointer-events-none absolute bottom-[calc(10.25rem+env(safe-area-inset-bottom,0px))] left-1/2 w-max -translate-x-1/2 grid-cols-[auto_auto] items-center gap-x-4 gap-y-1 rounded-2xl bg-white/80 px-3.5 py-2 text-[11px] text-[#6B665D] backdrop-blur-sm sm:hidden md:bottom-20 md:gap-4 md:rounded-full md:px-4 md:py-1.5 md:text-[11px] ${
         drawerOpen ? 'hidden' : 'grid md:flex'
       }`}
     >
@@ -1781,8 +1781,20 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
       [minK, maxK] = [small ? 0.6 : 0.72, 1.1];
       const between = (lo: number, v: number, hi: number) => Math.max(lo, Math.min(hi, v));
       if (vertical && viewMode === 'pedigree') {
-        // Give up a little size when that brings every generation out from under the header.
-        minK = between(small ? 0.53 : 0.6, (height - pad.top - pad.bottom) / (b.y1 - b.y0), minK);
+        // Give up a little size when that brings every generation out from under the header
+        // and keeps G2 parents (including divorced parents) inside narrow phone viewports (<480px).
+        const vertFit = (height - pad.top - pad.bottom) / Math.max(1, b.y1 - b.y0);
+        let horizG2Fit = minK;
+        if (width < 480) {
+          const g2Units = treeLayout.units.filter((unit) => unit.depth === 1);
+          if (g2Units.length > 0) {
+            const g2X0 = Math.min(...g2Units.map((unit) => unit.x));
+            const g2X1 = Math.max(...g2Units.map((unit) => unit.x + unit.w));
+            const g2Span = Math.max(1, g2X1 - g2X0);
+            horizG2Fit = (width - pad.left - pad.right) / g2Span;
+          }
+        }
+        minK = between(width < 480 ? 0.42 : small ? 0.53 : 0.6, Math.min(vertFit, horizG2Fit), minK);
       } else if (vertical && small && viewMode === 'descendants') {
         // Likewise to show the root person together with all of their partners.
         minK = between(0.5, (width - pad.left - pad.right) / u.w, minK);
@@ -2031,7 +2043,7 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
             'Broers, zussen en kinderen naast de directe lijn',
             'Siblings and children beside the direct line'
           )}
-          className={`pill-shadow absolute top-[64px] left-3 inline-flex min-h-10 items-center sm:min-h-0 gap-1.5 rounded-full px-2.5 py-1.5 text-[11px] font-medium backdrop-blur-md transition sm:justify-center sm:min-w-[172px] md:top-[18px] md:left-[18.5rem] sm:px-3.5 sm:py-2 sm:text-xs ${
+          className={`pill-shadow absolute top-[64px] left-3 inline-flex min-h-10 items-center sm:min-h-0 gap-1.5 rounded-full px-2.5 py-1.5 text-[11px] font-medium backdrop-blur-md transition sm:justify-center sm:min-w-[172px] md:top-[18px] md:left-[18.5rem] sm:px-3.5 sm:py-2 sm:text-[12px] ${
             allSidesShown ? 'bg-[#E4EEEF] text-[#2C626A]' : 'bg-white/95 text-[#2A2722] hover:bg-white'
           }`}
         >

@@ -13,6 +13,8 @@ interface CommandSearchProps {
   onClose: () => void;
   onSelectPerson: (id: string) => void;
   onOpenArtifact: (id: string) => void;
+  onSelectPlace?: (id: string) => void;
+  onSelectStory?: (id: string) => void;
   onJumpToTab: (tab: 'tree' | 'artifacts' | 'timeline' | 'places' | 'summary') => void;
 }
 
@@ -24,6 +26,8 @@ export const CommandSearch: React.FC<CommandSearchProps> = ({
   onClose,
   onSelectPerson,
   onOpenArtifact,
+  onSelectPlace,
+  onSelectStory,
   onJumpToTab,
 }) => {
   const { lang, t } = useLanguage();
@@ -133,6 +137,9 @@ export const CommandSearch: React.FC<CommandSearchProps> = ({
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('Zoeken in het archief', 'Search the archive')}
         className="pill-shadow flex max-h-[80dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl bg-white"
         onClick={(e) => e.stopPropagation()}
       >
@@ -143,7 +150,7 @@ export const CommandSearch: React.FC<CommandSearchProps> = ({
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder={t('Zoek personen, jaartallen, plaatsen en bronnen…', 'Search people, dates, places and sources…')}
-            className="min-w-0 flex-1 bg-transparent py-1.5 text-base text-ellipsis text-[#1C1A17] placeholder:text-[#9A958A] focus:outline-none sm:text-sm"
+            className="min-w-0 flex-1 bg-transparent py-1.5 text-base text-ellipsis text-[#1C1A17] placeholder:text-[#9A958A] focus:outline-none sm:text-[14px]"
           />
           <button
             onClick={onClose}
@@ -157,7 +164,7 @@ export const CommandSearch: React.FC<CommandSearchProps> = ({
         <div className="flex-1 space-y-5 overflow-y-auto overscroll-contain p-2.5 pt-4 sm:p-4">
           {results.people.length > 0 && (
             <div>
-              <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[10px] font-semibold tracking-wider text-[#8C867B] uppercase">
+              <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[11px] font-semibold tracking-wider text-[#8C867B] uppercase">
                 <User className="h-3 w-3" /> {t('Personen', 'People')} ({results.people.length})
               </div>
               <div className="space-y-0.5">
@@ -174,18 +181,18 @@ export const CommandSearch: React.FC<CommandSearchProps> = ({
                       <PersonAvatar
                         person={p}
                         className="h-8 w-8 ring-1 ring-[#E6E2D8]"
-                        textClassName="text-[10px] font-semibold"
+                        textClassName="text-[11px] font-semibold"
                       />
                     ) : (
                       <span
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold text-[#2A2722]"
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold text-[#2A2722]"
                         style={{ backgroundColor: `${getBranchColor(p.branch, branches)}38` }}
                       >
                         {getInitials(p.displayName)}
                       </span>
                     )}
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[13px] font-medium text-[#1C1A17] sm:text-xs">
+                      <div className="truncate text-[12px] font-medium text-[#1C1A17]">
                         {personName(p, lang)}
                       </div>
                       <div className="truncate text-[11px] text-[#7B756A]">
@@ -206,7 +213,7 @@ export const CommandSearch: React.FC<CommandSearchProps> = ({
 
           {results.artifacts.length > 0 && (
             <div>
-              <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[10px] font-semibold tracking-wider text-[#8C867B] uppercase">
+              <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[11px] font-semibold tracking-wider text-[#8C867B] uppercase">
                 <FileText className="h-3 w-3" /> {t('Archiefstukken', 'Primary Artifacts')}
               </div>
               <div className="space-y-0.5">
@@ -249,7 +256,7 @@ export const CommandSearch: React.FC<CommandSearchProps> = ({
                           className="h-8 w-8 shrink-0 rounded object-cover ring-1 ring-[#E6E2D8]"
                         />
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-[13px] font-medium text-[#1C1A17] sm:text-xs">
+                          <div className="truncate text-[12px] font-medium text-[#1C1A17]">
                             {title}
                           </div>
                           <div className="truncate text-[11px] text-[#7B756A]">
@@ -268,7 +275,7 @@ export const CommandSearch: React.FC<CommandSearchProps> = ({
 
           {results.places.length > 0 && (
             <div>
-              <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[10px] font-semibold tracking-wider text-[#8C867B] uppercase">
+              <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[11px] font-semibold tracking-wider text-[#8C867B] uppercase">
                 <MapPin className="h-3 w-3" /> {t('Plaatsen', 'Places')}
               </div>
               <div className="flex flex-wrap gap-1.5 px-2">
@@ -276,10 +283,11 @@ export const CommandSearch: React.FC<CommandSearchProps> = ({
                   <button
                     key={pl.id}
                     onClick={() => {
-                      onJumpToTab('places');
+                      if (onSelectPlace) onSelectPlace(pl.id);
+                      else onJumpToTab('places');
                       onClose();
                     }}
-                    className="inline-flex max-w-full items-center gap-1 rounded-full bg-[#F4F2EC] px-3 py-2 text-xs whitespace-nowrap text-[#2A2722] hover:bg-[#EAE6DC] sm:py-1"
+                    className="inline-flex max-w-full items-center gap-1 rounded-full bg-[#F4F2EC] px-3 py-2 text-[12px] whitespace-nowrap text-[#2A2722] hover:bg-[#EAE6DC] sm:py-1"
                   >
                     <span className="truncate">{pickLang(lang, pl.nameNl, pl.nameEn, pl.name)}</span>
                     <span className="shrink-0 text-[#8C867B]">({pl.yearMin}–{pl.yearMax})</span>
@@ -291,7 +299,7 @@ export const CommandSearch: React.FC<CommandSearchProps> = ({
 
           {results.stories.length > 0 && (
             <div>
-              <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[10px] font-semibold tracking-wider text-[#8C867B] uppercase">
+              <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[11px] font-semibold tracking-wider text-[#8C867B] uppercase">
                 <BookOpen className="h-3 w-3" /> {t('Verhalen', 'Stories')}
               </div>
               <div className="space-y-0.5">
@@ -299,15 +307,16 @@ export const CommandSearch: React.FC<CommandSearchProps> = ({
                   <button
                     key={st.id}
                     onClick={() => {
-                      onJumpToTab('timeline');
+                      if (onSelectStory) onSelectStory(st.id);
+                      else onJumpToTab('timeline');
                       onClose();
                     }}
                     className="flex w-full items-center gap-3 rounded-xl px-2.5 py-3 text-left transition hover:bg-[#F6F4EE] sm:py-2.5"
                   >
-                    <span className="max-w-[40%] shrink-0 truncate font-serif-editorial text-sm text-[#7B756A]">
+                    <span className="max-w-[40%] shrink-0 truncate font-serif-editorial text-[14px] text-[#7B756A]">
                       {formatRecordDate(st.yearLabel, lang)}
                     </span>
-                    <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[#1C1A17] sm:text-xs">
+                    <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-[#1C1A17]">
                       {pickLang(lang, st.titleNl, st.titleEn, st.title)}
                     </span>
                   </button>

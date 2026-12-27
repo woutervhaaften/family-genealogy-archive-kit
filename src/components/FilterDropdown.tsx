@@ -129,12 +129,12 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
 
   const triggerClasses =
     variant === 'pill'
-      ? `pill-shadow inline-flex h-10 items-center gap-1.5 rounded-full px-3 text-[11.5px] font-medium whitespace-nowrap backdrop-blur-md transition focus-visible:ring-2 focus-visible:ring-[#1F514C]/25 focus-visible:outline-none sm:h-8 sm:text-xs ${
+      ? `pill-shadow inline-flex h-10 items-center gap-1.5 rounded-full px-3 text-[12px] font-medium whitespace-nowrap backdrop-blur-md transition focus-visible:ring-2 focus-visible:ring-[#1F514C]/25 focus-visible:outline-none sm:h-8 sm:text-[12px] ${
           isActive
             ? 'bg-[#1F514C] text-[#FAF9F5] hover:bg-[#19423E]'
             : 'bg-white/95 text-[#2A2722] hover:bg-white'
         }`
-      : `inline-flex h-10 w-full items-center justify-between gap-1.5 rounded-xl border px-3 text-xs font-medium whitespace-nowrap transition focus-visible:ring-2 focus-visible:ring-[#1F514C]/20 focus-visible:outline-none sm:h-9 ${
+      : `inline-flex h-10 w-full items-center justify-between gap-1.5 rounded-xl border px-3 text-[12px] font-medium whitespace-nowrap transition focus-visible:ring-2 focus-visible:ring-[#1F514C]/20 focus-visible:outline-none sm:h-9 ${
           isActive
             ? 'border-[#1F514C]/35 bg-[#F1F5F2] text-[#1F514C]'
             : 'border-[#E4DFD5] bg-[#FDFCF9] text-[#1C1A17] hover:border-[#CFC8BA]'
@@ -176,7 +176,7 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
           <span className="truncate">{buttonText}</span>
           {multiple && values.length > 1 && (
             <span
-              className={`inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-semibold tabular-nums ${
+              className={`inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full px-1 text-[11px] font-semibold tabular-nums ${
                 variant === 'pill' && isActive
                   ? 'bg-white/20 text-white'
                   : 'bg-[#1F514C] text-white'
@@ -203,7 +203,7 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
         >
           {(panelTitle || isActive) && (
             <div className="flex items-center justify-between gap-2 border-b border-[#F0ECE3] px-3.5 py-1.5">
-              <span className="truncate text-[10px] font-semibold tracking-wider text-[#8C867B] uppercase">
+              <span className="truncate text-[11px] font-semibold tracking-wider text-[#8C867B] uppercase">
                 {panelTitle || label}
               </span>
               {isActive && (
@@ -228,7 +228,7 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
                   aria-selected={checked}
                   disabled={opt.disabled}
                   onClick={() => handleSelect(opt.value)}
-                  className={`flex min-h-10 sm:min-h-0 w-full items-start gap-2.5 px-3.5 py-2 text-left text-xs transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                  className={`flex min-h-10 sm:min-h-0 w-full items-start gap-2.5 px-3.5 py-2 text-left text-[12px] transition disabled:cursor-not-allowed disabled:opacity-45 ${
                     checked
                       ? 'bg-[#F4F7F6] font-medium text-[#1C1A17]'
                       : 'text-[#4C4840] hover:bg-[#FAF9F5]'
@@ -258,7 +258,7 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
                   <span className="min-w-0 flex-1">
                     <span className="block truncate leading-snug">{opt.label}</span>
                     {opt.sublabel && (
-                      <span className="mt-0.5 block text-[10.5px] leading-snug font-normal text-[#7B756A]">
+                      <span className="mt-0.5 block text-[11px] leading-snug font-normal text-[#7B756A]">
                         {opt.sublabel}
                       </span>
                     )}

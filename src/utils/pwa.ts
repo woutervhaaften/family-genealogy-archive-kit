@@ -318,7 +318,13 @@ export async function clearSwCaches(): Promise<void> {
         .then((keys) =>
           Promise.all(
             keys
-              .filter((key) => key.startsWith('stamboom-shell-'))
+              .filter(
+                (key) =>
+                  key.startsWith('family-archive-shell-') ||
+                  key.startsWith('family-archive-map-') ||
+                  key.startsWith('stamboom-shell-') ||
+                  key.startsWith('stamboom-map-'),
+              )
               .map((key) => window.caches.delete(key)),
           ),
         )

@@ -323,7 +323,7 @@ export const SummaryView: React.FC<SummaryViewProps> = ({
     `${stats.maxGenerations} ${t('generaties', 'generations')}`,
     `${stats.earliestYear}–${stats.latestYear}`,
     `${stats.totalPeople.toLocaleString(lang === 'nl' ? 'nl-NL' : 'en-GB')} ${t('personen', 'people')}`,
-    `${stats.totalArtifacts} ${t('archiefstukken', 'primary artifacts')}`,
+    `${stats.totalArtifacts.toLocaleString(lang === 'nl' ? 'nl-NL' : 'en-GB')} ${t('archiefstukken', 'primary artifacts')}`,
   ];
 
   // Uniform FilterDropdown options for the Chronicle branch selector (with per-branch chapter counts)
@@ -377,7 +377,7 @@ export const SummaryView: React.FC<SummaryViewProps> = ({
                 }`}
               />
               <span
-                className={`max-w-[calc(50vw-380px)] truncate text-[10px] font-medium transition-opacity ${
+                className={`max-w-[calc(50vw-380px)] truncate text-[11px] font-medium transition-opacity ${
                   activeChapterIdx === idx
                     ? 'text-[#1C1A17] opacity-100'
                     : 'text-[#8C867B] opacity-0 group-hover:opacity-100'
@@ -447,24 +447,30 @@ export const SummaryView: React.FC<SummaryViewProps> = ({
             aria-label={t('Hoofdstukken', 'Chapters')}
             className="sticky top-[52px] z-10 -mx-5 mb-10 border-y border-[#ECE8DF] bg-[#F9F8F4]/95 backdrop-blur-md before:pointer-events-none before:absolute before:inset-x-0 before:bottom-[calc(100%+1px)] before:h-[52px] before:bg-[#F9F8F4] sm:top-[62px] sm:-mx-6 sm:before:h-[62px] lg:hidden"
           >
-            <div
-              ref={chapterBarRef}
-              className="relative flex flex-nowrap items-center gap-1.5 overflow-x-auto overscroll-x-contain px-4 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-            >
-              {visibleChapters.map((ch, idx) => (
-                <button
-                  key={ch.id}
-                  onClick={() => jumpToChapter(idx)}
-                  aria-current={activeChapterIdx === idx ? 'true' : undefined}
-                  className={`max-w-[230px] shrink-0 truncate rounded-full px-3 py-2 text-xs font-medium whitespace-nowrap transition ${
-                    activeChapterIdx === idx
-                      ? 'bg-[#1C1A17] text-[#FAF9F5]'
-                      : 'text-[#6B665D] hover:bg-[#EFECE4] hover:text-[#1C1A17]'
-                  }`}
-                >
-                  {ch.number}. {pickLang(lang, ch.titleNl, ch.titleEn, ch.title)}
-                </button>
-              ))}
+            <div className="relative">
+              <div
+                ref={chapterBarRef}
+                className="relative flex flex-nowrap items-center gap-1.5 overflow-x-auto overscroll-x-contain px-4 pr-10 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              >
+                {visibleChapters.map((ch, idx) => (
+                  <button
+                    key={ch.id}
+                    onClick={() => jumpToChapter(idx)}
+                    aria-current={activeChapterIdx === idx ? 'true' : undefined}
+                    className={`min-h-10 max-w-[230px] shrink-0 truncate rounded-full px-3 py-2 text-[12px] font-medium whitespace-nowrap transition ${
+                      activeChapterIdx === idx
+                        ? 'bg-[#1C1A17] text-[#FAF9F5]'
+                        : 'text-[#6B665D] hover:bg-[#EFECE4] hover:text-[#1C1A17]'
+                    }`}
+                  >
+                    {ch.number}. {pickLang(lang, ch.titleNl, ch.titleEn, ch.title)}
+                  </button>
+                ))}
+              </div>
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 right-0 w-10 bg-gradient-to-l from-[#F9F8F4] to-transparent"
+              />
             </div>
           </nav>
         )}
@@ -818,9 +824,9 @@ const ChapterBlock: React.FC<{
         </figure>
       )}
 
-      {/* Optional Inline Primary Artifact Plate */}
+      {/* Optional Inline Primary Artifact Plate (reserved box prevents CLS) */}
       {artifact && (
-        <figure className="my-10 flex flex-col items-center">
+        <figure className="my-10 flex w-full min-w-0 flex-col items-center">
           <button
             onClick={() => onOpenArtifact(artifact.id)}
             className="card-shadow flex h-60 w-full max-w-md items-center justify-center overflow-hidden rounded-sm bg-white p-2 transition hover:-translate-y-0.5 hover:shadow-xl sm:h-72"

@@ -47,6 +47,13 @@ import {
   type FilmPayloadBundle,
   type HydratedArchiveDataset,
 } from './utils/archiveHydrate';
+import {
+  archiveCacheKey,
+  clearArchiveCache,
+  readCachedArchive,
+  writeCachedArchive,
+  type CachedArchiveEntry,
+} from './utils/archiveCache';
 
 // Shared memoized lazy-import factories so hover/idle prefetch reuses the exact React.lazy chunks
 // and clears failed promises so retries work cleanly.
@@ -84,9 +91,18 @@ const loadTimelineView = makeCachedLoader(() =>
   import('./components/TimelineView').then((m) => ({ default: m.TimelineView }))
 );
 const TimelineView = lazy(loadTimelineView);
-const PlacesView = lazy(() =>
-  import('./components/PlacesView').then((m) => ({ default: m.PlacesView }))
-);
+const mapStyleBase = import.meta.env.VITE_MAP_STYLE_BASE?.trim().replace(/\/+$/, '');
+const loadPlacesView = makeCachedLoader(async () => {
+  const style = mapStyleBase
+    ? fetch(`${mapStyleBase}/positron`, { mode: 'cors' })
+        .then((res) => (res.ok ? res.json() : null))
+        .catch(() => null)
+    : null;
+  const module = await import('./components/PlacesView');
+  if (style) module.preparePlacesStyle(style);
+  return { default: module.PlacesView };
+});
+const PlacesView = lazy(loadPlacesView);
 const SummaryView = lazy(() =>
   import('./components/SummaryView').then((m) => ({ default: m.SummaryView }))
 );
@@ -116,9 +132,32 @@ const FilmPlayerModal = lazy(() =>
 
 function ViewLoadingFallback({ label }: { label: string }) {
   return (
-    <div className="flex h-full w-full items-center justify-center bg-[#F9F8F4] text-xs text-[#7B756A]">
+    <div className="flex h-full w-full items-center justify-center bg-[#F9F8F4] text-[12px] text-[#7B756A]">
       <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#1B433B]" />
       <span>{label}</span>
+    </div>
+  );
+}
+
+// Shared by the chunk fallback and the first WebGL frame to avoid a flash between them.
+function MapPreview() {
+  return (
+    <div aria-hidden="true" className="pointer-events-none absolute inset-0 grid place-items-center bg-[#EAE5D9]">
+      <svg viewBox="0 0 320 320" className="w-[min(74vw,52vh,440px)] text-[#1B433B]" fill="none">
+        <circle cx="160" cy="160" r="151" stroke="currentColor" strokeOpacity=".12" strokeDasharray="1 5" />
+        <circle cx="160" cy="160" r="140" fill="#D6E2E3" stroke="currentColor" strokeOpacity=".15" />
+        <g fill="#EAE5D9" stroke="currentColor" strokeOpacity=".12" strokeLinejoin="round">
+          <path d="M143 98l15-18 17-28 17-9 23 11 31 16 24 30 17 42-9 12-17-10-19 18-21-19-21-2-12-10-11 5-11-14-14 3-9 14-14-5 5-14 12-5-3-7 12-9 9 10 5-16-5-8z" />
+          <path d="M138 148l21-10 14 9 29 5 13 27 16 4-20 23-6 28-23 27-9-5-12-34 2-17-14-11-23 2-11-18 8-20zM129 91l8 9-5 14-8-4 3-12zM68 68l24-17 30-10-9 17-22 8-9 23z" />
+        </g>
+        <g stroke="currentColor" strokeOpacity=".14" strokeWidth=".75">
+          <ellipse cx="160" cy="160" rx="76" ry="140" />
+          <path d="M20 160h280M160 20v280M39 90Q160 120 281 90M39 230Q160 200 281 230" />
+        </g>
+        <path d="M76 171Q94 77 151 111T241 135" stroke="currentColor" strokeDasharray="3 5" strokeOpacity=".45" />
+        <circle cx="151" cy="111" r="12" fill="currentColor" fillOpacity=".15" className="motion-safe:animate-pulse" />
+        <circle cx="151" cy="111" r="4" fill="currentColor" />
+      </svg>
     </div>
   );
 }
@@ -126,7 +165,7 @@ function ViewLoadingFallback({ label }: { label: string }) {
 function OverlayLoadingFallback() {
   return (
     <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-[#1C1A17]/10 backdrop-blur-[1px]">
-      <div className="pill-shadow inline-flex items-center gap-2 rounded-full bg-white/95 px-4 py-2 text-xs text-[#5C5850]">
+      <div className="pill-shadow inline-flex items-center gap-2 rounded-full bg-white/95 px-4 py-2 text-[12px] text-[#5C5850]">
         <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1B433B]" />
         <span>Laden…</span>
       </div>
@@ -147,12 +186,45 @@ function archiveIdentity(response: Response) {
   };
 }
 
+function persistCore(response: Response, wirePayload: CompactWireArchive, lang: Lang) {
+  const { scopeFingerprint, version } = archiveIdentity(response);
+  if (response.headers.get('Cache-Control')?.includes('no-store')) {
+    void clearArchiveCache();
+    return;
+  }
+  if (!scopeFingerprint || !version || wirePayload.wireFormat !== 'core-v3' || wirePayload.wireLang !== lang) return;
+  void writeCachedArchive({
+    key: archiveCacheKey(scopeFingerprint, lang),
+    scopeFingerprint,
+    lang,
+    version,
+    etag: response.headers.get('ETag'),
+    wirePayload,
+    savedAt: Date.now(),
+  });
+}
+
 async function clearSwCachesBounded(timeoutMs = 1000) {
   let timer: number | undefined;
   try {
     await Promise.race([
-      clearSwCaches().catch(() => {}),
-      new Promise<void>(resolve => { timer = window.setTimeout(resolve, timeoutMs); }),
+      Promise.allSettled([
+        clearSwCaches(),
+        // Also clear public vector map tile caches directly for uncontrolled pages
+        // or during a service worker activation window.
+        (async () => {
+          if (typeof caches === 'undefined') return;
+          const names = await caches.keys();
+          await Promise.all(
+            names
+              .filter((name) => name.startsWith('family-archive-map-'))
+              .map((name) => caches.delete(name)),
+          );
+        })(),
+      ]),
+      new Promise<void>((resolve) => {
+        timer = window.setTimeout(resolve, timeoutMs);
+      }),
     ]);
   } finally {
     window.clearTimeout(timer);
@@ -163,6 +235,11 @@ type TabKey = 'tree' | 'stories' | 'artifacts' | 'timeline' | 'places' | 'summar
 type TreeViewMode = 'fan' | 'pedigree' | 'descendants';
 
 const VALID_TABS: readonly TabKey[] = ['tree', 'stories', 'artifacts', 'timeline', 'places', 'summary'];
+
+function getInitialTab(params: URLSearchParams): TabKey {
+  const tab = params.get('tab') as TabKey;
+  return VALID_TABS.includes(tab) ? tab : 'tree';
+}
 
 interface AppHistoryState {
   __stamboom: true;
@@ -197,6 +274,7 @@ function buildAppUrl(
 }
 
 interface ViewerIdentity {
+  scopeFingerprint?: string;
   email: string;
   name: string;
   greeting?: string;
@@ -263,6 +341,17 @@ function createDetailLoaders(
 
       const task = fetchArchive(`/api/archive/${kind}/${encodeURIComponent(id)}`)
         .then(async (response) => {
+          if (response.status === 404) {
+            // Stop showing a loading placeholder for unavailable details in this snapshot.
+            eligible.delete(id);
+            setArchive((current) => {
+              if (current?.snapshotId !== snapshotId) return current;
+              return kind === 'story'
+                ? { ...current, stories: current.stories.map((s) => (s.id === id ? { ...s, hasBody: false } : s)) }
+                : { ...current, artifacts: current.artifacts.map((a) => (a.id === id ? { ...a, hasParsedText: false } : a)) };
+            });
+            return;
+          }
           if (!response.ok) throw new Error(`Archive ${kind}: ${response.status}`);
           const detail = (await response.json())[kind] as T | undefined;
           if (!detail || detail.id !== id ||
@@ -334,15 +423,27 @@ function ArchiveApp() {
   const loadedLangsRef = useRef<Set<Lang>>(new Set());
   const pendingLangRef = useRef<Lang | null>(null);
   const expiredRef = useRef(false);
+  const authorizedScope = useRef<string | null>(null);
+  const sessionChannel = useRef<BroadcastChannel | null>(null);
+  const [upgradeFailed, setUpgradeFailed] = useState(false);
+  const [logoutFailed, setLogoutFailed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const snapshotId = archive?.snapshotId;
 
   useEffect(() => {
+    // Hide the frozen document before it can be restored from the back/forward cache.
+    const handlePageHide = (event: PageTransitionEvent) => {
+      if (event.persisted) document.documentElement.style.visibility = 'hidden';
+    };
     const handlePageShow = (event: PageTransitionEvent) => {
       if (event.persisted) window.location.reload();
     };
+    window.addEventListener('pagehide', handlePageHide);
     window.addEventListener('pageshow', handlePageShow);
-    return () => window.removeEventListener('pageshow', handlePageShow);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('pageshow', handlePageShow);
+    };
   }, []);
 
   const resetSourceLoads = useCallback(() => {
@@ -351,7 +452,9 @@ function ArchiveApp() {
   }, []);
 
   const clearSession = useCallback(() => {
+    if (expiredRef.current) return;
     expiredRef.current = true;
+    authorizedScope.current = null;
     ++refreshSeqRef.current;
     loadedLangsRef.current.clear();
     pendingLangRef.current = null;
@@ -373,71 +476,173 @@ function ArchiveApp() {
     resetTelemetry();
   }, [resetSourceLoads]);
 
-  // A 401 is authoritative even when a newer request has already succeeded.
-  const fetchArchive = useCallback(async (url: string, init?: RequestInit) => {
-    if (expiredRef.current) throw new Error('Session expired');
-    const response = await fetch(url, { credentials: 'same-origin', ...init });
-    if (response.status === 401 && !expiredRef.current) {
-      clearSession();
-      await clearSwCachesBounded(1000);
-      window.location.replace('/login');
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    let channel: BroadcastChannel;
+    try {
+      channel = new BroadcastChannel('family-archive-session');
+    } catch {
+      return;
     }
-    if (expiredRef.current) throw new Error('Session expired');
-    return response;
+    sessionChannel.current = channel;
+    channel.onmessage = ({ data }) => {
+      if (data !== 'expired') return;
+      clearSession();
+      void Promise.allSettled([clearArchiveCache(), clearSwCachesBounded(1000)]).then(() =>
+        window.location.replace('/login'),
+      );
+    };
+    return () => {
+      sessionChannel.current = null;
+      channel.close();
+    };
   }, [clearSession]);
 
-  const replaceArchive = useCallback((data: HydratedArchiveDataset, seq: number, identity: ReturnType<typeof archiveIdentity>) => {
-    const next = { ...data, snapshotId: seq, ...identity };
-    loadedLangsRef.current = new Set(data.wireLang && data.wireLang !== 'both'
-      ? [data.wireLang] : ['nl', 'en']);
-    pendingLangRef.current = null;
-    resetSourceLoads();
-    setDetailLoaders(createDetailLoaders(next, setArchive, fetchArchive));
-    setArchive(next);
-    const resolvedRoot = [
-      initParams.get('root'),
-      data.config?.site?.defaultRootId,
-      data.meta.defaultRootId,
-    ].find((id) => id && data.people.some((p) => p.id === id));
-    setInitialRootId(resolvedRoot || data.people[0]?.id || '');
-    setInitialMaxGenerations(
-      Math.min(17, Math.max(8, data.meta.stats.maxGenerations || 16))
-    );
-  }, [fetchArchive, initParams, resetSourceLoads]);
+  const expireSession = useCallback(async () => {
+    if (expiredRef.current) return;
+    clearSession();
+    sessionChannel.current?.postMessage('expired');
+    await Promise.allSettled([clearArchiveCache(), clearSwCachesBounded(1000)]);
+    window.location.replace('/login');
+  }, [clearSession]);
+
+  const handleLogout = useCallback(async () => {
+    setLogoutFailed(false);
+    try {
+      const res = await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+      if (!res.ok && res.status !== 401) throw new Error('Logout failed');
+    } catch {
+      setLogoutFailed(true);
+      return;
+    }
+    await expireSession();
+  }, [expireSession]);
+
+  // A denial is authoritative even when a newer request has already succeeded.
+  // Only session-level endpoints trigger logout on 403; sub-resource endpoints return 404.
+  const fetchArchive = useCallback(
+    async (url: string, init?: RequestInit) => {
+      if (expiredRef.current) throw new Error('Session expired');
+      const response = await fetch(url, { credentials: 'same-origin', ...init });
+      const sessionEndpoint =
+        url === '/api/auth/me' || url === '/api/archive' || url.startsWith('/api/archive?');
+      const denied = response.status === 401 || (response.status === 403 && sessionEndpoint);
+      const scopeChanged =
+        authorizedScope.current !== null &&
+        url.startsWith('/api/archive?') &&
+        (response.ok || response.status === 304) &&
+        response.headers.get('X-Archive-Scope') !== authorizedScope.current;
+      if (denied || scopeChanged) await expireSession();
+      if (expiredRef.current) throw new Error('Session expired');
+      return response;
+    },
+    [expireSession],
+  );
+
+  const replaceArchive = useCallback(
+    (
+      data: HydratedArchiveDataset,
+      seq: number,
+      identity: ReturnType<typeof archiveIdentity>,
+      upgrade = false,
+    ) => {
+      const next = { ...data, snapshotId: seq, ...identity };
+      loadedLangsRef.current = new Set(
+        data.wireLang && data.wireLang !== 'both' ? [data.wireLang] : ['nl', 'en'],
+      );
+      pendingLangRef.current = null;
+      if (!upgrade) resetSourceLoads();
+      setUpgradeFailed(false);
+      setDetailLoaders(createDetailLoaders(next, setArchive, fetchArchive));
+      setArchive((current) => {
+        if (!upgrade || current?.snapshotId !== seq) return next;
+        // Requests started from the boot preview still belong to this snapshot.
+        return {
+          ...next,
+          sources: current.sources,
+          curatedFilms: current.curatedFilms,
+          filmAudioManifest: current.filmAudioManifest,
+          deferred: {
+            ...next.deferred,
+            sources: current.deferred?.sources,
+            films: current.deferred?.films,
+          },
+        };
+      });
+      if (!upgrade) {
+        const resolvedRoot = [
+          initParams.get('root'),
+          data.config?.site?.defaultRootId,
+          data.meta.defaultRootId,
+        ].find((id) => id && data.people.some((p) => p.id === id));
+        setInitialRootId(resolvedRoot || data.people[0]?.id || '');
+        setInitialMaxGenerations(Math.min(17, Math.max(8, data.meta.stats.maxGenerations || 16)));
+      }
+    },
+    [fetchArchive, initParams, resetSourceLoads],
+  );
 
   useEffect(() => {
     const seq = ++refreshSeqRef.current;
+    const isCurrent = () => seq === refreshSeqRef.current && !expiredRef.current;
+    let bootSuperseded = false;
+    let paintedVersion: string | null = null;
+    let painted = false;
+
+    function paint(data: HydratedArchiveDataset, identity: ReturnType<typeof archiveIdentity>) {
+      const upgrade = painted && Boolean(identity.version) && paintedVersion === identity.version;
+      // A changed version needs a new generation for in-flight detail requests.
+      // ArchiveShell itself stays mounted, preserving navigation and zoom.
+      replaceArchive(data, painted && !upgrade ? ++refreshSeqRef.current : seq, identity, upgrade);
+      if (painted) return;
+      painted = true;
+      paintedVersion = identity.version;
+      const title = data.config?.site?.titleNl || data.meta?.title;
+      if (title) document.title = title;
+      const resolvedRoot = [
+        initParams.get('root'),
+        data.config?.site?.defaultRootId,
+        data.meta.defaultRootId,
+      ].find((id) => id && data.people.some((p) => p.id === id));
+      setInitialRootId(resolvedRoot || data.people[0]?.id || '');
+      setInitialMaxGenerations(Math.min(17, Math.max(8, data.meta.stats.maxGenerations || 16)));
+    }
+
+    async function loadPreview() {
+      const response = await fetchArchive(`/api/archive?mode=boot&lang=${bootLang}`);
+      if (!isCurrent() || !response.ok || bootSuperseded) return;
+      const raw: CompactWireArchive = await response.json();
+      if (!isCurrent() || bootSuperseded || raw.wireFormat !== 'boot-v1' || raw.wireLang !== bootLang) return;
+      paint(hydrateArchiveDataset(raw), archiveIdentity(response));
+    }
+
     async function boot() {
+      let cached: CachedArchiveEntry | null = null;
       try {
         const dev = import.meta.env.DEV;
-        const request = (path: string) =>
-          fetchArchive(path, { headers: { Accept: 'application/json' } })
-            .catch((error: unknown) => {
-              if (dev && !expiredRef.current) return null;
-              throw error;
-            });
-        const [meRes, archRes] = await Promise.all([
-          request('/api/auth/me'),
-          request(`/api/archive?mode=core&lang=${bootLang}`),
-        ]);
-        if (seq !== refreshSeqRef.current) return;
-
         // A missing Vite route can return the HTML app shell with a 200 status.
-        const hasData = (res: Response) =>
-          res.ok && !res.headers.get('content-type')?.includes('text/html');
-        let rawData: CompactWireArchive;
-        let meData: ViewerIdentity | null = null;
-        if (archRes && hasData(archRes)) {
-          rawData = await archRes.json();
-          if (meRes && hasData(meRes)) meData = await meRes.json();
-        } else if (import.meta.env.DEV && (!archRes || archRes.status === 404 || archRes.ok)) {
-          const [{ familyArchive }, { default: demo }, { default: films }, { default: audio }] = await Promise.all([
-            import('./data/familyArchive'),
-            import('../config/archive-config.example.json'),
-            import('./data/curatedFilms.json'),
-            import('./data/filmAudioManifest.json'),
-          ]);
-          rawData = {
+        const hasJson = (res: Response | null) =>
+          Boolean(res && res.ok && !res.headers.get('content-type')?.includes('text/html'));
+
+        const meRes = await fetchArchive('/api/auth/me', {
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+        }).catch((error: unknown) => {
+          if (dev && !expiredRef.current) return null;
+          throw error;
+        });
+        if (!isCurrent()) return;
+
+        if (!hasJson(meRes) && dev && (!meRes || meRes.status === 404 || meRes.ok)) {
+          const [{ familyArchive }, { default: demo }, { default: films }, { default: audio }] =
+            await Promise.all([
+              import('./data/familyArchive'),
+              import('../config/archive-config.example.json'),
+              import('./data/curatedFilms.json'),
+              import('./data/filmAudioManifest.json'),
+            ]);
+          if (!isCurrent()) return;
+          const rawDemo: CompactWireArchive = {
             ...familyArchive,
             wireLang: 'both',
             curatedFilms: films.films,
@@ -449,29 +654,75 @@ function ArchiveApp() {
               perspectives: demo.perspectives as ArchiveSiteConfig['perspectives'],
             },
           };
-        } else {
-          throw new Error('Kon de stamboomgegevens niet laden.');
+          paint(hydrateArchiveDataset(rawDemo), { version: null, scopeFingerprint: null });
+          return;
         }
 
-        if (seq !== refreshSeqRef.current) return;
-        const archData = hydrateArchiveDataset(rawData);
-        replaceArchive(archData, seq, archRes ? archiveIdentity(archRes) : { version: null, scopeFingerprint: null });
-        if (meData && typeof meData.email === 'string') {
-          setViewer(meData);
-          initTelemetry(meData, meData.analytics);
+        if (!meRes || meRes.status !== 200) throw new Error('Kan de sessie niet controleren.');
+        const me: ViewerIdentity = await meRes.json();
+        if (!isCurrent()) return;
+        if (!me?.email || typeof me.scopeFingerprint !== 'string' || !me.scopeFingerprint) {
+          throw new Error('Kan de toegangsrechten niet controleren.');
         }
-        const configTitle = archData.config?.site?.titleNl || archData.meta?.title;
-        if (configTitle) {
-          document.title = configTitle;
+        authorizedScope.current = me.scopeFingerprint;
+        cached = await readCachedArchive(me.scopeFingerprint, bootLang);
+        if (!isCurrent()) return;
+        setViewer(me);
+        initTelemetry(me, me.analytics);
+
+        if (cached) {
+          try {
+            paint(hydrateArchiveDataset(cached.wirePayload), {
+              version: cached.version,
+              scopeFingerprint: cached.scopeFingerprint,
+            });
+          } catch {
+            // A malformed snapshot must never trigger a conditional request.
+            cached = null;
+            void clearArchiveCache();
+          }
         }
+        if (
+          !cached &&
+          getInitialTab(initParams) === 'tree' &&
+          !['artifact', 'story', 'place'].some((key) => initParams.has(key))
+        ) {
+          // Neither request waits on the other. A failed preview is optional.
+          void loadPreview().catch(() => {});
+        }
+
+        const response = await fetchArchive(`/api/archive?mode=core&lang=${bootLang}`, {
+          headers: cached?.etag ? { 'If-None-Match': cached.etag } : undefined,
+        });
+        if (!isCurrent() || (cached && response.status === 304)) return;
+        if (response.status !== 200) throw new Error('Kon de stamboomgegevens niet laden.');
+        const identity = archiveIdentity(response);
+        if (
+          cached &&
+          identity.version === cached.version &&
+          identity.scopeFingerprint === cached.scopeFingerprint
+        ) {
+          if (response.headers.get('Cache-Control')?.includes('no-store')) void clearArchiveCache();
+          return;
+        }
+        const raw: CompactWireArchive = await response.json();
+        if (!isCurrent()) return;
+        bootSuperseded = true;
+        const data = hydrateArchiveDataset(raw);
+        paint(data, identity);
+        persistCore(response, raw, bootLang);
       } catch (err: unknown) {
-        if (seq === refreshSeqRef.current) {
-          setLoadError(err instanceof Error ? err.message : 'Laden mislukt.');
-        }
+        if (!isCurrent()) return;
+        bootSuperseded = true;
+        if (!painted) setLoadError(err instanceof Error ? err.message : 'Laden mislukt.');
+        else if (!cached) setUpgradeFailed(true);
+        // Keep an authorized warm snapshot on a transient revalidation error.
       }
     }
     void boot();
-    return () => { ++refreshSeqRef.current; };
+    return () => {
+      ++refreshSeqRef.current;
+    };
   }, [bootLang, initParams, fetchArchive, replaceArchive]);
 
   const deferSources = archive?.deferred?.sources;
@@ -516,6 +767,7 @@ function ArchiveApp() {
     );
   }, [snapshotId]);
 
+  const awaitingCore = archive?.deferred?.fullCore;
   const refreshArchive = useCallback(async () => {
     if (expiredRef.current) return;
     const seq = ++refreshSeqRef.current;
@@ -524,25 +776,37 @@ function ArchiveApp() {
     setRefreshing(true);
     try {
       const response = await fetchArchive(`/api/archive?mode=core&lang=${lang}`, { cache: 'no-cache' });
-      if (!response.ok || seq !== refreshSeqRef.current) return;
+      if (seq !== refreshSeqRef.current) return;
+      if (!response.ok) throw new Error(`Archive refresh: ${response.status}`);
       const data: CompactWireArchive = await response.json();
       if (seq !== refreshSeqRef.current) return;
       replaceArchive(hydrateArchiveDataset(data), seq, archiveIdentity(response));
+      persistCore(response, data, lang);
     } catch {
-      // Keep the previous snapshot on transient errors.
+      // A manual refresh supersedes the boot request, so it must also offer a retry.
+      if (seq === refreshSeqRef.current && awaitingCore) setUpgradeFailed(true);
     } finally {
       refreshInFlightRef.current = Math.max(0, refreshInFlightRef.current - 1);
       setRefreshing(refreshInFlightRef.current > 0);
     }
-  }, [lang, fetchArchive, replaceArchive]);
+  }, [lang, awaitingCore, fetchArchive, replaceArchive]);
 
   const version = archive?.version;
   const scopeFingerprint = archive?.scopeFingerprint;
   useEffect(() => {
     // Let a refresh finish first. A switch back during a language fetch can
     // reuse the same request, since merging leaves the active language intact.
-    if (!snapshotId || refreshing || refreshInFlightRef.current || expiredRef.current ||
-        loadedLangsRef.current.has(lang) || pendingLangRef.current === lang) return;
+    if (
+      !snapshotId ||
+      awaitingCore ||
+      refreshing ||
+      refreshInFlightRef.current ||
+      expiredRef.current ||
+      loadedLangsRef.current.has(lang) ||
+      pendingLangRef.current === lang
+    ) {
+      return;
+    }
     const seq = ++refreshSeqRef.current;
     pendingLangRef.current = lang;
     async function loadLanguage() {
@@ -552,6 +816,7 @@ function ArchiveApp() {
         const data: CompactWireArchive = await response.json();
         if (seq !== refreshSeqRef.current) return;
         const incoming = hydrateArchiveDataset(data);
+        persistCore(response, data, lang);
         const identity = archiveIdentity(response);
         if (!version || !scopeFingerprint || identity.version !== version || identity.scopeFingerprint !== scopeFingerprint) {
           // Viewer permissions and preferred roots can change independently of the data.
@@ -559,9 +824,11 @@ function ArchiveApp() {
           return;
         }
         loadedLangsRef.current.add(lang);
-        setArchive(current => current && current.snapshotId === snapshotId
-          ? { ...mergeArchiveLanguage(current, incoming, lang), snapshotId, ...identity }
-          : current);
+        setArchive((current) =>
+          current && current.snapshotId === snapshotId
+            ? { ...mergeArchiveLanguage(current, incoming, lang), snapshotId, ...identity }
+            : current,
+        );
       } catch {
         // Keep the available language. A later switch retries the request.
       } finally {
@@ -569,16 +836,16 @@ function ArchiveApp() {
       }
     }
     void loadLanguage();
-  }, [lang, snapshotId, version, scopeFingerprint, refreshing, fetchArchive, replaceArchive]);
+  }, [lang, snapshotId, awaitingCore, version, scopeFingerprint, refreshing, fetchArchive, replaceArchive]);
 
   if (loadError) {
     return (
       <div className="flex h-screen w-screen flex-col items-center justify-center bg-[#F9F8F4] px-6 text-center text-[#1C1A17]">
         <h1 className="font-serif-editorial text-2xl italic">Stamboom niet beschikbaar</h1>
-        <p className="mt-2 max-w-md text-xs text-[#6B665D]">{loadError}</p>
+        <p className="mt-2 max-w-md text-[12px] text-[#6B665D]">{loadError}</p>
         <button
           onClick={() => window.location.reload()}
-          className="mt-4 min-h-11 rounded-full bg-[#1C1A17] px-4 py-2 text-xs font-medium text-[#FAF9F5]"
+          className="mt-4 min-h-11 rounded-full bg-[#1C1A17] px-4 py-2 text-[12px] font-medium text-[#FAF9F5]"
         >
           Opnieuw proberen
         </button>
@@ -588,7 +855,7 @@ function ArchiveApp() {
 
   if (!archive || !detailLoaders || !initialRootId) {
     return (
-      <div className="flex h-screen w-screen items-center justify-center bg-[#F9F8F4] text-xs text-[#7B756A]">
+      <div className="flex h-screen w-screen items-center justify-center bg-[#F9F8F4] text-[12px] text-[#7B756A]">
         <Loader2 className="mr-2 h-4 w-4 animate-spin" />
         Stamboom laden…
       </div>
@@ -597,6 +864,34 @@ function ArchiveApp() {
 
   return (
     <ArchiveConfigProvider config={archive.config}>
+      {logoutFailed && (
+        <div
+          role="alert"
+          className="fixed inset-x-4 bottom-6 z-[200] mx-auto flex max-w-lg flex-wrap items-center justify-center gap-3 rounded-xl bg-red-950 p-4 text-sm text-white shadow-lg"
+        >
+          <span>
+            {lang === 'nl'
+              ? 'Uitloggen mislukt. Je bent nog ingelogd.'
+              : 'Sign-out failed. You’re still signed in.'}
+          </span>
+          <button type="button" className="underline" onClick={() => void handleLogout()}>
+            {lang === 'nl' ? 'Opnieuw proberen' : 'Retry'}
+          </button>
+          <button type="button" className="underline" onClick={() => setLogoutFailed(false)}>
+            {lang === 'nl' ? 'Sluiten' : 'Dismiss'}
+          </button>
+        </div>
+      )}
+      {upgradeFailed && (
+        <button
+          type="button"
+          disabled={refreshing}
+          onClick={() => void refreshArchive()}
+          className="fixed top-20 left-1/2 z-50 min-h-10 -translate-x-1/2 rounded-full bg-[#1B433B] px-4 text-[12px] text-white"
+        >
+          {lang === 'nl' ? 'Volledig archief opnieuw laden' : 'Retry loading full archive'}
+        </button>
+      )}
       <ArchiveShell
         key={archive.scopeFingerprint}
         fetchArchive={fetchArchive}
@@ -611,7 +906,7 @@ function ArchiveApp() {
         onEnsureAllSources={ensureAllSources}
         onFilmsLoaded={handleFilmsLoaded}
         onRefreshArchive={refreshArchive}
-        onLogoutClear={clearSession}
+        onLogout={handleLogout}
       />
     </ArchiveConfigProvider>
   );
@@ -630,7 +925,7 @@ interface ArchiveShellProps {
   onEnsureAllSources: () => void;
   onFilmsLoaded: (bundle: FilmPayloadBundle) => void;
   onRefreshArchive: () => Promise<void>;
-  onLogoutClear: () => void;
+  onLogout: () => void;
 }
 
 function ArchiveShell({
@@ -646,7 +941,7 @@ function ArchiveShell({
   onEnsureAllSources,
   onFilmsLoaded,
   onRefreshArchive,
-  onLogoutClear,
+  onLogout,
 }: ArchiveShellProps) {
   const { lang, setLang, t } = useLanguage();
   const {
@@ -659,11 +954,7 @@ function ArchiveShell({
   } = useArchiveConfig();
   const pwa = usePwaInstall();
 
-  const initialTab = (['tree', 'stories', 'artifacts', 'timeline', 'places', 'summary'].includes(
-    initParams.get('tab') || ''
-  )
-    ? initParams.get('tab')
-    : 'tree') as TabKey;
+  const initialTab = getInitialTab(initParams);
   const initialMode = (['fan', 'pedigree', 'descendants'].includes(initParams.get('mode') || '')
     ? initParams.get('mode')
     : 'fan') as TreeViewMode;
@@ -698,7 +989,9 @@ function ArchiveShell({
   const [treeViewMode, setTreeViewMode] = useState<TreeViewMode>(initialMode);
   const [treeOrientation, setTreeOrientation] = useState<TreeOrientation>(initialOrientation);
   const [maxGenerations, setMaxGenerations] = useState<number>(initialMaxGenerations);
-  const [pedigreeGenerations, setPedigreeGenerations] = useState<number>(4);
+  const [pedigreeGenerations, setPedigreeGenerations] = useState<number>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 640 ? 3 : 4,
+  );
   const [selectedPersonId, setSelectedPersonId] = useState<string | null>(
     initialPathPersonId || initParams.get('person')
   );
@@ -720,7 +1013,10 @@ function ArchiveShell({
   const [placeDrawerOpen, setPlaceDrawerOpen] = useState<boolean>(
     () => initialTab === 'places' && Boolean(initParams.get('place')?.trim())
   );
+  const [pendingPlaceId, setPendingPlaceId] = useState<string | null>(null);
   const [storyReaderOpen, setStoryReaderOpen] = useState(false);
+  const [pendingStoryId, setPendingStoryId] = useState<string | null>(null);
+  const [storyJumpNonce, setStoryJumpNonce] = useState(0);
 
   const [zoomPercent, setZoomPercent] = useState<number>(62);
   const [treeZoomCommand, setTreeZoomCommand] = useState<{ factor: number } | null>(null);
@@ -1100,12 +1396,32 @@ function ArchiveShell({
   const [archivistMounted, setArchivistMounted] = useState(false);
 
   useEffect(() => {
-    if (selectedPerson && archive.deferred?.sources) onEnsurePersonSources(selectedPerson.id);
-  }, [selectedPerson, personFullPageOpen, archive.deferred?.sources, onEnsurePersonSources]);
+    if (selectedPerson?.id && archive.deferred?.sources) onEnsurePersonSources(selectedPerson.id);
+  }, [selectedPerson?.id, personFullPageOpen, archive.deferred?.sources, onEnsurePersonSources]);
 
   useEffect(() => {
     if (archivistMounted && archive.deferred?.sources) onEnsureAllSources();
   }, [archivistMounted, archive.deferred?.sources, onEnsureAllSources]);
+
+  // Warm the Places chunk + optional vector style only after full core is interactive.
+  useEffect(() => {
+    if (archive.deferred?.fullCore) return;
+    let idle: number | undefined;
+    const warm = () => {
+      if (canPrefetch()) void loadPlacesView().catch(() => {});
+    };
+    const timer = window.setTimeout(() => {
+      if (typeof window.requestIdleCallback === 'function') {
+        idle = window.requestIdleCallback(warm, { timeout: 1000 });
+      } else {
+        warm();
+      }
+    }, 1500);
+    return () => {
+      window.clearTimeout(timer);
+      if (idle !== undefined) window.cancelIdleCallback?.(idle);
+    };
+  }, [archive.deferred?.fullCore]);
 
   // Idle downloads are restricted to these two small chunks on confirmed 4g.
   useEffect(() => {
@@ -1151,11 +1467,11 @@ function ArchiveShell({
     };
   }
 
-  // Places and Summary carry the map and geographic data. Load only on navigation.
   const tabLoaders: Partial<Record<TabKey, () => Promise<unknown>>> = {
     stories: loadStoriesView,
     artifacts: loadArtifactsView,
     timeline: loadTimelineView,
+    places: loadPlacesView,
   };
 
   const hasValidActiveFilm = useMemo(() => {
@@ -1190,18 +1506,6 @@ function ArchiveShell({
     setTreeZoomCommand({ factor: delta > 0 ? 1.3 : 1 / 1.3 });
   };
 
-  const handleLogout = async () => {
-    onLogoutClear();
-    try {
-      await Promise.allSettled([
-        clearSwCachesBounded(1000),
-        fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }),
-      ]);
-    } finally {
-      window.location.replace('/login');
-    }
-  };
-
   const isPedigree = treeViewMode === 'pedigree';
   const shownGenerations = isPedigree ? pedigreeGenerations : maxGenerations;
   const currentRootPerson = peopleById.get(rootId);
@@ -1215,7 +1519,7 @@ function ArchiveShell({
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#F9F8F4] text-[#1C1A17]">
       {/* TOP-LEFT FLOATING PILL: Dynamic site short title v */}
-      <div className="fixed top-3 left-3 z-30 flex max-sm:[&_button]:min-h-10 items-center gap-1.5 sm:top-4 sm:left-4 sm:gap-2">
+      <div className="fixed top-3 left-3 z-30 flex items-center gap-1.5 sm:top-4 sm:left-4 sm:gap-2">
         <div className="relative" data-dropdown-root="root">
           <button
             onClick={() => {
@@ -1226,17 +1530,17 @@ function ArchiveShell({
               setProfileMenuOpen(false);
             }}
             aria-expanded={rootMenuOpen}
-            className="pill-shadow inline-flex min-h-10 items-center gap-2 rounded-full bg-white/95 px-3 py-1.5 whitespace-nowrap backdrop-blur-md transition hover:bg-white sm:min-h-0 sm:px-4 sm:py-2"
+            className="pill-shadow inline-flex min-h-10 items-center gap-2 rounded-full bg-white/95 px-3 py-1.5 text-[12px] whitespace-nowrap backdrop-blur-md transition hover:bg-white sm:px-4 sm:py-2"
           >
-            <span className="max-sm:max-w-[calc(100vw-270px)] sm:min-w-[88px] truncate font-serif-editorial text-[15px] italic tracking-tight text-[#1C1A17] sm:text-[17px]">
+            <span className="max-w-[calc(100vw-290px)] truncate font-medium text-[#1C1A17] sm:max-w-56">
               {shortTreeLabel}
             </span>
             <ChevronDown className="h-3.5 w-3.5 text-[#7B756A]" />
           </button>
 
           {rootMenuOpen && (
-            <div className="pill-shadow absolute top-12 left-0 w-72 overflow-hidden rounded-2xl bg-white py-2">
-              <div className="px-4 py-1.5 text-[10px] font-semibold tracking-wider text-[#8C867B] uppercase">
+            <div className="pill-shadow absolute top-12 left-0 max-h-[min(60vh,calc(100dvh-178px))] w-72 overflow-x-hidden overflow-y-auto overscroll-contain rounded-2xl bg-white py-2 sm:max-h-[calc(100dvh-6rem)]">
+              <div className="px-4 py-1.5 text-[11px] font-semibold tracking-wider text-[#8C867B] uppercase">
                 {t('Wissel van perspectief', 'Switch perspective')}
               </div>
               {rootPresets.map((preset) => {
@@ -1249,7 +1553,7 @@ function ArchiveShell({
                       active ? 'bg-[#F4F2EC]' : 'hover:bg-[#FAF9F5]'
                     }`}
                   >
-                    <span className="text-xs font-medium text-[#1C1A17]">
+                    <span className="text-[12px] font-medium text-[#1C1A17]">
                       {pickLang(lang, preset.labelNl, preset.labelEn, preset.label)}
                     </span>
                     <span className="text-[11px] text-[#7B756A]">
@@ -1280,17 +1584,17 @@ function ArchiveShell({
                 setProfileMenuOpen(false);
               }}
               aria-expanded={filmMenuOpen}
-              className="pill-shadow inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[#265D5A] px-3 py-1.5 text-xs font-medium whitespace-nowrap text-white backdrop-blur-md transition hover:bg-[#1E4C49] sm:min-h-9 sm:px-3.5 sm:py-2"
+              className="pill-shadow inline-flex min-h-10 items-center gap-1.5 rounded-full bg-[#265D5A] px-3 py-1.5 text-[12px] font-medium whitespace-nowrap text-white backdrop-blur-md transition hover:bg-[#1E4C49] sm:px-3.5 sm:py-2"
               aria-label={t('Bekijk takfilms', 'Watch branch films')}
             >
               <Film className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden sm:inline sm:min-w-[52px]">{t('Takfilms', 'Films')}</span>
+              <span className="hidden sm:inline">{t('Takfilms', 'Films')}</span>
               <ChevronDown className="h-3 w-3 opacity-80" />
             </button>
 
             {filmMenuOpen && (
               <div className="pill-shadow absolute top-12 left-0 w-[min(340px,calc(100vw-24px))] overflow-hidden rounded-2xl bg-white py-2">
-                <div className="px-4 py-1.5 text-[10px] font-semibold tracking-wider text-[#8C867B] uppercase">
+                <div className="px-4 py-1.5 text-[11px] font-semibold tracking-wider text-[#8C867B] uppercase">
                   {t('Korte documentaires per familietak', 'Documentary films by family branch')}
                 </div>
                 <div className="max-h-[65vh] overflow-y-auto">
@@ -1308,10 +1612,10 @@ function ArchiveShell({
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-xs font-semibold text-[#1C1A17]">
+                          <span className="truncate text-[12px] font-semibold text-[#1C1A17]">
                             {lang === 'nl' ? bf.titleNl : bf.titleEn}
                           </span>
-                          <span className="shrink-0 text-[10px] font-medium text-[#8C867B]">
+                          <span className="shrink-0 text-[11px] font-medium text-[#8C867B]">
                             {bf.eraLabel}
                           </span>
                         </div>
@@ -1334,7 +1638,7 @@ function ArchiveShell({
           the pedigree's side-branch toggle (bar takes the row below until xl) and the archive switcher in the
           center (bar sits left of it until there is room between the switcher and the drawer). */}
       <div
-        className={`fixed top-3 right-3 z-30 flex max-sm:[&_button]:min-h-10 max-sm:[&_button]:min-w-10 items-center gap-1.5 transition-[right] duration-200 sm:top-4 sm:gap-2 ${
+        className={`fixed top-3 right-3 z-30 flex items-center gap-1.5 transition-[right] duration-200 sm:top-4 sm:gap-2 ${
           rightDrawerOpen
             ? `sm:right-4 sm:max-lg:invisible lg:right-[462px] ${
                 activeTab === 'artifacts'
@@ -1350,19 +1654,19 @@ function ArchiveShell({
         <button
           onClick={() => setLang(lang === 'nl' ? 'en' : 'nl')}
           aria-label={t('Taal: Nederlands. Wissel naar Engels', 'Language: English. Switch to Dutch')}
-          className="pill-shadow inline-flex h-10 min-w-10 items-center justify-center rounded-full bg-white/95 px-2.5 text-[11px] font-semibold text-[#1C1A17] backdrop-blur-md transition hover:bg-white md:hidden"
+          className="pill-shadow inline-flex h-10 min-w-10 items-center justify-center rounded-full bg-white/95 px-2.5 text-[12px] font-semibold text-[#1C1A17] backdrop-blur-md transition hover:bg-white md:hidden"
         >
           {lang === 'nl' ? 'NL' : 'EN'}
         </button>
         <div
           role="group"
           aria-label={t('Taalkeuze', 'Language')}
-          className="pill-shadow hidden items-center rounded-full bg-white/95 p-0.5 text-[11px] font-semibold backdrop-blur-md md:inline-flex"
+          className="pill-shadow hidden items-center rounded-full bg-white/95 p-0.5 text-[12px] font-semibold backdrop-blur-md md:inline-flex"
         >
           <button
             onClick={() => setLang('nl')}
             aria-pressed={lang === 'nl'}
-            className={`rounded-full px-2.5 py-1.5 transition ${
+            className={`min-h-10 min-w-10 rounded-full px-2.5 py-1.5 transition ${
               lang === 'nl' ? 'bg-[#1C1A17] text-[#FAF9F5]' : 'text-[#6B665D] hover:text-[#1C1A17]'
             }`}
           >
@@ -1371,7 +1675,7 @@ function ArchiveShell({
           <button
             onClick={() => setLang('en')}
             aria-pressed={lang === 'en'}
-            className={`rounded-full px-2.5 py-1.5 transition ${
+            className={`min-h-10 min-w-10 rounded-full px-2.5 py-1.5 transition ${
               lang === 'en' ? 'bg-[#1C1A17] text-[#FAF9F5]' : 'text-[#6B665D] hover:text-[#1C1A17]'
             }`}
           >
@@ -1386,7 +1690,7 @@ function ArchiveShell({
           }}
           {...intentProps(loadCommandSearch)}
           aria-label={t('Zoeken', 'Search')}
-          className={`pill-shadow inline-flex h-10 w-10 items-center justify-center gap-2.5 rounded-full bg-white/95 text-xs text-[#5C5850] backdrop-blur-md transition hover:bg-white hover:text-[#1C1A17] sm:h-9 sm:w-9 ${
+          className={`pill-shadow inline-flex h-10 w-10 items-center justify-center gap-2.5 rounded-full bg-white/95 text-[12px] text-[#5C5850] backdrop-blur-md transition hover:bg-white hover:text-[#1C1A17] ${
             rightDrawerOpen ? '' : 'lg:w-auto lg:min-w-[108px] lg:px-3.5 min-[85rem]:min-w-[136px]'
           }`}
         >
@@ -1394,7 +1698,7 @@ function ArchiveShell({
           {!rightDrawerOpen && (
             <>
               <span className="hidden lg:inline">{t('Zoeken', 'Search')}</span>
-              <kbd className="hidden rounded bg-[#F2F0E9] px-1.5 py-0.5 font-sans text-[10px] text-[#6B665D] min-[85rem]:inline">
+              <kbd className="hidden rounded bg-[#F2F0E9] px-1.5 py-0.5 font-sans text-[11px] text-[#6B665D] min-[85rem]:inline">
                 ⌘K
               </kbd>
             </>
@@ -1407,8 +1711,8 @@ function ArchiveShell({
             onClick={() => setContributionOpen(true)}
             title={t('Correctie, verhaal of foto bijdragen', 'Share a correction, story, or photo')}
             aria-label={t('Bijdragen', 'Contribute')}
-            className={`pill-shadow hidden h-9 items-center justify-center gap-1.5 rounded-full bg-white/95 text-xs font-medium text-[#265D5A] backdrop-blur-md transition hover:bg-white hover:text-[#1B4744] md:inline-flex ${
-              rightDrawerOpen ? 'w-9' : 'w-9 xl:w-auto xl:min-w-[112px] xl:px-3'
+            className={`pill-shadow hidden h-10 items-center justify-center gap-1.5 rounded-full bg-white/95 text-[12px] font-medium text-[#265D5A] backdrop-blur-md transition hover:bg-white hover:text-[#1B4744] md:inline-flex ${
+              rightDrawerOpen ? 'w-10' : 'w-10 xl:w-auto xl:min-w-[112px] xl:px-3'
             }`}
           >
             <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
@@ -1419,7 +1723,7 @@ function ArchiveShell({
         {/* Below md this lives in the profile menu; it stays visible when there is no profile pill */}
         <button
           onClick={() => setAboutOpen(true)}
-          className={`pill-shadow h-10 w-10 items-center justify-center rounded-full bg-white/95 text-[#5C5850] backdrop-blur-md transition hover:bg-white hover:text-[#1C1A17] sm:h-9 sm:w-9 ${
+          className={`pill-shadow h-10 w-10 items-center justify-center rounded-full bg-white/95 text-[#5C5850] backdrop-blur-md transition hover:bg-white hover:text-[#1C1A17] ${
             viewer ? 'hidden md:flex' : 'flex'
           }`}
           title={t('Over deze stamboom, validatie & bronnen', 'About this archive, validation & sources')}
@@ -1439,7 +1743,7 @@ function ArchiveShell({
                 setGenMenuOpen(false);
                 setViewMenuOpen(false);
               }}
-              className={`pill-shadow relative flex min-h-10 items-center gap-1.5 rounded-full bg-[#F3F2EE]/95 py-1 pr-2 pl-1.5 text-left backdrop-blur-md transition hover:bg-white sm:min-h-0 ${
+              className={`pill-shadow relative flex min-h-10 items-center gap-1.5 rounded-full bg-[#F3F2EE]/95 py-1 pr-2 pl-1.5 text-left text-[12px] backdrop-blur-md transition hover:bg-white ${
                 rightDrawerOpen ? 'sm:pr-2.5' : 'sm:pr-2.5 lg:gap-2.5 lg:pr-3.5'
               }`}
               aria-label="Account & rechten"
@@ -1450,7 +1754,7 @@ function ArchiveShell({
                     `${pendingContributionsCount} openstaande bijdragen`,
                     `${pendingContributionsCount} pending contributions`,
                   )}
-                  className="absolute -top-1 -right-1 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-[#B5543A] px-1 text-[9.5px] font-bold text-white ring-2 ring-[#F9F8F4]"
+                  className="absolute -top-1 -right-1 flex h-4.5 min-w-4.5 items-center justify-center rounded-full bg-[#B5543A] px-1 text-[11px] font-bold text-white ring-2 ring-[#F9F8F4]"
                 >
                   {pendingContributionsCount}
                 </span>
@@ -1464,7 +1768,7 @@ function ArchiveShell({
                   className="h-7 w-7 rounded-full border border-[#DFDAD0] object-cover"
                 />
               ) : (
-                <div className="flex h-7 w-7 items-center justify-center rounded-full border border-[#DFDAD0] bg-white text-[11px] font-semibold text-[#3D3A34]">
+                <div className="flex h-7 w-7 items-center justify-center rounded-full border border-[#DFDAD0] bg-white text-[12px] font-semibold text-[#3D3A34]">
                   {getUserInitials(viewer.name, viewer.email)}
                 </div>
               )}
@@ -1475,7 +1779,7 @@ function ArchiveShell({
                     <Shield className="h-3 w-3 shrink-0 text-[#2E6254]" aria-label="Beheerder" />
                   )}
                 </div>
-                <div className="max-w-[175px] truncate text-[10.5px] text-[#6B665D]">
+                <div className="max-w-[175px] truncate text-[11px] text-[#6B665D]">
                   {viewer.email}
                 </div>
               </div>
@@ -1486,15 +1790,15 @@ function ArchiveShell({
               <div className="pill-shadow absolute top-12 right-0 w-72 overflow-hidden rounded-2xl bg-white py-2">
                 <div className="border-b border-[#F0ECE3] px-4 py-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-[#1C1A17]">{viewer.name}</span>
+                    <span className="text-[12px] font-semibold text-[#1C1A17]">{viewer.name}</span>
                     <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                      className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
                         viewer.role === 'admin'
                           ? 'bg-[#1C1A17] text-[#FAF9F5]'
                           : 'bg-[#F2F0E9] text-[#5C5850]'
                       }`}
                     >
-                      {viewer.role === 'admin' ? 'Beheerder' : viewer.relation || 'Familie'}
+                      {viewer.role === 'admin' ? t('Beheerder', 'Admin') : viewer.relation || t('Familie', 'Family')}
                     </span>
                   </div>
                   <div className="mt-0.5 truncate text-[11px] text-[#6B665D]">{viewer.email}</div>
@@ -1502,7 +1806,7 @@ function ArchiveShell({
                     {viewer.allowedTrees.map((sc) => (
                       <span
                         key={sc}
-                        className="rounded-full bg-[#EFF7F4] px-2 py-0.5 text-[10px] font-medium text-[#245748]"
+                        className="rounded-full bg-[#EFF7F4] px-2 py-0.5 text-[11px] font-medium text-[#245748]"
                       >
                         {scopeLabelById.get(sc) || getTreeScopeMeta(sc, lang).shortLabel || sc}
                       </span>
@@ -1517,14 +1821,14 @@ function ArchiveShell({
                       setAdminInitialTab(pendingContributionsCount > 0 ? 'contributions' : 'members');
                       setAccessOpen(true);
                     }}
-                    className="flex w-full items-center justify-between gap-2.5 px-4 py-2.5 text-left text-xs font-medium text-[#1C1A17] transition hover:bg-[#FAF9F5]"
+                    className="flex w-full items-center justify-between gap-2.5 px-4 py-2.5 text-left text-[12px] font-medium text-[#1C1A17] transition hover:bg-[#FAF9F5]"
                   >
                     <span className="flex items-center gap-2.5">
                       <Shield className="h-3.5 w-3.5 text-[#2E6254]" />
                       {t('Rechten & familie beheren', 'Manage access & family')}
                     </span>
                     {pendingContributionsCount > 0 && (
-                      <span className="rounded-full bg-[#B5543A] px-1.5 py-0.2 text-[10px] font-semibold text-white">
+                      <span className="rounded-full bg-[#B5543A] px-1.5 py-0.2 text-[11px] font-semibold text-white">
                         {pendingContributionsCount}
                       </span>
                     )}
@@ -1536,7 +1840,7 @@ function ArchiveShell({
                     setProfileMenuOpen(false);
                     setContributionOpen(true);
                   }}
-                  className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-xs font-medium text-[#265D5A] transition hover:bg-[#FAF9F5]"
+                  className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-[12px] font-medium text-[#265D5A] transition hover:bg-[#FAF9F5]"
                 >
                   <MessageSquarePlus className="h-3.5 w-3.5" />
                   {t('Correctie, verhaal of foto bijdragen', 'Share a correction, story, or photo')}
@@ -1548,7 +1852,7 @@ function ArchiveShell({
                       setProfileMenuOpen(false);
                       void pwa.triggerInstallOrGuide();
                     }}
-                    className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-xs font-medium text-[#1B433B] transition hover:bg-[#FAF9F5]"
+                    className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-[12px] font-medium text-[#1B433B] transition hover:bg-[#FAF9F5]"
                   >
                     <Smartphone className="h-3.5 w-3.5 text-[#265D5A]" />
                     {t('App installeren', 'Install app')}
@@ -1560,15 +1864,15 @@ function ArchiveShell({
                     setProfileMenuOpen(false);
                     setAboutOpen(true);
                   }}
-                  className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-xs text-[#6B665D] transition hover:bg-[#FAF9F5] hover:text-[#1C1A17]"
+                  className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-[12px] text-[#6B665D] transition hover:bg-[#FAF9F5] hover:text-[#1C1A17]"
                 >
                   <Info className="h-3.5 w-3.5" />
                   {t('Over deze stamboom & validatie', 'About this archive & validation')}
                 </button>
 
                 <button
-                  onClick={handleLogout}
-                  className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-xs text-[#6B665D] transition hover:bg-[#FAF9F5] hover:text-[#1C1A17]"
+                  onClick={onLogout}
+                  className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-[12px] text-[#6B665D] transition hover:bg-[#FAF9F5] hover:text-[#1C1A17]"
                 >
                   <LogOut className="h-3.5 w-3.5" />
                   {t('Uitloggen', 'Sign out')}
@@ -1603,6 +1907,7 @@ function ArchiveShell({
         {activeTab === 'stories' && (
           <Suspense fallback={<ViewLoadingFallback label={t('Verhalen laden…', 'Loading stories…')} />}>
             <StoriesView
+              key={storyJumpNonce}
               stories={archive.stories}
               onEnsureStoryLoaded={ensureStoryBodyLoaded}
               prefetchStory={prefetchStory}
@@ -1611,12 +1916,14 @@ function ArchiveShell({
               artifactsById={artifactsById}
               onSelectPerson={handleSelectPerson}
               onOpenArtifact={handleOpenArtifact}
-              initialStoryId={initParams.get('story')}
+              initialStoryId={pendingStoryId ?? initParams.get('story')}
               selectedPersonId={selectedPersonId}
               onReaderOpenChange={(open) => {
                 setStoryReaderOpen(open);
+                if (!open) setPendingStoryId(null);
                 if (open) {
-                  const storyParam = new URLSearchParams(window.location.search).get('story') || '';
+                  const storyParam =
+                    pendingStoryId || new URLSearchParams(window.location.search).get('story') || '';
                   const matched = storyParam
                     ? archive.stories.find((s) => s.id === storyParam)
                     : undefined;
@@ -1669,8 +1976,10 @@ function ArchiveShell({
         )}
 
         {activeTab === 'places' && (
-          <Suspense fallback={<ViewLoadingFallback label={t('Kaart laden…', 'Loading map…')} />}>
+          <Suspense fallback={<MapPreview />}>
             <PlacesView
+              preview={<MapPreview />}
+              initialPlaceId={pendingPlaceId}
               places={archive.places}
               peopleById={peopleById}
               eventsById={eventsById}
@@ -1684,6 +1993,7 @@ function ArchiveShell({
               onOpenArtifact={handleOpenArtifact}
               onPlaceSelectionChange={(open) => {
                 setPlaceDrawerOpen(open);
+                if (!open) setPendingPlaceId(null);
                 if (open) {
                   trackEvent('place_view', { targetType: 'place', targetLabel: 'place_detail' });
                 }
@@ -1706,9 +2016,9 @@ function ArchiveShell({
       {/* BOTTOM-LEFT 6-TAB NAV PILL: Tree | Stories | Artifacts | Timeline | Places | Summary */}
       <nav
         aria-label="Primary views"
-        className="fixed bottom-3 left-1/2 z-20 -translate-x-1/2 sm:bottom-5 sm:left-5 sm:translate-x-0"
+        className="fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom,0px))] left-1/2 z-20 -translate-x-1/2 sm:bottom-5 sm:left-5 sm:translate-x-0"
       >
-        <div className="pill-shadow no-scrollbar flex w-max max-w-[calc(100vw-16px)] items-center overflow-x-auto rounded-full bg-white/95 p-1 backdrop-blur-md">
+        <div className="pill-shadow flex w-max max-w-[calc(100vw-16px)] items-center rounded-full bg-white/95 p-1 backdrop-blur-md">
           {([
             ['tree', t('Stamboom', 'Tree'), 'min-[85rem]:min-w-[92px]'],
             ['stories', t('Verhalen', 'Stories'), 'min-[85rem]:min-w-[100px]'],
@@ -1727,13 +2037,13 @@ function ArchiveShell({
                 setGenMenuOpen(false);
                 setViewMenuOpen(false);
               }}
-              className={`${minWidth} inline-flex max-sm:min-h-10 max-sm:min-w-10 justify-center shrink-0 items-center gap-1 rounded-full px-2 py-2 text-[11px] font-medium whitespace-nowrap transition sm:gap-1.5 sm:px-3.5 sm:py-1.5 sm:text-xs ${
+              className={`${minWidth} inline-flex min-h-10 min-w-10 items-center justify-center gap-1 rounded-full px-1 py-2 text-[12px] font-medium whitespace-nowrap transition max-sm:tracking-tight min-[390px]:px-1.5 sm:gap-1.5 sm:px-3.5 sm:py-1.5 ${
                 activeTab === key
                   ? 'bg-[#EFECE4] text-[#1C1A17]'
                   : 'text-[#6B665D] hover:text-[#1C1A17]'
               }`}
             >
-              {key === 'stories' && <BookOpen className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />}
+              {key === 'stories' && <BookOpen className="hidden h-3.5 w-3.5 shrink-0 sm:block" />}
               {key === 'artifacts' && lang === 'nl' ? (
                 <>
                   <span className="sm:hidden">Archief</span>
@@ -1759,7 +2069,7 @@ function ArchiveShell({
               }}
             />
           )}
-          <div className="fixed bottom-[4.35rem] left-1/2 z-20 flex w-max -translate-x-1/2 items-center gap-1.5 text-[11px] font-medium whitespace-nowrap text-[#2A2722] sm:hidden">
+          <div className="fixed bottom-[calc(4.35rem+env(safe-area-inset-bottom,0px))] left-1/2 z-20 flex w-max -translate-x-1/2 items-center gap-1.5 text-[12px] font-medium whitespace-nowrap text-[#2A2722] sm:hidden">
             <div className="relative">
               <button
                 onClick={() => {
@@ -1770,7 +2080,7 @@ function ArchiveShell({
                 }}
                 aria-expanded={viewMenuOpen}
                 aria-label={t('Weergave', 'View mode')}
-                className="pill-shadow inline-flex h-10 items-center gap-1.5 rounded-full bg-white/95 px-3 max-[360px]:px-1.5 backdrop-blur-md"
+                className="pill-shadow inline-flex h-10 items-center gap-1.5 rounded-full bg-white/95 px-3 backdrop-blur-md"
               >
                 <span>
                   {treeViewMode === 'fan'
@@ -1794,7 +2104,7 @@ function ArchiveShell({
                         setTreeViewMode(m);
                         setViewMenuOpen(false);
                       }}
-                      className={`flex min-h-10 w-full items-center px-4 py-2.5 text-left text-xs ${
+                      className={`flex min-h-10 w-full items-center px-4 py-2.5 text-left text-[12px] ${
                         treeViewMode === m
                           ? 'bg-[#F4F2EC] font-semibold text-[#1C1A17]'
                           : 'text-[#5C5850] hover:bg-[#FAF9F5]'
@@ -1837,7 +2147,7 @@ function ArchiveShell({
                 }}
                 aria-expanded={genMenuOpen}
                 aria-label={`${shownGenerations} ${t('generaties', 'generations')}`}
-                className="pill-shadow inline-flex h-10 items-center gap-1.5 rounded-full bg-white/95 px-3 max-[360px]:px-1.5 backdrop-blur-md"
+                className="pill-shadow inline-flex h-10 items-center gap-1.5 rounded-full bg-white/95 px-3 backdrop-blur-md"
               >
                 <Layers className="h-3.5 w-3.5 text-[#7B756A]" />
                 <span>{shownGenerations}</span>
@@ -1852,7 +2162,7 @@ function ArchiveShell({
                         (isPedigree ? setPedigreeGenerations : setMaxGenerations)(n);
                         setGenMenuOpen(false);
                       }}
-                      className={`flex min-h-10 w-full items-center px-4 py-2 text-left text-xs ${
+                      className={`flex min-h-10 w-full items-center px-4 py-2 text-left text-[12px] ${
                         shownGenerations === n
                           ? 'bg-[#F4F2EC] font-semibold text-[#1C1A17]'
                           : 'text-[#5C5850] hover:bg-[#FAF9F5]'
@@ -1865,7 +2175,7 @@ function ArchiveShell({
               )}
             </div>
 
-            <div className="pill-shadow inline-flex h-10 items-center rounded-full bg-white/95 px-1 text-[#5C5850] backdrop-blur-md">
+            <div className="pill-shadow inline-flex h-10 items-center rounded-full bg-white/95 px-0.5 text-[#5C5850] backdrop-blur-md">
               <button
                 onClick={() => stepZoom(-20)}
                 className="flex h-10 w-10 items-center justify-center rounded-full active:bg-[#F2F0E9]"
@@ -1905,7 +2215,7 @@ function ArchiveShell({
                 setFilmMenuOpen(false);
                 setProfileMenuOpen(false);
               }}
-              className="pill-shadow inline-flex items-center justify-center gap-1.5 rounded-full bg-white/95 px-3.5 py-2 min-[85rem]:min-w-[154px] text-xs font-medium text-[#2A2722] backdrop-blur-md hover:bg-white"
+              className="pill-shadow inline-flex items-center justify-center gap-1.5 rounded-full bg-white/95 px-3.5 py-2 min-[85rem]:min-w-[154px] text-[12px] font-medium text-[#2A2722] backdrop-blur-md hover:bg-white"
             >
               <Layers className="h-3.5 w-3.5 text-[#7B756A]" />
               <span>{shownGenerations} {t('generaties', 'generations')}</span>
@@ -1920,7 +2230,7 @@ function ArchiveShell({
                       (isPedigree ? setPedigreeGenerations : setMaxGenerations)(n);
                       setGenMenuOpen(false);
                     }}
-                    className={`flex w-full items-center justify-between px-4 py-1.5 text-xs ${
+                    className={`flex w-full items-center justify-between px-4 py-1.5 text-[12px] ${
                       shownGenerations === n
                         ? 'bg-[#F4F2EC] font-semibold text-[#1C1A17]'
                         : 'text-[#5C5850] hover:bg-[#FAF9F5]'
@@ -1949,7 +2259,7 @@ function ArchiveShell({
                   aria-pressed={treeOrientation === key}
                   aria-label={label}
                   title={label}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition ${rightDrawerOpen ? '' : 'min-[85rem]:min-w-[108px]'} ${
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-medium transition ${rightDrawerOpen ? '' : 'min-[85rem]:min-w-[108px]'} ${
                     treeOrientation === key
                       ? 'bg-[#EFECE4] text-[#1C1A17]'
                       : 'text-[#6B665D] hover:text-[#1C1A17]'
@@ -1971,7 +2281,7 @@ function ArchiveShell({
                 setFilmMenuOpen(false);
                 setProfileMenuOpen(false);
               }}
-              className="pill-shadow inline-flex items-center justify-center gap-1.5 rounded-full bg-white/95 px-3.5 py-2 min-[85rem]:min-w-[144px] text-xs font-medium text-[#2A2722] backdrop-blur-md hover:bg-white"
+              className="pill-shadow inline-flex items-center justify-center gap-1.5 rounded-full bg-white/95 px-3.5 py-2 min-[85rem]:min-w-[144px] text-[12px] font-medium text-[#2A2722] backdrop-blur-md hover:bg-white"
             >
               <Eye className="h-3.5 w-3.5 text-[#7B756A]" />
               <span>
@@ -1996,7 +2306,7 @@ function ArchiveShell({
                       setTreeViewMode(m);
                       setViewMenuOpen(false);
                     }}
-                    className={`flex w-full px-4 py-2 text-left text-xs ${
+                    className={`flex w-full px-4 py-2 text-left text-[12px] ${
                       treeViewMode === m
                         ? 'bg-[#F4F2EC] font-semibold text-[#1C1A17]'
                         : 'text-[#5C5850] hover:bg-[#FAF9F5]'
@@ -2009,7 +2319,7 @@ function ArchiveShell({
             )}
           </div>
 
-          <div className="pill-shadow inline-flex items-center gap-1 rounded-full bg-white/95 px-2.5 py-1.5 text-xs text-[#2A2722] backdrop-blur-md">
+          <div className="pill-shadow inline-flex items-center gap-1 rounded-full bg-white/95 px-2.5 py-1.5 text-[12px] text-[#2A2722] backdrop-blur-md">
             <button
               onClick={() => stepZoom(-20)}
               className="rounded-full p-1 text-[#6B665D] hover:bg-[#F2F0E9] hover:text-[#1C1A17]"
@@ -2152,6 +2462,17 @@ function ArchiveShell({
             onClose={() => setSearchOpen(false)}
             onSelectPerson={handleSelectPerson}
             onOpenArtifact={handleOpenArtifact}
+            onSelectPlace={(placeId) => {
+              setSelectedPersonId(null);
+              setPendingPlaceId(placeId);
+              setActiveTab('places');
+            }}
+            onSelectStory={(storyId) => {
+              setSelectedPersonId(null);
+              setPendingStoryId(storyId);
+              setStoryJumpNonce((n) => n + 1);
+              setActiveTab('stories');
+            }}
             onJumpToTab={setActiveTab}
           />
         </Suspense>
@@ -2233,13 +2554,23 @@ function ArchiveShell({
             (personFullPageOpen && Boolean(selectedPerson)) || (activeTab === 'stories' && storyReaderOpen);
           const drawerOpenForLauncher = !compactBottom && (rightDrawerOpen || Boolean(selectedPerson?.id));
           const mobileTreeBarActive = activeTab === 'tree' && !selectedPerson && !activeArtifact;
+          const hideLauncherOnMobile = Boolean(
+            compactBottom ||
+              drawerOpenForLauncher ||
+              placeDrawerOpen ||
+              storyReaderOpen ||
+              searchOpen ||
+              aboutOpen ||
+              accessOpen ||
+              contributionOpen,
+          );
           const launcherPosition = compactBottom
             ? 'right-3 bottom-4 sm:right-5 sm:bottom-5'
             : drawerOpenForLauncher
               ? 'right-3 bottom-4 sm:right-[462px] sm:bottom-[196px] lg:bottom-[116px] min-[1540px]:bottom-[68px]'
               : mobileTreeBarActive
-                ? 'right-3 bottom-[112px] sm:right-5 sm:bottom-[116px] md:bottom-[164px] lg:bottom-[68px]'
-                : 'right-3 bottom-[68px] sm:right-5';
+                ? 'right-3 bottom-[calc(112px+env(safe-area-inset-bottom,0px))] sm:right-5 sm:bottom-[116px] md:bottom-[164px] lg:bottom-[68px]'
+                : 'right-3 bottom-[calc(68px+env(safe-area-inset-bottom,0px))] sm:right-5 sm:bottom-[68px]';
           const archivistName = getArchivistName(site, lang);
           const archivistAvatar = site.archivist?.avatarUrl || '/archivist-avatar.svg';
           return (
@@ -2250,7 +2581,7 @@ function ArchiveShell({
               aria-expanded={false}
               aria-label={lang === 'nl' ? `Vraag ${archivistName}` : `Ask ${archivistName}`}
               title={lang === 'nl' ? `Vraag ${archivistName}` : `Ask ${archivistName}`}
-              className={`fixed z-40 ${launcherPosition} group flex h-11 w-11 items-center justify-center gap-2.5 sm:h-auto sm:w-auto sm:min-w-[196px] sm:justify-start sm:pl-1.5 sm:pr-4 sm:py-1.5 rounded-full bg-[#1B1917] text-[#FAF8F3] shadow-[0_10px_28px_rgba(27,25,23,0.34)] hover:bg-[#272421] hover:shadow-[0_14px_34px_rgba(27,25,23,0.42)] active:scale-[0.98] transition-[background-color,box-shadow,transform] duration-200 border border-white/10`}
+              className={`fixed z-40 ${launcherPosition} ${hideLauncherOnMobile ? 'hidden md:flex' : 'flex'} group h-11 w-11 items-center justify-center gap-2.5 sm:h-auto sm:w-auto sm:min-w-[196px] sm:justify-start sm:pl-1.5 sm:pr-4 sm:py-1.5 rounded-full bg-[#1B1917] text-[#FAF8F3] shadow-[0_10px_28px_rgba(27,25,23,0.34)] hover:bg-[#272421] hover:shadow-[0_14px_34px_rgba(27,25,23,0.42)] active:scale-[0.98] transition-[background-color,box-shadow,transform] duration-200 border border-white/10`}
             >
               <span className="relative flex shrink-0">
                 <img

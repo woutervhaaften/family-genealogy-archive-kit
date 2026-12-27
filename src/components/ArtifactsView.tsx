@@ -583,7 +583,8 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
   }, [mode, indexView, Boolean(query.trim()), scope, category, branch, sourceType]);
 
   const stickyToolbarTop = is2xlViewport ? 64 : 104;
-  const stickyHeaderTop = stickyToolbarTop + stickyToolbarHeight;
+  const isPhoneViewport = typeof window !== 'undefined' && window.innerWidth < 640;
+  const stickyHeaderTop = isPhoneViewport ? stickyToolbarTop : stickyToolbarTop + stickyToolbarHeight;
 
   const showsSources = mode === 'index' && indexView === 'sources';
   const loadingSources = showsSources && sourceStatus === 'loading';
@@ -888,9 +889,9 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
     { key: 'curated', label: t('Topstukken', 'Highlights') },
     { key: 'scan', label: t('Archiefscans', 'Archive scans') },
   ];
-  const indexViews: { key: IndexView; label: string; count: number }[] = [
-    { key: 'artifacts', label: t('Visuele archiefstukken', 'Visual artifacts'), count: artifacts.length },
-    { key: 'sources', label: t('Volledig bronnenregister', 'Full source register'), count: totalSources },
+  const indexViews: { key: IndexView; label: string; shortLabel: string; count: number }[] = [
+    { key: 'artifacts', label: t('Visuele archiefstukken', 'Visual artifacts'), shortLabel: t('Archiefstukken', 'Artifacts'), count: artifacts.length },
+    { key: 'sources', label: t('Volledig bronnenregister', 'Full source register'), shortLabel: t('Bronnen', 'Sources'), count: totalSources },
   ];
 
   const colCountClass =
@@ -925,7 +926,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
         facets.categories,
         CATEGORY_ORDER,
         category,
-        t('Alle categorieën', 'All categories'),
+        t('Categorieën', 'Categories'),
         (key) => translateArtifactCategory(key, lang),
       ),
     [facets.categories, category, lang, t],
@@ -947,7 +948,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
   const sortDropdownOptions = useMemo<FilterDropdownOption[]>(() => {
     const opts: FilterDropdownOption[] = [];
     if (showsArtifacts) {
-      opts.push({ value: 'curated', label: t('Topstukken eerst', 'Highlights first') });
+      opts.push({ value: 'curated', label: t('Topstukken', 'Highlights') });
     }
     opts.push({ value: 'oldest', label: t('Oudste eerst', 'Oldest first') });
     opts.push({ value: 'newest', label: t('Nieuwste eerst', 'Newest first') });
@@ -992,10 +993,10 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
 
       <div
         ref={stickyToolbarRef}
-        style={mode === 'index' ? { top: `${stickyToolbarTop}px` } : undefined}
+        style={mode === 'index' && !isPhoneViewport ? { top: `${stickyToolbarTop}px` } : undefined}
         className={`w-full pt-3 ${
           mode === 'index'
-            ? 'sticky z-20 bg-[#F9F8F4]/95 pb-3 backdrop-blur-md before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-[120px] before:bg-[#F9F8F4]'
+            ? 'max-sm:static max-sm:before:hidden sm:sticky z-20 bg-[#F9F8F4]/95 pb-3 backdrop-blur-md before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-[120px] before:bg-[#F9F8F4]'
             : 'mb-4'
         }`}
       >
@@ -1125,7 +1126,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                     'Zoek op titel, jaar, persoon, plaats of archief',
                     'Search by title, year, person, place, or archive',
                   )}
-                  className="h-10 w-full rounded-xl sm:h-9 border border-[#E4DFD5] bg-[#FAF9F5] pr-2 pl-8.5 not-placeholder-shown:pr-10 max-sm:not-placeholder-shown:pl-2 sm:not-placeholder-shown:pr-9 text-[16px] text-[#1C1A17] transition placeholder:text-[13px] placeholder:text-[#7B756A] focus:border-[#1F514C] focus:bg-white focus:ring-2 focus:ring-[#1F514C]/15 focus:outline-none sm:text-xs sm:placeholder:text-xs"
+                  className="h-10 w-full rounded-xl sm:h-9 border border-[#E4DFD5] bg-[#FAF9F5] pr-2 pl-8.5 not-placeholder-shown:pr-10 max-sm:not-placeholder-shown:pl-2 sm:not-placeholder-shown:pr-9 text-[16px] text-[#1C1A17] transition placeholder:text-[12px] placeholder:text-[#7B756A] focus:border-[#1F514C] focus:bg-white focus:ring-2 focus:ring-[#1F514C]/15 focus:outline-none sm:text-[12px] sm:placeholder:text-[12px]"
                 />
                 {query && (
                   <button
@@ -1188,13 +1189,15 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                   type="button"
                   onClick={() => switchView(() => setIndexView(v.key))}
                   aria-pressed={active}
-                  className={`-mb-px max-sm:min-h-10 max-sm:flex-1 border-b-2 pt-1 pb-2 text-left text-[13px] transition focus-visible:text-[#1F514C] focus-visible:outline-none ${
+                  className={`-mb-px max-sm:min-h-10 max-sm:flex-1 border-b-2 pt-1 pb-2 text-left text-[12px] transition focus-visible:text-[#1F514C] focus-visible:outline-none ${
                     active
                       ? 'border-[#1F514C] font-medium text-[#1C1A17]'
                       : 'border-transparent text-[#6B665D] hover:text-[#1C1A17]'
                   }`}
                 >
-                  {v.label} <span className="inline-block min-w-[7ch] text-[11px] font-normal text-[#7B756A] tabular-nums">({num(v.count)})</span>
+                  <span className="sm:hidden">{v.shortLabel}</span>
+                  <span className="hidden sm:inline">{v.label}</span>{' '}
+                  <span className="inline-block min-w-[7ch] text-[11px] font-normal text-[#7B756A] tabular-nums">({num(v.count)})</span>
                 </button>
               );
             })}

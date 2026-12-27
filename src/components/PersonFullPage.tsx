@@ -901,8 +901,8 @@ const PersonArticle: React.FC<PersonFullPageProps> = ({
               <p className="mt-2.5 font-serif-editorial text-xl text-[#3D3A34] tabular-nums sm:text-2xl">{lifespan}</p>
             )}
             <div className="mt-4 flex max-w-xl flex-col items-start gap-2">
-              <VerificationBadge person={person} sources={sources} className="text-[13px]" />
-              {hasPortrait && provenance && <PortraitProvenanceNote provenance={provenance} className="text-[13px]" />}
+              <VerificationBadge person={person} sources={sources} className="text-[12px]" />
+              {hasPortrait && provenance && <PortraitProvenanceNote provenance={provenance} className="text-[12px]" />}
             </div>
             <div className="mt-6 flex flex-wrap gap-2.5">
               {onPlayFilm && (
@@ -1200,9 +1200,9 @@ export const PersonFullPage: React.FC<PersonFullPageProps> = (props) => {
       className="fixed inset-0 z-40 overflow-y-auto overscroll-contain bg-[#FAF8F3] text-[#1B1917] outline-none"
     >
       <div className="sticky top-0 z-20 border-b border-[#E3DDCF] bg-[#FAF8F3]">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-3 sm:px-8">
-          <nav aria-label={t('Kruimelpad', 'Breadcrumb')} className="min-w-0 pl-2 sm:pl-0">
-            <ol className="flex min-w-0 items-center gap-2 text-sm text-[#6B665D]">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 sm:gap-3 px-3 sm:px-8">
+          <nav aria-label={t('Kruimelpad', 'Breadcrumb')} className="min-w-0 pl-1 sm:pl-0">
+            <ol className="flex min-w-0 items-center gap-1 sm:gap-2 text-[14px] text-[#6B665D]">
               <li className="shrink-0">
                 <button onClick={onClose} className={`min-h-11 sm:min-h-0 ${TEXT_LINK}`}>
                   {t('Stamboom', 'Family tree')}
@@ -1212,7 +1212,7 @@ export const PersonFullPage: React.FC<PersonFullPageProps> = (props) => {
                 <span aria-hidden="true">/</span>
                 {branch}
               </li>
-              <li className="flex min-w-0 items-center gap-2" aria-current="page">
+              <li className="flex min-w-0 items-center gap-1 sm:gap-2" aria-current="page">
                 <span aria-hidden="true">/</span>
                 <span className="truncate text-[#1B1917]">{localizeName(recordCardName(person), lang)}</span>
               </li>

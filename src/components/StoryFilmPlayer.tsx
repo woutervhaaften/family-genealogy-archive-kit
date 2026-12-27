@@ -449,7 +449,7 @@ export const StoryFilmPlayer: React.FC<StoryFilmPlayerProps> = ({ script, onClos
             </span>
             <div className="min-w-0">
               <div className="truncate font-serif-editorial text-[15px] leading-tight">{script.title}</div>
-              <div className="truncate text-[11.5px] leading-tight text-[#BDB2A0]">
+              <div className="truncate text-[12px] leading-tight text-[#BDB2A0]">
                 {bound.scene.chapterLabel} · {activeIdx + 1}/{bounds.length}
               </div>
             </div>
@@ -535,12 +535,12 @@ export const StoryFilmPlayer: React.FC<StoryFilmPlayerProps> = ({ script, onClos
 
               {finished && (
                 <div className="absolute inset-x-0 bottom-0 z-30 flex flex-wrap items-center justify-center gap-2 px-3 pb-4">
-                  <button type="button" onClick={togglePlay} className="inline-flex h-10 items-center gap-2 rounded-full bg-[#F7F4EE] px-4 text-[13px] font-medium text-[#1B1917] transition hover:bg-white">
+                  <button type="button" onClick={togglePlay} className="inline-flex h-10 items-center gap-2 rounded-full bg-[#F7F4EE] px-4 text-[12px] font-medium text-[#1B1917] transition hover:bg-white">
                     <RotateCcw className="h-4 w-4" />
                     {t('Opnieuw', 'Replay')}
                   </button>
                   {nextFilms.map((n) => (
-                    <button key={n.personId} type="button" onClick={() => onPlayPersonFilm?.(n.personId!)} className="inline-flex h-10 max-w-[46%] items-center gap-2 rounded-full bg-[#1F514C] px-4 text-[13px] font-medium transition hover:bg-[#2A6862]">
+                    <button key={n.personId} type="button" onClick={() => onPlayPersonFilm?.(n.personId!)} className="inline-flex h-10 max-w-[46%] items-center gap-2 rounded-full bg-[#1F514C] px-4 text-[12px] font-medium transition hover:bg-[#2A6862]">
                       <Play className="h-3.5 w-3.5 shrink-0" />
                       <span className="truncate">{n.name}</span>
                     </button>
@@ -611,7 +611,7 @@ const Controls = React.memo<ControlsProps>(
     }, [activeIdx]);
     const icon = 'flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition hover:bg-white/12';
     const toggle = (on: boolean) =>
-      `flex h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-full px-2.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 sm:h-9 sm:px-3 ${
+      `flex h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium transition disabled:cursor-not-allowed disabled:opacity-40 sm:h-9 sm:px-3 ${
         on ? 'bg-[#1F514C] text-[#F7F4EE] hover:bg-[#2A6862]' : 'bg-white/8 text-[#BDB2A0] hover:bg-white/15'
       }`;
     return (
@@ -679,7 +679,7 @@ const Controls = React.memo<ControlsProps>(
                   type="button"
                   onClick={() => onSpeed(s)}
                   aria-pressed={speed === s}
-                  className={`h-10 min-w-10 rounded-full px-1.5 text-[11.5px] font-medium tabular-nums transition sm:h-8 sm:min-w-0 sm:px-2.5 ${speed === s ? 'bg-[#F7F4EE] text-[#1B1917]' : 'text-[#BDB2A0] hover:text-white'}`}
+                  className={`h-10 min-w-10 rounded-full px-1.5 text-[12px] font-medium tabular-nums transition sm:h-8 sm:min-w-0 sm:px-2.5 ${speed === s ? 'bg-[#F7F4EE] text-[#1B1917]' : 'text-[#BDB2A0] hover:text-white'}`}
                 >
                   {s}×
                 </button>

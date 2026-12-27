@@ -164,11 +164,16 @@ Start with civil deaths of people born before 1811 and their children's marriage
 
 Switch to a specialist wave when a source suggests a concrete test. Trace a ship by build, tonnage and renamings before matching crew. Check the preceding page for a military unit heading. Compare museum inventories with auction plates. Separate contextual illustrations from evidence about a specific person.
 
-### Every 2–3 waves · Local high-resolution scan paleography
+### Every 2–3 waves · 3-Model Paleography Consensus & RSI IIIF Re-Acquisition
 
-This pass makes **zero network requests**. Use already archived 2,000–8,000 px originals. On derivatives, apply EXIF orientation, crop overlapping bands for heading, body, margins, witnesses and signatures, then try grayscale, autocontrast and 2–3× Lanczos enlargement.
+This pass starts offline with **zero network requests** on already archived `2,000–8,000 px` originals. On derivatives, apply EXIF orientation, crop overlapping bands for heading, body, margins, witnesses and signatures, then apply grayscale, autocontrast and `2–3×` Lanczos enlargement.
 
-Transcribe literally before interpreting. Use `[...]` for unreadable spans and `[?]` for uncertain readings. Record crop coordinates and the original hash. Give critical names to a second reader without the first reading. Preserve competing readings and inspect adjacent entries for the same hand. A fluent transcription still needs a visible match.
+Follow the full protocol in [`skills/family-genealogy/references/paleography-consensus.md`](../skills/family-genealogy/references/paleography-consensus.md) (benchmarked across 66 historical scans):
+
+1. **Blind independent reads:** Transcribe literally before interpreting using independent vision readers (never showing one model another's guess). Use `[...]` for unreadable spans and `[?]` for uncertain readings, recording crop coordinates and the original SHA-256.
+2. **`3×` micro-crop tie-break:** Whenever readers disagree on a surname, date, marginal gloss, or signature, crop the contested 1–2 line region at `3×` Lanczos zoom and adjudicate solely from the magnified pixels plus adjacent entries in the same clerk's hand.
+3. **RSI self-healing IIIF re-acquisition:** If a scan fails legibility because an earlier wave saved a low-resolution preview or thumbnail, queue it for automatic re-acquisition from the holding institution's native IIIF `full/max` (or `IMG_MAX` METS) image before retrying paleography.
+4. **WWII & CABR reading-room boundary:** When WWII or post-war dossiers (such as *CABR* / *Centraal Archief Bijzondere Rechtspleging* or restricted municipal registers) exist only as digital index stubs while the file remains reading-room-only, log the exact inventory number, access rule, and open question without extrapolating unseen dossier contents.
 
 ## Phase 3 · Preserve proof at the holding institution
 
@@ -226,8 +231,10 @@ Promote only scans with linked people found through person or event source IDs. 
 
 For any managed multi-agent run, check remaining rate limits and usage windows for each provider before launch and retry. Serialize worker admission and monitor active in-flight requests. Below 70% short-window usage allow at most six concurrent workers total. At 70–85% throttle to two or three, then drain. Stop at 88% or weekly usage of 98%, or sooner on session saturation, repeated `429` responses, or stale quota telemetry. Archive HTTP rate limits remain independent.
 
-### Resume safely
+### Fleet reliability laws & safe resumption
 
+- **Cap concurrency at MAX 2 per provider** on vision, paleography, or long-synthesis runs, and keep each shard to **3-document lean mini-batches** (never dump 15+ dense scans into one context).
+- **Split bilingual authoring from translation:** Author grounded Dutch essays/transcriptions with archival tools first, then run a dedicated `--tools ""` (zero-tool) pure-text pass for English translation so the model cannot waste turns re-reading files or hallucinating new facts.
 - Assign one method and three to five targets per worker. Use `stdin=subprocess.DEVNULL`, a 420–600 second timeout, process-group cleanup and at most 12 tool calls. Keep stdout to 12 compact lines with a byte cap.
 - By 120 seconds write `<id>.partial.json` through a temporary file, flush, `fsync` and atomically rename. Include method, inputs, cursor, inspected IDs, outcomes, exclusions and pending work.
 - Validate schema and completion state before publishing `<id>.json`. Resume from the last durable cursor. File size alone cannot prove completion. Retry a transient worker failure once after checking quota and cooldowns.

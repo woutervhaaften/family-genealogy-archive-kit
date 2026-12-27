@@ -682,7 +682,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
         {currentIdx > 0 && (
           <button
             onClick={() => onSelectArtifact(allArtifacts[currentIdx - 1].id)}
-            className="absolute bottom-4 left-4 z-20 flex h-10 w-10 sm:top-1/2 sm:bottom-auto sm:-translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-[#F2EFE8] ring-1 ring-white/15 backdrop-blur-md transition hover:bg-black/75 hover:text-white sm:left-5 sm:h-11 sm:w-11"
+            className="absolute bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] left-4 z-20 flex h-10 w-10 sm:top-1/2 sm:bottom-auto sm:-translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-[#F2EFE8] ring-1 ring-white/15 backdrop-blur-md transition hover:bg-black/75 hover:text-white sm:left-5 sm:h-11 sm:w-11"
             title={t('Vorige', 'Previous')}
             aria-label={t('Vorige', 'Previous')}
           >
@@ -692,7 +692,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
         {currentIdx < allArtifacts.length - 1 && (
           <button
             onClick={() => onSelectArtifact(allArtifacts[currentIdx + 1].id)}
-            className="absolute bottom-4 right-4 z-20 flex h-10 w-10 sm:top-1/2 sm:bottom-auto sm:-translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-[#F2EFE8] ring-1 ring-white/15 backdrop-blur-md transition hover:bg-black/75 hover:text-white sm:right-5 sm:h-11 sm:w-11"
+            className="absolute bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] right-4 z-20 flex h-10 w-10 sm:top-1/2 sm:bottom-auto sm:-translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-[#F2EFE8] ring-1 ring-white/15 backdrop-blur-md transition hover:bg-black/75 hover:text-white sm:right-5 sm:h-11 sm:w-11"
             title={t('Volgende', 'Next')}
             aria-label={t('Volgende', 'Next')}
           >
@@ -741,7 +741,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
         </div>
 
         {/* Bottom Filmstrip, Caption & Zoom Pill */}
-        <div className="relative z-10 flex shrink-0 flex-col items-center gap-2.5 bg-[#0D0D0C]/95 px-4 pt-2 pb-4 sm:px-14 sm:pb-5">
+        <div className="relative z-10 flex shrink-0 flex-col items-center gap-2.5 bg-[#0D0D0C]/95 px-4 pt-2 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] sm:px-14 sm:pb-5">
           {/* Callout explanation, for when the inspector is out of view */}
           {activeCallout && (
             <div

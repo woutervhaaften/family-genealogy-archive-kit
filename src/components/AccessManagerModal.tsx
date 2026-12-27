@@ -27,8 +27,8 @@ import {
   MessageSquare,
   Ban,
 } from 'lucide-react';
-import { Person } from '../types/genealogy';
-import { useArchiveConfig } from '../utils/archiveConfig';
+import { Lang, Person } from '../types/genealogy';
+import { getArchivistName, useArchiveConfig } from '../utils/archiveConfig';
 
 export type TreeScopeId = string;
 
@@ -147,35 +147,37 @@ export interface AccessManagerModalProps {
   onArchiveUpdated?: () => void | Promise<void>;
 }
 
-const CATEGORY_META: Record<string, { label: string; cls: string }> = {
-  correction: { label: 'Correctie', cls: 'bg-[#FDF4E7] text-[#8E5B1A]' },
-  new_fact: { label: 'Nieuw feit', cls: 'bg-[#EEF6F4] text-[#245748]' },
-  new_story: { label: 'Nieuw verhaal', cls: 'bg-[#F3EFF8] text-[#5B417A]' },
-  new_person: { label: 'Nieuwe persoon', cls: 'bg-[#EAF2F8] text-[#245173]' },
-  document: { label: 'Document', cls: 'bg-[#F5EFEA] text-[#7A4B31]' },
-  photo: { label: 'Foto', cls: 'bg-[#F5EFEA] text-[#7A4B31]' },
-  document_photo: { label: 'Document / Foto', cls: 'bg-[#F5EFEA] text-[#7A4B31]' },
-  other: { label: 'Overig', cls: 'bg-[#F2F0E9] text-[#5C5850]' },
+const CATEGORY_META: Record<string, { nl: string; en: string; cls: string }> = {
+  correction: { nl: 'Correctie', en: 'Correction', cls: 'bg-[#FDF4E7] text-[#8E5B1A]' },
+  new_fact: { nl: 'Nieuw feit', en: 'New fact', cls: 'bg-[#EEF6F4] text-[#245748]' },
+  new_story: { nl: 'Nieuw verhaal', en: 'New story', cls: 'bg-[#F3EFF8] text-[#5B417A]' },
+  new_person: { nl: 'Nieuwe persoon', en: 'New person', cls: 'bg-[#EAF2F8] text-[#245173]' },
+  document: { nl: 'Document', en: 'Document', cls: 'bg-[#F5EFEA] text-[#7A4B31]' },
+  photo: { nl: 'Foto', en: 'Photo', cls: 'bg-[#F5EFEA] text-[#7A4B31]' },
+  document_photo: { nl: 'Document / Foto', en: 'Document / Photo', cls: 'bg-[#F5EFEA] text-[#7A4B31]' },
+  other: { nl: 'Overig', en: 'Other', cls: 'bg-[#F2F0E9] text-[#5C5850]' },
 };
 
-const EVENT_TYPE_LABELS: Record<string, string> = {
-  login: 'Ingelogd',
-  logout: 'Uitgelogd',
-  tab_view: 'Tab geopend',
-  person_view: 'Persoon bekeken',
-  story_view: 'Verhaal gelezen',
-  artifact_view: 'Archiefstuk bekeken',
-  place_view: 'Plaats bekeken',
-  film_play: 'Film afgespeeld',
-  search: 'Gezocht',
-  archivist_chat: 'Vraag aan de archivaris',
-  archivist_voice: 'Spraak met de archivaris',
-  archivist_tts: 'Voorgelezen',
-  invite_created: 'Uitnodiging gemaakt',
-  invite_claimed: 'Uitnodiging geclaimd',
-  contribution_submitted: 'Bijdrage ingestuurd',
-  contribution_submit: 'Bijdrage ingestuurd',
-  contribution_reviewed: 'Bijdrage beoordeeld',
+const EVENT_TYPE_LABELS: Record<string, { nl: string; en: string }> = {
+  login: { nl: 'Ingelogd', en: 'Signed in' },
+  logout: { nl: 'Uitgelogd', en: 'Signed out' },
+  tab_view: { nl: 'Tab geopend', en: 'Tab opened' },
+  person_view: { nl: 'Persoon bekeken', en: 'Person viewed' },
+  story_view: { nl: 'Verhaal gelezen', en: 'Story read' },
+  artifact_view: { nl: 'Archiefstuk bekeken', en: 'Artifact viewed' },
+  place_view: { nl: 'Plaats bekeken', en: 'Place viewed' },
+  film_play: { nl: 'Film afgespeeld', en: 'Film played' },
+  search: { nl: 'Gezocht', en: 'Searched' },
+  archivist_chat: { nl: 'Vraag aan de archivaris', en: 'Question to the archivist' },
+  archivist_voice: { nl: 'Spraak met de archivaris', en: 'Voice chat with the archivist' },
+  archivist_tts: { nl: 'Voorgelezen', en: 'Read aloud' },
+  invite_created: { nl: 'Uitnodiging gemaakt', en: 'Invite created' },
+  invite_claimed: { nl: 'Uitnodiging geclaimd', en: 'Invite claimed' },
+  contribution_submitted: { nl: 'Bijdrage ingestuurd', en: 'Contribution submitted' },
+  contribution_submit: { nl: 'Bijdrage ingestuurd', en: 'Contribution submitted' },
+  contribution_reviewed: { nl: 'Bijdrage beoordeeld', en: 'Contribution reviewed' },
+  contribution_applied: { nl: 'Bijdrage toegepast', en: 'Contribution applied' },
+  admin_config_updated: { nl: 'Archiefinstellingen bijgewerkt', en: 'Archive settings updated' },
 };
 
 function initials(name: string, email: string): string {
@@ -184,11 +186,11 @@ function initials(name: string, email: string): string {
   return (parts[0] || '?').slice(0, 2).toUpperCase();
 }
 
-function formatDateTime(iso?: string | null): string {
-  if (!iso) return 'Nog niet ingelogd';
+function formatDateTime(iso: string | null | undefined, lang: Lang): string {
+  if (!iso) return lang === 'nl' ? 'Nog niet ingelogd' : 'Not signed in yet';
   try {
     const normalized = iso.includes('T') ? iso : `${iso.replace(' ', 'T')}Z`;
-    return new Date(normalized).toLocaleString('nl-NL', {
+    return new Date(normalized).toLocaleString(lang === 'nl' ? 'nl-NL' : 'en-GB', {
       day: 'numeric',
       month: 'short',
       hour: '2-digit',
@@ -199,11 +201,11 @@ function formatDateTime(iso?: string | null): string {
   }
 }
 
-function formatShortDate(iso?: string | null): string {
+function formatShortDate(iso: string | null | undefined, lang: Lang): string {
   if (!iso) return '—';
   try {
     const normalized = iso.includes('T') ? iso : `${iso.replace(' ', 'T')}Z`;
-    return new Date(normalized).toLocaleDateString('nl-NL', {
+    return new Date(normalized).toLocaleDateString(lang === 'nl' ? 'nl-NL' : 'en-GB', {
       day: 'numeric',
       month: 'short',
       year: 'numeric',
@@ -417,7 +419,13 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
   );
   const [tab, setTab] = useState<AdminTabKey>(initialTab);
   const [apiScopes, setApiScopes] = useState<TreeScopeInfo[]>([]);
-  const scopes = configTreeScopes.length === 0 && apiScopes.length > 0 ? apiScopes : configScopes;
+  // Prefer the bilingual archive config per scope when the admin API returns single-language labels.
+  const scopes = useMemo<TreeScopeInfo[]>(() => {
+    if (apiScopes.length === 0) return configScopes;
+    const configById = new Map(configScopes.map((sc) => [sc.id, sc]));
+    return apiScopes.map((sc) => configById.get(sc.id) ?? sc);
+  }, [apiScopes, configScopes]);
+  const archivistName = getArchivistName(site, lang);
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
@@ -480,6 +488,11 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
   });
   const [loadingActivity, setLoadingActivity] = useState(false);
 
+  const eventTypeLabel = (eventType: string) => {
+    const meta = EVENT_TYPE_LABELS[eventType];
+    return meta ? t(meta.nl, meta.en) : eventType;
+  };
+
   const peopleById = useMemo(() => new Map(people.map((p) => [p.id, p])), [people]);
   const scopeLabelById = useMemo(
     () => new Map(scopes.map((s) => [s.id, s.shortLabel])),
@@ -519,7 +532,7 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
     setError(null);
     try {
       const res = await fetch('/api/admin/members', { credentials: 'same-origin' });
-      if (!res.ok) throw new Error('Geen beheerrechten of sessie verlopen.');
+      if (!res.ok) throw new Error(t('Geen beheerrechten of sessie verlopen.', 'No admin rights, or your session has expired.'));
       const json = await res.json();
       setMembers(json.members || []);
       if (Array.isArray(json.treeScopes) && json.treeScopes.length > 0) {
@@ -527,26 +540,26 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
       }
       setProtectedAdmins(new Set((json.protectedAdmins || []).map((e: string) => e.toLowerCase())));
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Leden laden mislukt.');
+      setError(e instanceof Error ? e.message : t('Leden laden mislukt.', 'Could not load members.'));
     } finally {
       setLoadingMembers(false);
     }
-  }, []);
+  }, [t]);
 
   const loadInvites = useCallback(async () => {
     setLoadingInvites(true);
     setError(null);
     try {
       const res = await fetch('/api/admin/invites', { credentials: 'same-origin' });
-      if (!res.ok) throw new Error('Uitnodigingslinks laden mislukt.');
+      if (!res.ok) throw new Error(t('Uitnodigingslinks laden mislukt.', 'Could not load invite links.'));
       const json = (await res.json()) as { invites?: Record<string, unknown>[] };
       setInvites((json.invites || []).map(normalizeInvite));
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Uitnodigingen laden mislukt.');
+      setError(e instanceof Error ? e.message : t('Uitnodigingen laden mislukt.', 'Could not load invites.'));
     } finally {
       setLoadingInvites(false);
     }
-  }, []);
+  }, [t]);
 
   const loadContributions = useCallback(
     async (statusFilter = contribFilter) => {
@@ -556,7 +569,7 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
         const res = await fetch(`/api/admin/contributions?status=${encodeURIComponent(statusFilter)}`, {
           credentials: 'same-origin',
         });
-        if (!res.ok) throw new Error('Bijdragen laden mislukt.');
+        if (!res.ok) throw new Error(t('Bijdragen laden mislukt.', 'Could not load contributions.'));
         const json = (await res.json()) as {
           contributions?: Record<string, unknown>[];
           pendingCount?: number;
@@ -575,12 +588,12 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
           return next;
         });
       } catch (e: unknown) {
-        setError(e instanceof Error ? e.message : 'Bijdragen laden mislukt.');
+        setError(e instanceof Error ? e.message : t('Bijdragen laden mislukt.', 'Could not load contributions.'));
       } finally {
         setLoadingContribs(false);
       }
     },
-    [contribFilter, onPendingCountChange],
+    [contribFilter, onPendingCountChange, t],
   );
 
   const loadActivity = useCallback(async () => {
@@ -596,7 +609,7 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
       const res = await fetch(`/api/admin/activity?${params.toString()}`, {
         credentials: 'same-origin',
       });
-      if (!res.ok) throw new Error('Activiteitsoverzicht laden mislukt.');
+      if (!res.ok) throw new Error(t('Activiteitsoverzicht laden mislukt.', 'Could not load the activity overview.'));
       const json = (await res.json()) as {
         events?: Record<string, unknown>[];
         summary?: Record<string, unknown>;
@@ -604,11 +617,11 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
       setActivityEvents((json.events || []).map(normalizeActivityEvent));
       setActivitySummary(normalizeActivitySummary(json.summary));
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Activiteit laden mislukt.');
+      setError(e instanceof Error ? e.message : t('Activiteit laden mislukt.', 'Could not load activity.'));
     } finally {
       setLoadingActivity(false);
     }
-  }, [activityDays, activityUser, activityType]);
+  }, [activityDays, activityUser, activityType, t]);
 
   // Initial load: members + pending count for badge
   useEffect(() => {
@@ -627,7 +640,7 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
     const nextTrees = patch.allowedTrees ?? member.allowedTrees;
     const nextRole = patch.role ?? member.role;
     if (nextRole === 'member' && nextTrees.length === 0) {
-      setError('Een familielid moet minstens één stamboom kunnen zien.');
+      setError(t('Een familielid moet minstens één stamboom kunnen zien.', 'A family member must be able to see at least one family tree.'));
       return;
     }
     setError(null);
@@ -648,11 +661,11 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Opslaan mislukt.');
+      if (!res.ok) throw new Error(json.error || t('Opslaan mislukt.', 'Saving failed.'));
       setMembers((prev) => prev.map((m) => (m.email === member.email ? json.member : m)));
-      flash(`Rechten bijgewerkt voor ${member.name}`);
+      flash(t(`Rechten bijgewerkt voor ${member.name}`, `Permissions updated for ${member.name}`));
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Opslaan mislukt.');
+      setError(e instanceof Error ? e.message : t('Opslaan mislukt.', 'Saving failed.'));
     } finally {
       setSavingEmail(null);
     }
@@ -670,17 +683,17 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
     e.preventDefault();
     const email = newEmail.trim().toLowerCase();
     if (!email || !email.includes('@')) {
-      setError('Vul een geldig e-mailadres in.');
+      setError(t('Vul een geldig e-mailadres in.', 'Enter a valid email address.'));
       return;
     }
     if (newRole === 'member' && newTrees.length === 0) {
-      setError('Kies minstens één stamboom voor dit familielid.');
+      setError(t('Kies minstens één stamboom voor dit familielid.', 'Choose at least one family tree for this family member.'));
       return;
     }
     setAddingMember(true);
     setError(null);
     try {
-      const firstName = (newName.trim() || email.split('@')[0] || 'Familie').split(/\s+/)[0];
+      const firstName = (newName.trim() || email.split('@')[0] || t('Familie', 'Family')).split(/\s+/)[0];
       const res = await fetch('/api/admin/members', {
         method: 'POST',
         credentials: 'same-origin',
@@ -688,14 +701,14 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
         body: JSON.stringify({
           email,
           name: newName.trim() || firstName,
-          greeting: newGreeting.trim() || `Hoi ${firstName}`,
-          relation: newRelation.trim() || 'Familie',
+          greeting: newGreeting.trim() || t(`Hoi ${firstName}`, `Hi ${firstName}`),
+          relation: newRelation.trim() || t('Familie', 'Family'),
           role: newRole,
           allowedTrees: newRole === 'admin' ? scopes.map((s) => s.id) : newTrees,
         }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Toevoegen mislukt.');
+      if (!res.ok) throw new Error(json.error || t('Toevoegen mislukt.', 'Adding the member failed.'));
       setNewEmail('');
       setNewName('');
       setNewGreeting('');
@@ -703,16 +716,16 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
       setNewRole('member');
       setNewTrees(scopes[0] ? [scopes[0].id] : []);
       await loadMembers();
-      flash(`${json.member.name} toegevoegd`);
+      flash(t(`${json.member.name} toegevoegd`, `${json.member.name} added`));
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Toevoegen mislukt.');
+      setError(e instanceof Error ? e.message : t('Toevoegen mislukt.', 'Adding the member failed.'));
     } finally {
       setAddingMember(false);
     }
   };
 
   const handleDeleteMember = async (member: ManagedMember) => {
-    if (!window.confirm(`Toegang van ${member.name} (${member.email}) intrekken?`)) return;
+    if (!window.confirm(t(`Toegang van ${member.name} (${member.email}) intrekken?`, `Revoke access for ${member.name} (${member.email})?`))) return;
     setSavingEmail(member.email);
     setError(null);
     try {
@@ -721,11 +734,11 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
         credentials: 'same-origin',
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Verwijderen mislukt.');
+      if (!res.ok) throw new Error(json.error || t('Verwijderen mislukt.', 'Removing access failed.'));
       setMembers((prev) => prev.filter((m) => m.email !== member.email));
-      flash(`Toegang van ${member.name} ingetrokken`);
+      flash(t(`Toegang van ${member.name} ingetrokken`, `Access revoked for ${member.name}`));
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Verwijderen mislukt.');
+      setError(e instanceof Error ? e.message : t('Verwijderen mislukt.', 'Removing access failed.'));
     } finally {
       setSavingEmail(null);
     }
@@ -734,7 +747,10 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
   const handleSendEmailInvite = async (member: ManagedMember) => {
     if (
       !window.confirm(
-        `Persoonlijke uitnodigingsmail sturen naar ${member.name} (${member.email}) met directe inloglink?`,
+        t(
+          `Persoonlijke uitnodigingsmail sturen naar ${member.name} (${member.email}) met directe inloglink?`,
+          `Send a personal invitation email with a direct sign-in link to ${member.name} (${member.email})?`,
+        ),
       )
     ) {
       return;
@@ -749,10 +765,10 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
         body: JSON.stringify({ email: member.email, mode: 'invite' }),
       });
       const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Versturen mislukt.');
-      flash(`Persoonlijke uitnodiging verstuurd naar ${member.email}`);
+      if (!res.ok) throw new Error(json.error || t('Versturen mislukt.', 'Sending failed.'));
+      flash(t(`Persoonlijke uitnodiging verstuurd naar ${member.email}`, `Personal invitation sent to ${member.email}`));
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Versturen mislukt.');
+      setError(e instanceof Error ? e.message : t('Versturen mislukt.', 'Sending failed.'));
     } finally {
       setSavingEmail(null);
     }
@@ -763,12 +779,12 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
     e.preventDefault();
     const cleanedName = inviteName.trim();
     if (!cleanedName) {
-      setError('Vul de naam in van het familielid dat je wilt uitnodigen.');
+      setError(t('Vul de naam in van het familielid dat je wilt uitnodigen.', 'Enter the name of the family member you want to invite.'));
       return;
     }
     const chosenTrees = inviteRole === 'admin' ? scopes.map((s) => s.id) : inviteTrees;
     if (chosenTrees.length === 0) {
-      setError('Kies minstens één toegestane familietak.');
+      setError(t('Kies minstens één toegestane familietak.', 'Choose at least one permitted family branch.'));
       return;
     }
 
@@ -795,15 +811,18 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
         error?: string;
       };
       if (!res.ok || !json.invite) {
-        throw new Error(json.error || 'Uitnodigingslink maken mislukt.');
+        throw new Error(json.error || t('Uitnodigingslink maken mislukt.', 'Could not create the invite link.'));
       }
       const inv = json.invite;
       const url = String(inv.url || '');
-      const archiveName = site.titleNl || 'ons familiearchief';
+      const archiveName = t(site.titleNl || 'ons familiearchief', site.titleEn || 'our family archive');
       const whatsappUrl =
         String(inv.whatsappUrl || '') ||
         `https://wa.me/?text=${encodeURIComponent(
-          `Hoi ${cleanedName}, ik heb je persoonlijk uitgenodigd voor ${archiveName}! Open deze link om direct toegang te krijgen: ${url}`,
+          t(
+            `Hoi ${cleanedName}, ik heb je persoonlijk uitgenodigd voor ${archiveName}! Open deze link om direct toegang te krijgen: ${url}`,
+            `Hi ${cleanedName}, I have personally invited you to ${archiveName}! Open this link to get direct access: ${url}`,
+          ),
         )}`;
       setCreatedBanner({
         id: String(inv.id || ''),
@@ -820,16 +839,16 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
       setInviteRootId('');
       setInviteRootQuery('');
       await loadInvites();
-      flash(`Persoonlijke WhatsApp-link aangemaakt voor ${cleanedName}`);
+      flash(t(`Persoonlijke WhatsApp-link aangemaakt voor ${cleanedName}`, `Personal WhatsApp link created for ${cleanedName}`));
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Aanmaken mislukt.');
+      setError(e instanceof Error ? e.message : t('Aanmaken mislukt.', 'Creating the invite failed.'));
     } finally {
       setCreatingInvite(false);
     }
   };
 
   const handleRevokeInvite = async (inv: InviteRecord) => {
-    if (!window.confirm(`Uitnodigingslink voor ${inv.inviteeName} intrekken?`)) return;
+    if (!window.confirm(t(`Uitnodigingslink voor ${inv.inviteeName} intrekken?`, `Revoke the invite link for ${inv.inviteeName}?`))) return;
     setRevokingId(inv.id);
     setError(null);
     try {
@@ -839,12 +858,12 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
       });
       if (!res.ok) {
         const json = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(json.error || 'Intrekken mislukt.');
+        throw new Error(json.error || t('Intrekken mislukt.', 'Revoking failed.'));
       }
       await loadInvites();
-      flash(`Link voor ${inv.inviteeName} ingetrokken`);
+      flash(t(`Link voor ${inv.inviteeName} ingetrokken`, `Link for ${inv.inviteeName} revoked`));
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Intrekken mislukt.');
+      setError(e instanceof Error ? e.message : t('Intrekken mislukt.', 'Revoking failed.'));
     } finally {
       setRevokingId(null);
     }
@@ -854,10 +873,10 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
     try {
       await navigator.clipboard.writeText(url);
       setCopiedUrl(true);
-      flash('Uitnodigingslink gekopieerd naar klembord');
+      flash(t('Uitnodigingslink gekopieerd naar klembord', 'Invite link copied to clipboard'));
       setTimeout(() => setCopiedUrl(false), 2400);
     } catch {
-      setError('Kopiëren naar klembord mislukt.');
+      setError(t('Kopiëren naar klembord mislukt.', 'Copying to clipboard failed.'));
     }
   };
 
@@ -885,7 +904,7 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
         appliedResult?: AppliedPatchResult;
         error?: string;
       };
-      if (!res.ok) throw new Error(json.error || 'Bijwerken mislukt.');
+      if (!res.ok) throw new Error(json.error || t('Bijwerken mislukt.', 'Updating failed.'));
       await loadContributions(contribFilter);
 
       if (options?.applyNow || json.appliedResult?.applied) {
@@ -893,20 +912,28 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
       }
 
       if (json.appliedResult?.detail) {
-        flash(json.appliedResult.detail, 5400);
+        flash(
+          t(
+            json.appliedResult.detail,
+            json.appliedResult.applied
+              ? `Contribution “${item.title}” applied to the archive`
+              : `Not applied automatically: ${json.appliedResult.detail}`,
+          ),
+          5400,
+        );
       } else {
         const statusLabel =
           status === 'approved'
-            ? 'goedgekeurd'
+            ? t('goedgekeurd', 'approved')
             : status === 'applied'
-              ? 'gemarkeerd als verwerkt'
+              ? t('gemarkeerd als verwerkt', 'marked as processed')
               : status === 'rejected'
-                ? 'afgewezen'
-                : 'heropend';
-        flash(`Bijdrage “${item.title}” ${statusLabel}`);
+                ? t('afgewezen', 'rejected')
+                : t('heropend', 'reopened');
+        flash(t(`Bijdrage “${item.title}” ${statusLabel}`, `Contribution “${item.title}” ${statusLabel}`));
       }
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : 'Bijwerken mislukt.');
+      setError(e instanceof Error ? e.message : t('Bijwerken mislukt.', 'Updating failed.'));
     } finally {
       setReviewingId(null);
     }
@@ -931,10 +958,10 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
     try {
       await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
       setCopiedJsonId(item.id);
-      flash('JSON gekopieerd voor verwerking in het archief');
+      flash(t('JSON gekopieerd voor verwerking in het archief', 'JSON copied for processing in the archive'));
       setTimeout(() => setCopiedJsonId((cur) => (cur === item.id ? null : cur)), 2200);
     } catch {
-      setError('JSON kopiëren mislukt.');
+      setError(t('JSON kopiëren mislukt.', 'Copying the JSON failed.'));
     }
   };
 
@@ -962,6 +989,9 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('Rechten & familiebeheer', 'Access & family management')}
         className="pill-shadow flex max-h-[93dvh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-[#FAF9F5]"
         onClick={(e) => e.stopPropagation()}
       >
@@ -973,10 +1003,13 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
             </div>
             <div className="min-w-0">
               <h2 className="font-serif-editorial text-xl leading-tight text-[#1C1A17] sm:text-2xl">
-                Rechten &amp; familiebeheer
+                {t('Rechten & familiebeheer', 'Access & family management')}
               </h2>
-              <p className="text-xs text-[#6B665D]">
-                Ledenrechten, WhatsApp-uitnodigingen, binnengekomen familiesuggesties en gebruiksstatistieken
+              <p className="text-[12px] text-[#6B665D]">
+                {t(
+                  'Ledenrechten, WhatsApp-uitnodigingen, binnengekomen familiesuggesties en gebruiksstatistieken',
+                  'Member permissions, WhatsApp invitations, incoming family suggestions, and usage statistics',
+                )}
               </p>
             </div>
           </div>
@@ -984,42 +1017,47 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
             type="button"
             onClick={onClose}
             className="-mr-1.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#6B665D] transition hover:bg-[#F2F0E9] hover:text-[#1C1A17]"
-            aria-label="Sluiten"
+            aria-label={t('Sluiten', 'Close')}
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* 4 Navigation Tabs & Toast */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ECE8DF] bg-white/90 px-4 py-2.5 sm:px-6">
-          <div className="no-scrollbar flex max-w-full gap-1.5 overflow-x-auto">
+        {/* 4 Navigation Tabs & Toast — compact single-row fit at 360px */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ECE8DF] bg-white/90 px-3 py-2 sm:px-6 sm:py-2.5">
+          <div className="no-scrollbar flex w-full sm:w-auto max-w-full gap-1 sm:gap-1.5 overflow-x-auto">
             <button
               type="button"
               onClick={() => setTab('members')}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition ${
+              className={`inline-flex max-sm:min-h-10 shrink-0 items-center gap-1.5 rounded-full px-2 sm:px-3.5 py-1.5 text-[12px] font-medium whitespace-nowrap transition ${
                 tab === 'members'
                   ? 'bg-[#1C1A17] text-[#FAF9F5]'
                   : 'text-[#5C5850] hover:bg-[#F2F0E9]'
               }`}
             >
-              <Users className="h-3.5 w-3.5" />
-              Leden ({members.length})
+              <Users className="hidden sm:inline h-3.5 w-3.5" />
+              <span>
+                {t('Leden', 'Members')} ({members.length})
+              </span>
             </button>
 
             <button
               type="button"
               onClick={() => setTab('invites')}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition ${
+              className={`inline-flex max-sm:min-h-10 shrink-0 items-center gap-1.5 rounded-full px-2 sm:px-3.5 py-1.5 text-[12px] font-medium whitespace-nowrap transition ${
                 tab === 'invites'
                   ? 'bg-[#1C1A17] text-[#FAF9F5]'
                   : 'text-[#5C5850] hover:bg-[#F2F0E9]'
               }`}
             >
-              <Link2 className="h-3.5 w-3.5" />
-              WhatsApp Uitnodigingen
+              <Link2 className="hidden sm:inline h-3.5 w-3.5" />
+              <span className="sm:hidden">{t('Uitnodigen', 'Invites')}</span>
+              <span className="hidden sm:inline">
+                {t('WhatsApp Uitnodigingen', 'WhatsApp Invites')}
+              </span>
               {activeInvitesCount > 0 && (
                 <span
-                  className={`rounded-full px-1.5 py-0.2 text-[10px] font-semibold ${
+                  className={`rounded-full px-1.5 py-0.2 text-[11px] font-semibold ${
                     tab === 'invites' ? 'bg-white/20 text-white' : 'bg-[#EFF6F4] text-[#245748]'
                   }`}
                 >
@@ -1031,16 +1069,19 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
             <button
               type="button"
               onClick={() => setTab('contributions')}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition ${
+              className={`inline-flex max-sm:min-h-10 shrink-0 items-center gap-1.5 rounded-full px-2 sm:px-3.5 py-1.5 text-[12px] font-medium whitespace-nowrap transition ${
                 tab === 'contributions'
                   ? 'bg-[#1C1A17] text-[#FAF9F5]'
                   : 'text-[#5C5850] hover:bg-[#F2F0E9]'
               }`}
             >
-              <Inbox className="h-3.5 w-3.5" />
-              Suggesties &amp; Bijdragen
+              <Inbox className="hidden sm:inline h-3.5 w-3.5" />
+              <span className="sm:hidden">{t('Suggesties', 'Inbox')}</span>
+              <span className="hidden sm:inline">
+                {t('Suggesties & Bijdragen', 'Suggestions & Inbox')}
+              </span>
               {pendingCount > 0 && (
-                <span className="rounded-full bg-[#B5543A] px-1.5 py-0.2 text-[10px] font-semibold text-white">
+                <span className="rounded-full bg-[#B5543A] px-1.5 py-0.2 text-[11px] font-semibold text-white">
                   {pendingCount}
                 </span>
               )}
@@ -1049,14 +1090,17 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
             <button
               type="button"
               onClick={() => setTab('activity')}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition ${
+              className={`inline-flex max-sm:min-h-10 shrink-0 items-center gap-1.5 rounded-full px-2 sm:px-3.5 py-1.5 text-[12px] font-medium whitespace-nowrap transition ${
                 tab === 'activity'
                   ? 'bg-[#1C1A17] text-[#FAF9F5]'
                   : 'text-[#5C5850] hover:bg-[#F2F0E9]'
               }`}
             >
-              <Activity className="h-3.5 w-3.5" />
-              Activiteit &amp; Gebruik
+              <Activity className="hidden sm:inline h-3.5 w-3.5" />
+              <span className="sm:hidden">{t('Activiteit', 'Activity')}</span>
+              <span className="hidden sm:inline">
+                {t('Activiteit & Gebruik', 'Activity & Usage')}
+              </span>
             </button>
           </div>
 
@@ -1064,7 +1108,7 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
             <div
               role="status"
               title={toast}
-              className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full bg-[#EFF7F4] px-3 py-1 text-xs font-medium text-[#245748]"
+              className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full bg-[#EFF7F4] px-3 py-1 text-[12px] font-medium text-[#245748]"
             >
               <Check className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{toast}</span>
@@ -1073,7 +1117,7 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
         </div>
 
         {error && (
-          <div className="mx-4 mt-3 flex items-center justify-between gap-2 rounded-xl border border-[#F0D2CB] bg-[#FDF3F1] px-4 py-2.5 text-xs text-[#8A3A2B] sm:mx-6">
+          <div className="mx-4 mt-3 flex items-center justify-between gap-2 rounded-xl border border-[#F0D2CB] bg-[#FDF3F1] px-4 py-2.5 text-[12px] text-[#8A3A2B] sm:mx-6">
             <div className="flex min-w-0 items-center gap-2">
               <AlertCircle className="h-4 w-4 shrink-0" />
               <span className="min-w-0 break-words">{error}</span>
@@ -1081,8 +1125,8 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
             <button
               type="button"
               onClick={() => setError(null)}
-              className="shrink-0 rounded-full p-1 hover:bg-[#F6E2DD]"
-              aria-label="Foutmelding sluiten"
+              className="shrink-0 rounded-full p-1 hover:bg-[#F6E2DD] max-sm:flex max-sm:h-10 max-sm:w-10 max-sm:items-center max-sm:justify-center max-sm:-my-1.5 max-sm:-mr-2"
+              aria-label={t('Foutmelding sluiten', 'Dismiss error')}
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -1096,9 +1140,9 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
           {/* ============================================================ */}
           {tab === 'members' && (
             loadingMembers ? (
-              <div className="flex items-center justify-center py-16 text-xs text-[#7B756A]">
+              <div className="flex items-center justify-center py-16 text-[12px] text-[#7B756A]">
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                Familieleden laden…
+                {t('Familieleden laden…', 'Loading family members…')}
               </div>
             ) : (
               <div className="space-y-6">
@@ -1107,17 +1151,17 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                   className="rounded-2xl border border-[#E6E2D8] bg-white p-4 shadow-2xs"
                 >
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-[#1C1A17]">
+                    <div className="flex items-center gap-2 text-[12px] font-semibold text-[#1C1A17]">
                       <UserPlus className="h-4 w-4 text-[#2E6254]" />
-                      Direct familielid toevoegen op e-mailadres
+                      {t('Direct familielid toevoegen op e-mailadres', 'Add a family member directly by email address')}
                     </div>
                     <button
                       type="button"
                       onClick={() => setTab('invites')}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#265D5A] hover:underline"
+                      className="max-sm:min-h-10 inline-flex items-center gap-1 text-[11px] font-medium text-[#265D5A] hover:underline"
                     >
                       <MessageCircle className="h-3 w-3" />
-                      Geen e-mail? Maak een WhatsApp-link →
+                      {t('Geen e-mail? Maak een WhatsApp-link →', 'No email? Create a WhatsApp link →')}
                     </button>
                   </div>
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-[1.2fr_1fr_1.1fr_1.5fr]">
@@ -1126,38 +1170,38 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                       required
                       value={newEmail}
                       onChange={(e) => setNewEmail(e.target.value)}
-                      placeholder={t('naam@voorbeeld.nl', 'name@example.com')}
-                      className="min-w-0 rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-3 py-2 text-base text-ellipsis text-[#1C1A17] focus:border-[#1C1A17] focus:bg-white focus:outline-none sm:text-xs"
+                      placeholder={t('E-mailadres (Gmail of anders)', 'Email address (Gmail or other)')}
+                      className="min-w-0 rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-3 py-2 text-base text-ellipsis text-[#1C1A17] focus:border-[#1C1A17] focus:bg-white focus:outline-none sm:text-[12px]"
                     />
                     <input
                       type="text"
                       value={newName}
                       onChange={(e) => setNewName(e.target.value)}
-                      placeholder="Volledige naam"
-                      className="min-w-0 rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-3 py-2 text-base text-ellipsis text-[#1C1A17] focus:border-[#1C1A17] focus:bg-white focus:outline-none sm:text-xs"
+                      placeholder={t('Volledige naam', 'Full name')}
+                      className="min-w-0 rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-3 py-2 text-base text-ellipsis text-[#1C1A17] focus:border-[#1C1A17] focus:bg-white focus:outline-none sm:text-[12px]"
                     />
                     <input
                       type="text"
                       value={newGreeting}
                       onChange={(e) => setNewGreeting(e.target.value)}
-                      placeholder="Persoonlijke aanhef"
-                      className="min-w-0 rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-3 py-2 text-base text-ellipsis text-[#1C1A17] focus:border-[#1C1A17] focus:bg-white focus:outline-none sm:text-xs"
+                      placeholder={t('Aanhef (bijv. Hoi Oom Jan)', 'Greeting (e.g. Hi Uncle Jan)')}
+                      className="min-w-0 rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-3 py-2 text-base text-ellipsis text-[#1C1A17] focus:border-[#1C1A17] focus:bg-white focus:outline-none sm:text-[12px]"
                     />
                     <div className="flex gap-2">
                       <input
                         type="text"
                         value={newRelation}
                         onChange={(e) => setNewRelation(e.target.value)}
-                        placeholder="Relatie (Vader, Nicht…)"
-                        className="min-w-0 flex-1 rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-3 py-2 text-base text-ellipsis text-[#1C1A17] focus:border-[#1C1A17] focus:bg-white focus:outline-none sm:text-xs"
+                        placeholder={t('Relatie (Vader, Nicht…)', 'Relation (Father, Niece…)')}
+                        className="min-w-0 flex-1 rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-3 py-2 text-base text-ellipsis text-[#1C1A17] focus:border-[#1C1A17] focus:bg-white focus:outline-none sm:text-[12px]"
                       />
                       <select
                         value={newRole}
                         onChange={(e) => setNewRole(e.target.value as 'member' | 'admin')}
-                        className="shrink-0 rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-2.5 py-2 text-base text-[#1C1A17] focus:border-[#1C1A17] focus:outline-none sm:text-xs"
+                        className="shrink-0 rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-2.5 py-2 text-base text-[#1C1A17] focus:border-[#1C1A17] focus:outline-none sm:text-[12px]"
                       >
-                        <option value="member">Familielid</option>
-                        <option value="admin">Beheerder</option>
+                        <option value="member">{t('Familielid', 'Family member')}</option>
+                        <option value="admin">{t('Beheerder', 'Admin')}</option>
                       </select>
                     </div>
                   </div>
@@ -1165,14 +1209,14 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                   <div className="mt-3 flex flex-col gap-3 border-t border-[#F0ECE3] pt-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
                     <div className="flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
                       <span className="w-full text-[11px] font-medium text-[#6B665D] sm:w-auto">
-                        Zichtbare stambomen:
+                        {t('Zichtbare stambomen:', 'Visible family trees:')}
                       </span>
                       {scopes.map((sc) => {
                         const checked = newRole === 'admin' || newTrees.includes(sc.id);
                         return (
                           <label
                             key={sc.id}
-                            className={`relative inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-medium whitespace-nowrap transition sm:px-2.5 sm:py-1 ${
+                            className={`max-sm:min-h-10 relative inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-medium whitespace-nowrap transition sm:px-2.5 sm:py-1 ${
                               checked
                                 ? 'border-[#1C1A17] bg-[#1C1A17] text-[#FAF9F5]'
                                 : 'border-[#DDD8CE] bg-[#FAF9F5] text-[#5C5850] hover:border-[#ABA599]'
@@ -1200,14 +1244,14 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                     <button
                       type="submit"
                       disabled={addingMember}
-                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-full bg-[#1C1A17] px-4 py-2 text-xs font-medium whitespace-nowrap text-[#FAF9F5] transition hover:bg-[#332F2A] disabled:opacity-50 sm:w-auto"
+                      className="max-sm:min-h-10 inline-flex w-full items-center justify-center gap-1.5 rounded-full bg-[#1C1A17] px-4 py-2 text-[12px] font-medium whitespace-nowrap text-[#FAF9F5] transition hover:bg-[#332F2A] disabled:opacity-50 sm:w-auto"
                     >
                       {addingMember ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
                         <UserPlus className="h-3.5 w-3.5" />
                       )}
-                      Toevoegen
+                      {t('Toevoegen', 'Add')}
                     </button>
                   </div>
                 </form>
@@ -1234,23 +1278,25 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                                 className="h-9 w-9 shrink-0 rounded-full border border-[#E6E1D6] object-cover"
                               />
                             ) : (
-                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#E6E1D6] bg-[#F4F1EA] text-xs font-semibold text-[#5C5850]">
+                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#E6E1D6] bg-[#F4F1EA] text-[12px] font-semibold text-[#5C5850]">
                                 {initials(m.name, m.email)}
                               </div>
                             )}
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                <span className="max-w-full truncate text-sm font-semibold text-[#1C1A17]">
+                                <span className="max-w-full truncate text-[14px] font-semibold text-[#1C1A17]">
                                   {m.name}
                                 </span>
                                 <span
-                                  className={`max-w-full truncate rounded-full px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap ${
+                                  className={`max-w-full truncate rounded-full px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap ${
                                     m.role === 'admin'
                                       ? 'bg-[#1C1A17] text-[#FAF9F5]'
                                       : 'bg-[#F2F0E9] text-[#5C5850]'
                                   }`}
                                 >
-                                  {m.role === 'admin' ? 'Beheerder' : m.relation || 'Familielid'}
+                                  {m.role === 'admin'
+                                    ? t('Beheerder', 'Admin')
+                                    : m.relation || t('Familielid', 'Family member')}
                                 </span>
                                 {m.greeting && (
                                   <span className="max-w-full truncate text-[11px] text-[#8C867B]">
@@ -1261,7 +1307,7 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                               <div className="mt-0.5 flex flex-col text-[11px] text-[#6B665D] sm:flex-row sm:items-center sm:gap-2">
                                 <span className="truncate">{m.email}</span>
                                 <span className="hidden sm:inline">·</span>
-                                <span className="shrink-0">{formatDateTime(m.lastLoginAt)}</span>
+                                <span className="shrink-0">{formatDateTime(m.lastLoginAt, lang)}</span>
                               </div>
                             </div>
                           </div>
@@ -1280,30 +1326,30 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                                         : m.allowedTrees,
                                   })
                                 }
-                                className="h-9 min-w-0 flex-1 rounded-full border border-[#E2DDD2] bg-[#FAF9F5] px-2.5 text-xs text-[#4C4840] sm:h-7 sm:flex-none sm:text-[11px]"
+                                className="h-10 min-w-0 flex-1 rounded-full border border-[#E2DDD2] bg-[#FAF9F5] px-2.5 text-[12px] text-[#4C4840] sm:h-7 sm:flex-none sm:text-[11px]"
                               >
-                                <option value="member">Familielid</option>
-                                <option value="admin">Beheerder</option>
+                                <option value="member">{t('Familielid', 'Family member')}</option>
+                                <option value="admin">{t('Beheerder', 'Admin')}</option>
                               </select>
                             )}
                             <button
                               type="button"
                               disabled={busy}
                               onClick={() => handleSendEmailInvite(m)}
-                              title="Stuur persoonlijke uitnodigingsmail"
-                              className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-full border border-[#E2DDD2] bg-white px-2.5 text-xs font-medium whitespace-nowrap text-[#4C4840] transition hover:bg-[#FAF9F5] hover:text-[#1C1A17] disabled:opacity-50 sm:h-7 sm:flex-none sm:gap-1 sm:text-[11px]"
+                              title={t('Stuur persoonlijke uitnodigingsmail', 'Send personal invitation email')}
+                              className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-full border border-[#E2DDD2] bg-white px-2.5 text-[12px] font-medium whitespace-nowrap text-[#4C4840] transition hover:bg-[#FAF9F5] hover:text-[#1C1A17] disabled:opacity-50 sm:h-7 sm:flex-none sm:gap-1 sm:text-[11px]"
                             >
                               <Mail className="h-3 w-3" />
-                              Mail uitnodiging
+                              {t('Mail uitnodiging', 'Email invite')}
                             </button>
                             {!isProtected && !isSelf && (
                               <button
                                 type="button"
                                 disabled={busy}
                                 onClick={() => handleDeleteMember(m)}
-                                title="Toegang intrekken"
-                                aria-label={`Toegang van ${m.name} intrekken`}
-                                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#8C867B] transition hover:bg-[#FDF3F1] hover:text-[#8A3A2B] disabled:opacity-50 sm:h-7 sm:w-7"
+                                title={t('Toegang intrekken', 'Revoke access')}
+                                aria-label={t(`Toegang van ${m.name} intrekken`, `Revoke access for ${m.name}`)}
+                                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#8C867B] transition hover:bg-[#FDF3F1] hover:text-[#8A3A2B] disabled:opacity-50 sm:h-7 sm:w-7"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
@@ -1312,8 +1358,8 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                         </div>
 
                         <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-[#F4F1EA] pt-2.5 sm:gap-2">
-                          <span className="w-full text-[10.5px] font-medium text-[#8C867B] sm:w-auto">
-                            Mag zien:
+                          <span className="w-full text-[11px] font-medium text-[#8C867B] sm:w-auto">
+                            {t('Mag zien:', 'Can view:')}
                           </span>
                           {scopes.map((sc) => {
                             const enabled = m.allowedTrees.includes(sc.id);
@@ -1325,7 +1371,7 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                                 onClick={() => toggleTreeForMember(m, sc.id)}
                                 title={sc.description}
                                 aria-pressed={enabled}
-                                className={`inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition sm:gap-1 sm:py-1 ${
+                                className={`max-sm:min-h-10 inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium whitespace-nowrap transition sm:gap-1 sm:py-1 ${
                                   enabled
                                     ? 'border-[#2E6254]/30 bg-[#EFF7F4] text-[#245748]'
                                     : 'border-[#E6E2D8] bg-[#FAF9F5] text-[#9A9488] hover:border-[#CFC8BA] hover:text-[#4C4840]'
@@ -1361,21 +1407,27 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
               {createdBanner && (
                 <div className="rounded-2xl border border-[#BBD8CD] bg-[#EFF7F4] p-4 shadow-2xs">
                   <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-[#1E5242]">
+                    <div className="flex items-center gap-2 text-[12px] font-semibold text-[#1E5242]">
                       <Sparkles className="h-4 w-4 shrink-0" />
-                      <span>Persoonlijke uitnodigingslink klaar voor {createdBanner.inviteeName}!</span>
+                      <span>
+                        {t('Persoonlijke uitnodigingslink klaar voor', 'Personal invite link ready for')}{' '}
+                        {createdBanner.inviteeName}!
+                      </span>
                     </div>
                     <button
                       type="button"
                       onClick={() => setCreatedBanner(null)}
-                      className="rounded-full p-1 text-[#4E7A6C] hover:bg-white/60"
-                      aria-label="Sluiten"
+                      className="shrink-0 rounded-full p-1 text-[#4E7A6C] hover:bg-white/60 max-sm:flex max-sm:h-10 max-sm:w-10 max-sm:items-center max-sm:justify-center max-sm:-mt-2 max-sm:-mr-2"
+                      aria-label={t('Sluiten', 'Close')}
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
                   </div>
                   <p className="mt-1 text-[11px] text-[#356355]">
-                    Stuur deze eenmalige link via WhatsApp. {createdBanner.inviteeName} kiest zelf e-mailcode of Google — daarna staat de juiste stamboom direct open.
+                    {t(
+                      `Stuur deze eenmalige link via WhatsApp. ${createdBanner.inviteeName} kiest zelf e-mailcode of Google — daarna staat de juiste stamboom direct open.`,
+                      `Send this one-time link via WhatsApp. ${createdBanner.inviteeName} chooses email code or Google — after that the right family tree opens straight away.`,
+                    )}
                   </p>
                   <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
                     <code className="min-w-0 flex-1 truncate rounded-xl border border-[#CBE0D8] bg-white px-3 py-2 font-mono text-[11px] text-[#1C1A17]">
@@ -1385,16 +1437,16 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                       <button
                         type="button"
                         onClick={() => copyInviteUrl(createdBanner.url)}
-                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full border border-[#245748]/25 bg-white px-3.5 py-2 text-xs font-semibold text-[#1F514C] transition hover:bg-[#FAF9F5] sm:flex-none"
+                        className="max-sm:min-h-10 inline-flex flex-1 items-center justify-center gap-1.5 rounded-full border border-[#245748]/25 bg-white px-3.5 py-2 text-[12px] font-semibold text-[#1F514C] transition hover:bg-[#FAF9F5] sm:flex-none"
                       >
                         {copiedUrl ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                        {copiedUrl ? 'Gekopieerd' : 'Kopieer link'}
+                        {copiedUrl ? t('Gekopieerd', 'Copied') : t('Kopieer link', 'Copy link')}
                       </button>
                       <a
                         href={createdBanner.whatsappUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[#1E6B47] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#165336] sm:flex-none"
+                        className="max-sm:min-h-10 inline-flex flex-1 items-center justify-center gap-1.5 rounded-full bg-[#1E6B47] px-4 py-2 text-[12px] font-semibold text-white transition hover:bg-[#165336] sm:flex-none"
                       >
                         <MessageCircle className="h-3.5 w-3.5" />
                         Open in WhatsApp
@@ -1408,47 +1460,47 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                 onSubmit={handleCreateInvite}
                 className="rounded-2xl border border-[#E6E2D8] bg-white p-4 shadow-2xs"
               >
-                <div className="mb-3 flex items-center gap-2 text-xs font-semibold text-[#1C1A17]">
+                <div className="mb-3 flex items-center gap-2 text-[12px] font-semibold text-[#1C1A17]">
                   <Link2 className="h-4 w-4 text-[#265D5A]" />
-                  Nieuwe persoonlijke WhatsApp-uitnodigingslink maken (geen e-mailadres nodig!)
+                  {t('Nieuwe persoonlijke WhatsApp-uitnodigingslink maken (geen e-mailadres nodig!)', 'Create a new personal WhatsApp invite link (no email address needed!)')}
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   <div>
                     <label className="mb-1 block text-[11px] font-medium text-[#6B665D]">
-                      Naam *
+                      {t('Naam *', 'Name *')}
                     </label>
                     <input
                       type="text"
                       required
                       value={inviteName}
                       onChange={(e) => setInviteName(e.target.value)}
-                      placeholder="Naam van de ontvanger"
-                      className="w-full rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-3 py-2 text-base text-[#1C1A17] focus:border-[#265D5A] focus:bg-white focus:outline-none sm:text-xs"
+                      placeholder={t('Bijv. Tante Anne / Oom Jan', 'E.g. Aunt Anne / Uncle Jan')}
+                      className="w-full rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-3 py-2 text-base text-[#1C1A17] focus:border-[#265D5A] focus:bg-white focus:outline-none sm:text-[12px]"
                     />
                   </div>
                   <div>
                     <label className="mb-1 block text-[11px] font-medium text-[#6B665D]">
-                      Relatie (optioneel)
+                      {t('Relatie (optioneel)', 'Relation (optional)')}
                     </label>
                     <input
                       type="text"
                       value={inviteRelation}
                       onChange={(e) => setInviteRelation(e.target.value)}
-                      placeholder="Bijv. Tante, Moeder, Neef"
-                      className="w-full rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-3 py-2 text-base text-[#1C1A17] focus:border-[#265D5A] focus:bg-white focus:outline-none sm:text-xs"
+                      placeholder={t('Bijv. Tante, Moeder, Neef', 'E.g. Aunt, Mother, Cousin')}
+                      className="w-full rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-3 py-2 text-base text-[#1C1A17] focus:border-[#265D5A] focus:bg-white focus:outline-none sm:text-[12px]"
                     />
                   </div>
                   <div className="sm:col-span-2 lg:col-span-1">
                     <label className="mb-1 block text-[11px] font-medium text-[#6B665D]">
-                      Persoonlijke begroeting (optioneel)
+                      {t('Persoonlijke begroeting (optioneel)', 'Personal greeting (optional)')}
                     </label>
                     <input
                       type="text"
                       value={inviteGreeting}
                       onChange={(e) => setInviteGreeting(e.target.value)}
-                      placeholder="Hoi, leuk dat je onze stamboom bekijkt!"
-                      className="w-full rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-3 py-2 text-base text-[#1C1A17] focus:border-[#265D5A] focus:bg-white focus:outline-none sm:text-xs"
+                      placeholder={t('Hoi, leuk dat je onze stamboom bekijkt!', 'Hi, great that you are exploring our family tree!')}
+                      className="w-full rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-3 py-2 text-base text-[#1C1A17] focus:border-[#265D5A] focus:bg-white focus:outline-none sm:text-[12px]"
                     />
                   </div>
                 </div>
@@ -1456,10 +1508,10 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                 <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div className="relative sm:col-span-2">
                     <label className="mb-1 block text-[11px] font-medium text-[#6B665D]">
-                      Standaard startpersoon in de stamboom (optioneel)
+                      {t('Standaard startpersoon in de stamboom (optioneel)', 'Default starting person in the family tree (optional)')}
                     </label>
                     {inviteRootId ? (
-                      <div className="flex items-center justify-between gap-2 rounded-xl border border-[#CFE0DC] bg-[#F2F8F6] px-3 py-2 text-xs text-[#1F514C]">
+                      <div className="flex items-center justify-between gap-2 rounded-xl border border-[#CFE0DC] bg-[#F2F8F6] px-3 py-2 text-[12px] text-[#1F514C]">
                         <span className="truncate font-medium">
                           {peopleById.get(inviteRootId)?.displayName || inviteRootId}
                         </span>
@@ -1469,8 +1521,8 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                             setInviteRootId('');
                             setInviteRootQuery('');
                           }}
-                          className="rounded-full p-0.5 hover:bg-white"
-                          aria-label="Startpersoon wissen"
+                          className="shrink-0 rounded-full p-0.5 hover:bg-white max-sm:flex max-sm:h-10 max-sm:w-10 max-sm:items-center max-sm:justify-center max-sm:-my-2 max-sm:-mr-2"
+                          aria-label={t('Startpersoon wissen', 'Clear starting person')}
                         >
                           <X className="h-3.5 w-3.5" />
                         </button>
@@ -1488,8 +1540,8 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                               setInviteRootQuery(e.target.value);
                               setInviteRootOpen(true);
                             }}
-                            placeholder="Zoek standaard startpersoon in de stamboom…"
-                            className="w-full rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] py-2 pr-3 pl-8.5 text-base text-[#1C1A17] focus:border-[#265D5A] focus:bg-white focus:outline-none sm:text-xs"
+                            placeholder={t('Zoek standaard startpersoon in de stamboom…', 'Search default starting person in the family tree…')}
+                            className="w-full rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] py-2 pr-3 pl-8.5 text-base text-[#1C1A17] focus:border-[#265D5A] focus:bg-white focus:outline-none sm:text-[12px]"
                           />
                         </div>
                         {inviteRootOpen && filteredRootPeople.length > 0 && (
@@ -1504,7 +1556,7 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                                   setInviteRootQuery('');
                                   setInviteRootOpen(false);
                                 }}
-                                className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs hover:bg-[#FAF9F5]"
+                                className="max-sm:min-h-10 flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[12px] hover:bg-[#FAF9F5]"
                               >
                                 <span className="truncate font-medium text-[#1C1A17]">{p.displayName}</span>
                                 {p.birthYear && (
@@ -1520,29 +1572,29 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
 
                   <div className="grid grid-cols-2 gap-2">
                     <div>
-                      <label className="mb-1 block text-[11px] font-medium text-[#6B665D]">Rol</label>
+                      <label className="mb-1 block text-[11px] font-medium text-[#6B665D]">{t('Rol', 'Role')}</label>
                       <select
                         value={inviteRole}
                         onChange={(e) => setInviteRole(e.target.value as 'member' | 'admin')}
-                        className="w-full rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-2.5 py-2 text-base text-[#1C1A17] focus:border-[#265D5A] focus:outline-none sm:text-xs"
+                        className="w-full rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-2.5 py-2 text-base text-[#1C1A17] focus:border-[#265D5A] focus:outline-none sm:text-[12px]"
                       >
-                        <option value="member">Lid</option>
-                        <option value="admin">Beheerder</option>
+                        <option value="member">{t('Lid', 'Member')}</option>
+                        <option value="admin">{t('Beheerder', 'Admin')}</option>
                       </select>
                     </div>
                     <div>
                       <label className="mb-1 block text-[11px] font-medium text-[#6B665D]">
-                        Geldigheid
+                        {t('Geldigheid', 'Valid for')}
                       </label>
                       <select
                         value={inviteDays}
                         onChange={(e) => setInviteDays(Number(e.target.value))}
-                        className="w-full rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-2.5 py-2 text-base text-[#1C1A17] focus:border-[#265D5A] focus:outline-none sm:text-xs"
+                        className="w-full rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-2.5 py-2 text-base text-[#1C1A17] focus:border-[#265D5A] focus:outline-none sm:text-[12px]"
                       >
-                        <option value={7}>7 dagen</option>
-                        <option value={14}>14 dagen</option>
-                        <option value={30}>30 dagen</option>
-                        <option value={60}>60 dagen</option>
+                        <option value={7}>{t('7 dagen', '7 days')}</option>
+                        <option value={14}>{t('14 dagen', '14 days')}</option>
+                        <option value={30}>{t('30 dagen', '30 days')}</option>
+                        <option value={60}>{t('60 dagen', '60 days')}</option>
                       </select>
                     </div>
                   </div>
@@ -1551,14 +1603,14 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                 <div className="mt-3 flex flex-col gap-3 border-t border-[#F0ECE3] pt-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
                   <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                     <span className="w-full text-[11px] font-medium text-[#6B665D] sm:w-auto">
-                      Toegestane takken:
+                      {t('Toegestane takken:', 'Permitted branches:')}
                     </span>
                     {scopes.map((sc) => {
                       const checked = inviteRole === 'admin' || inviteTrees.includes(sc.id);
                       return (
                         <label
                           key={sc.id}
-                          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-medium whitespace-nowrap transition sm:px-2.5 sm:py-1 ${
+                          className={`max-sm:min-h-10 inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-medium whitespace-nowrap transition sm:px-2.5 sm:py-1 ${
                             checked
                               ? 'border-[#265D5A] bg-[#265D5A] text-white'
                               : 'border-[#DDD8CE] bg-[#FAF9F5] text-[#5C5850] hover:border-[#ABA599]'
@@ -1586,53 +1638,53 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                   <button
                     type="submit"
                     disabled={creatingInvite}
-                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-full bg-[#265D5A] px-5 py-2 text-xs font-semibold text-white transition hover:bg-[#1E4C49] disabled:opacity-50 sm:w-auto"
+                    className="max-sm:min-h-10 inline-flex w-full items-center justify-center gap-1.5 rounded-full bg-[#265D5A] px-5 py-2 text-[12px] font-semibold text-white transition hover:bg-[#1E4C49] disabled:opacity-50 sm:w-auto"
                   >
                     {creatingInvite ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     ) : (
                       <Link2 className="h-3.5 w-3.5" />
                     )}
-                    Genereer persoonlijke link
+                    {t('Genereer persoonlijke link', 'Generate personal link')}
                   </button>
                 </div>
               </form>
 
               <div>
                 <div className="mb-2.5 flex items-center justify-between">
-                  <h3 className="text-xs font-semibold tracking-wider text-[#7B756A] uppercase">
-                    Aangemaakte uitnodigingslinks ({invites.length})
+                  <h3 className="text-[12px] font-semibold tracking-wider text-[#7B756A] uppercase">
+                    {t('Aangemaakte uitnodigingslinks', 'Created invite links')} ({invites.length})
                   </h3>
                   <button
                     type="button"
                     onClick={loadInvites}
-                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] text-[#6B665D] hover:bg-white hover:text-[#1C1A17]"
+                    className="max-sm:min-h-10 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] text-[#6B665D] hover:bg-white hover:text-[#1C1A17]"
                   >
                     <RefreshCw className={`h-3 w-3 ${loadingInvites ? 'animate-spin' : ''}`} />
-                    Vernieuwen
+                    {t('Vernieuwen', 'Refresh')}
                   </button>
                 </div>
 
                 {loadingInvites && invites.length === 0 ? (
-                  <div className="flex items-center justify-center py-12 text-xs text-[#7B756A]">
+                  <div className="flex items-center justify-center py-12 text-[12px] text-[#7B756A]">
                     <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                    Uitnodigingen laden…
+                    {t('Uitnodigingen laden…', 'Loading invites…')}
                   </div>
                 ) : invites.length === 0 ? (
-                  <div className="rounded-2xl border border-[#ECE8DF] bg-white py-12 text-center text-xs text-[#7B756A]">
-                    Nog geen WhatsApp-uitnodigingslinks aangemaakt.
+                  <div className="rounded-2xl border border-[#ECE8DF] bg-white py-12 text-center text-[12px] text-[#7B756A]">
+                    {t('Nog geen WhatsApp-uitnodigingslinks aangemaakt.', 'No WhatsApp invite links created yet.')}
                   </div>
                 ) : (
                   <div className="space-y-2.5">
                     {invites.map((inv) => {
                       const statusBadge =
                         inv.status === 'active'
-                          ? { cls: 'bg-[#EFF7F4] text-[#245748]', label: 'Actief' }
+                          ? { cls: 'bg-[#EFF7F4] text-[#245748]', label: t('Actief', 'Active') }
                           : inv.status === 'claimed'
-                            ? { cls: 'bg-[#E9F2F7] text-[#235472]', label: 'Geclaimd' }
+                            ? { cls: 'bg-[#E9F2F7] text-[#235472]', label: t('Geclaimd', 'Claimed') }
                             : inv.status === 'revoked'
-                              ? { cls: 'bg-[#F3EFEA] text-[#7A6F63]', label: 'Ingetrokken' }
-                              : { cls: 'bg-[#FDF4E7] text-[#8E5B1A]', label: 'Verlopen' };
+                              ? { cls: 'bg-[#F3EFEA] text-[#7A6F63]', label: t('Ingetrokken', 'Revoked') }
+                              : { cls: 'bg-[#FDF4E7] text-[#8E5B1A]', label: t('Verlopen', 'Expired') };
 
                       const rootName = inv.defaultRootId
                         ? peopleById.get(inv.defaultRootId)?.displayName || inv.defaultRootId
@@ -1641,43 +1693,43 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                       return (
                         <div
                           key={inv.id}
-                          className="rounded-2xl border border-[#E8E4DA] bg-white px-4 py-3.5 text-xs"
+                          className="rounded-2xl border border-[#E8E4DA] bg-white px-4 py-3.5 text-[12px]"
                         >
                           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-2">
                                 <span className="font-semibold text-[#1C1A17]">{inv.inviteeName}</span>
-                                <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${statusBadge.cls}`}>
+                                <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusBadge.cls}`}>
                                   {statusBadge.label}
                                 </span>
                                 {inv.relation && (
-                                  <span className="rounded-full bg-[#F4F1EA] px-2 py-0.5 text-[10px] text-[#5C5850]">
+                                  <span className="rounded-full bg-[#F4F1EA] px-2 py-0.5 text-[11px] text-[#5C5850]">
                                     {inv.relation}
                                   </span>
                                 )}
                                 {inv.role === 'admin' && (
-                                  <span className="rounded-full bg-[#1C1A17] px-2 py-0.5 text-[10px] font-medium text-[#FAF9F5]">
-                                    Beheerder
+                                  <span className="rounded-full bg-[#1C1A17] px-2 py-0.5 text-[11px] font-medium text-[#FAF9F5]">
+                                    {t('Beheerder', 'Admin')}
                                   </span>
                                 )}
                               </div>
 
                               <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[#6B665D]">
-                                <span>Aangemaakt {formatDateTime(inv.createdAt)}</span>
+                                <span>{t('Aangemaakt', 'Created')} {formatDateTime(inv.createdAt, lang)}</span>
                                 <span>·</span>
-                                <span>Verloopt {formatShortDate(inv.expiresAt)}</span>
+                                <span>{t('Verloopt', 'Expires')} {formatShortDate(inv.expiresAt, lang)}</span>
                                 {rootName && (
                                   <>
                                     <span>·</span>
-                                    <span>Start: {rootName}</span>
+                                    <span>{t('Start:', 'Starts at:')} {rootName}</span>
                                   </>
                                 )}
                               </div>
 
                               {inv.claimedEmail && (
                                 <div className="mt-1 text-[11px] font-medium text-[#235472]">
-                                  Geclaimd door {inv.claimedEmail}
-                                  {inv.claimedAt ? ` (${formatDateTime(inv.claimedAt)})` : ''}
+                                  {t('Geclaimd door', 'Claimed by')} {inv.claimedEmail}
+                                  {inv.claimedAt ? ` (${formatDateTime(inv.claimedAt, lang)})` : ''}
                                 </div>
                               )}
 
@@ -1685,7 +1737,7 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                                 {inv.allowedTrees.map((sc) => (
                                   <span
                                     key={sc}
-                                    className="rounded-full bg-[#FAF9F5] px-2 py-0.5 text-[10px] font-medium text-[#5C5850] ring-1 ring-[#E8E4DA]"
+                                    className="rounded-full bg-[#FAF9F5] px-2 py-0.5 text-[11px] font-medium text-[#5C5850] ring-1 ring-[#E8E4DA]"
                                   >
                                     {scopeLabelById.get(sc) || sc}
                                   </span>
@@ -1698,14 +1750,14 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                                 type="button"
                                 disabled={revokingId === inv.id}
                                 onClick={() => handleRevokeInvite(inv)}
-                                className="inline-flex shrink-0 items-center justify-center gap-1 rounded-full border border-[#EBD2CC] bg-[#FDF6F4] px-3 py-1.5 text-[11px] font-medium text-[#8A3A2B] transition hover:bg-[#FAE6E1] disabled:opacity-50"
+                                className="max-sm:min-h-10 inline-flex shrink-0 items-center justify-center gap-1 rounded-full border border-[#EBD2CC] bg-[#FDF6F4] px-3 py-1.5 text-[11px] font-medium text-[#8A3A2B] transition hover:bg-[#FAE6E1] disabled:opacity-50"
                               >
                                 {revokingId === inv.id ? (
                                   <Loader2 className="h-3 w-3 animate-spin" />
                                 ) : (
                                   <Ban className="h-3 w-3" />
                                 )}
-                                Intrekken
+                                {t('Intrekken', 'Revoke')}
                               </button>
                             )}
                           </div>
@@ -1727,18 +1779,18 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                 <div className="flex flex-wrap gap-1.5">
                   {(
                     [
-                      ['pending', 'In afwachting'],
-                      ['approved', 'Goedgekeurd'],
-                      ['applied', 'Verwerkt'],
-                      ['rejected', 'Afgewezen'],
-                      ['all', 'Alles'],
+                      ['pending', t('In afwachting', 'Pending')],
+                      ['approved', t('Goedgekeurd', 'Approved')],
+                      ['applied', t('Verwerkt', 'Processed')],
+                      ['rejected', t('Afgewezen', 'Rejected')],
+                      ['all', t('Alles', 'All')],
                     ] as const
                   ).map(([key, label]) => (
                     <button
                       key={key}
                       type="button"
                       onClick={() => setContribFilter(key)}
-                      className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${
+                      className={`max-sm:min-h-10 rounded-full px-3 py-1.5 text-[12px] font-medium transition ${
                         contribFilter === key
                           ? 'bg-[#265D5A] text-white'
                           : 'border border-[#E5E0D6] bg-white text-[#5C5850] hover:bg-[#F2F0E9]'
@@ -1752,70 +1804,71 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                 <button
                   type="button"
                   onClick={() => loadContributions(contribFilter)}
-                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] text-[#6B665D] hover:bg-white hover:text-[#1C1A17]"
+                  className="max-sm:min-h-10 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] text-[#6B665D] hover:bg-white hover:text-[#1C1A17]"
                 >
                   <RefreshCw className={`h-3 w-3 ${loadingContribs ? 'animate-spin' : ''}`} />
-                  Vernieuwen
+                  {t('Vernieuwen', 'Refresh')}
                 </button>
               </div>
 
               {loadingContribs && contributions.length === 0 ? (
-                <div className="flex items-center justify-center py-14 text-xs text-[#7B756A]">
+                <div className="flex items-center justify-center py-14 text-[12px] text-[#7B756A]">
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Suggesties laden…
+                  {t('Suggesties laden…', 'Loading suggestions…')}
                 </div>
               ) : contributions.length === 0 ? (
-                <div className="rounded-2xl border border-[#ECE8DF] bg-white py-14 text-center text-xs text-[#7B756A]">
-                  Geen bijdragen in deze categorie.
+                <div className="rounded-2xl border border-[#ECE8DF] bg-white py-14 text-center text-[12px] text-[#7B756A]">
+                  {t('Geen bijdragen in deze categorie.', 'No contributions in this category.')}
                 </div>
               ) : (
                 <div className="space-y-3.5">
                   {contributions.map((item) => {
                     const cat = CATEGORY_META[item.category] || {
-                      label: item.category,
+                      nl: item.category,
+                      en: item.category,
                       cls: 'bg-[#F2F0E9] text-[#5C5850]',
                     };
                     const proposedKeys = Object.keys(item.proposedChanges || {});
                     const busy = reviewingId === item.id;
                     const statusBadge =
                       item.status === 'approved'
-                        ? { cls: 'bg-[#EFF7F4] text-[#245748]', label: 'Goedgekeurd' }
+                        ? { cls: 'bg-[#EFF7F4] text-[#245748]', label: t('Goedgekeurd', 'Approved') }
                         : item.status === 'applied'
-                          ? { cls: 'bg-[#E9F2F7] text-[#235472]', label: 'Verwerkt' }
+                          ? { cls: 'bg-[#E9F2F7] text-[#235472]', label: t('Verwerkt', 'Processed') }
                           : item.status === 'rejected'
-                            ? { cls: 'bg-[#FDF3F1] text-[#8A3A2B]', label: 'Afgewezen' }
-                            : { cls: 'bg-[#FDF4E7] text-[#8E5B1A]', label: 'In afwachting' };
+                            ? { cls: 'bg-[#FDF3F1] text-[#8A3A2B]', label: t('Afgewezen', 'Rejected') }
+                            : { cls: 'bg-[#FDF4E7] text-[#8E5B1A]', label: t('In afwachting', 'Pending') };
 
                     return (
                       <div
                         key={item.id}
-                        className="rounded-2xl border border-[#E6E2D8] bg-white p-4 text-xs shadow-2xs"
+                        className="rounded-2xl border border-[#E6E2D8] bg-white p-4 text-[12px] shadow-2xs"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F2EFE8] pb-2.5">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-semibold ${cat.cls}`}>
-                              {cat.label}
+                            <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${cat.cls}`}>
+                              {t(cat.nl, cat.en)}
                             </span>
-                            <span className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${statusBadge.cls}`}>
+                            <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusBadge.cls}`}>
                               {statusBadge.label}
                             </span>
-                            <span className="rounded-full bg-[#F4F2EC] px-2 py-0.5 text-[10.5px] text-[#5C5850]">
-                              {item.via === 'archivist' ? 'Via de archivaris' : 'Formulier'}
+                            <span className="rounded-full bg-[#F4F2EC] px-2 py-0.5 text-[11px] text-[#5C5850]">
+                              {item.via === 'archivist' ? `Via ${archivistName}` : t('Formulier', 'Form')}
                             </span>
                             {item.treeScope && (
-                              <span className="rounded-full bg-[#FAF9F5] px-2 py-0.5 text-[10.5px] text-[#6B665D] ring-1 ring-[#E6E2D8]">
+                              <span className="rounded-full bg-[#FAF9F5] px-2 py-0.5 text-[11px] text-[#6B665D] ring-1 ring-[#E6E2D8]">
                                 {scopeLabelById.get(item.treeScope as TreeScopeId) || item.treeScope}
                               </span>
                             )}
                           </div>
                           <span className="text-[11px] text-[#8C867B]">
-                            {formatDateTime(item.createdAt)}
+                            {formatDateTime(item.createdAt, lang)}
                           </span>
                         </div>
 
                         <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#6B665D]">
                           <span>
-                            Ingezonden door{' '}
+                            {t('Ingezonden door', 'Submitted by')}{' '}
                             <strong className="text-[#1C1A17]">
                               {item.submittedByName || item.submittedByEmail}
                             </strong>{' '}
@@ -1823,7 +1876,7 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                           </span>
                           {item.personName && (
                             <span className="rounded-full bg-[#EFF6F4] px-2 py-0.5 font-medium text-[#245748]">
-                              Persoon: {item.personName}
+                              {t('Persoon:', 'Person:')} {item.personName}
                             </span>
                           )}
                         </div>
@@ -1831,21 +1884,21 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                         <h3 className="mt-2 font-serif-editorial text-lg leading-snug text-[#1C1A17]">
                           {item.title}
                         </h3>
-                        <p className="mt-1 whitespace-pre-line text-xs leading-relaxed text-[#3D3A34]">
+                        <p className="mt-1 whitespace-pre-line text-[12px] leading-relaxed text-[#3D3A34]">
                           {item.summary}
                         </p>
 
                         {item.sourceContext && (
                           <div className="mt-2 text-[11px] text-[#6B665D]">
-                            <span className="font-semibold text-[#5C5850]">Bron / context:</span>{' '}
+                            <span className="font-semibold text-[#5C5850]">{t('Bron / context:', 'Source / context:')}</span>{' '}
                             {item.sourceContext}
                           </div>
                         )}
 
                         {proposedKeys.length > 0 && (
                           <div className="mt-3 rounded-xl border border-[#ECE8DF] bg-[#FAF9F5] p-3">
-                            <div className="mb-1.5 text-[10.5px] font-semibold tracking-wider text-[#7B756A] uppercase">
-                              Voorgestelde wijzigingen
+                            <div className="mb-1.5 text-[11px] font-semibold tracking-wider text-[#7B756A] uppercase">
+                              {t('Voorgestelde wijzigingen', 'Proposed changes')}
                             </div>
                             <dl className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                               {proposedKeys.map((k) => {
@@ -1856,8 +1909,8 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                                     : JSON.stringify(val);
                                 return (
                                   <div key={k} className="rounded-lg bg-white px-2.5 py-1.5 ring-1 ring-[#EFECE4]">
-                                    <dt className="text-[10px] font-semibold text-[#8C867B] uppercase">{k}</dt>
-                                    <dd className="mt-0.5 break-words text-[11.5px] text-[#1C1A17]">{text}</dd>
+                                    <dt className="text-[11px] font-semibold text-[#8C867B] uppercase">{k}</dt>
+                                    <dd className="mt-0.5 break-words text-[12px] text-[#1C1A17]">{text}</dd>
                                   </div>
                                 );
                               })}
@@ -1876,7 +1929,7 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                               >
                                 <img
                                   src={item.attachmentUrl}
-                                  alt={item.attachmentFilename || 'Bijlage'}
+                                  alt={item.attachmentFilename || t('Bijlage', 'Attachment')}
                                   loading="lazy"
                                   decoding="async"
                                   className="h-20 w-24 object-cover transition group-hover:scale-105"
@@ -1889,7 +1942,7 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                             )}
                             <div className="min-w-0 flex-1">
                               <div className="truncate font-medium text-[#1C1A17]">
-                                {item.attachmentFilename || 'Bijgevoegd bestand'}
+                                {item.attachmentFilename || t('Bijgevoegd bestand', 'Attached file')}
                               </div>
                               <div className="mt-0.5 text-[11px] text-[#7B756A]">
                                 {[item.attachmentMimeType, formatBytes(item.attachmentByteSize)]
@@ -1900,9 +1953,9 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                                 href={item.attachmentUrl}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[#265D5A] hover:underline"
+                                className="max-sm:min-h-10 mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[#265D5A] hover:underline"
                               >
-                                Open / download bijlage
+                                {t('Open / download bijlage', 'Open / download attachment')}
                                 <ExternalLink className="h-3 w-3" />
                               </a>
                             </div>
@@ -1916,8 +1969,8 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                             onChange={(e) =>
                               setAdminNotes((prev) => ({ ...prev, [item.id]: e.target.value }))
                             }
-                            placeholder="Optionele beheerdersnotitie…"
-                            className="min-w-0 flex-1 rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-3 py-1.5 text-xs text-[#1C1A17] placeholder:text-[#9A9488] focus:border-[#265D5A] focus:bg-white focus:outline-none"
+                            placeholder={t('Optionele beheerdersnotitie…', 'Optional admin note…')}
+                            className="max-sm:min-h-10 min-w-0 flex-1 rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] px-3 py-1.5 text-[12px] text-[#1C1A17] placeholder:text-[#9A9488] focus:border-[#265D5A] focus:bg-white focus:outline-none"
                           />
                           <div className="flex flex-wrap items-center gap-1.5">
                             {item.status === 'pending' && item.personId && (
@@ -1927,15 +1980,15 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                                 onClick={() =>
                                   handleReviewContribution(item, 'applied', { applyNow: true })
                                 }
-                                title="Keur goed, werk deze persoon direct bij in D1 en ververs het archief"
-                                className="inline-flex items-center gap-1 rounded-full bg-[#1B433B] px-3.5 py-1.5 text-[11px] font-semibold text-white shadow-2xs transition hover:bg-[#13322C] disabled:opacity-50"
+                                title={t('Keur goed, werk deze persoon direct bij in D1 en ververs het archief', 'Approve, update this person in D1 right away, and refresh the archive')}
+                                className="max-sm:min-h-10 inline-flex items-center gap-1 rounded-full bg-[#1B433B] px-3.5 py-1.5 text-[11px] font-semibold text-white shadow-2xs transition hover:bg-[#13322C] disabled:opacity-50"
                               >
                                 {busy ? (
                                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                                 ) : (
                                   <Sparkles className="h-3.5 w-3.5" />
                                 )}
-                                Goedkeuren &amp; direct toepassen
+                                {t('Goedkeuren & direct toepassen', 'Approve & apply now')}
                               </button>
                             )}
                             {item.status === 'approved' && item.personId && (
@@ -1945,64 +1998,64 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                                 onClick={() =>
                                   handleReviewContribution(item, 'applied', { applyNow: true })
                                 }
-                                title="Pas deze goedgekeurde bijdrage nu direct toe op de persoon in D1"
-                                className="inline-flex items-center gap-1 rounded-full bg-[#1B433B] px-3.5 py-1.5 text-[11px] font-semibold text-white shadow-2xs transition hover:bg-[#13322C] disabled:opacity-50"
+                                title={t('Pas deze goedgekeurde bijdrage nu direct toe op de persoon in D1', 'Apply this approved contribution to the person in D1 right now')}
+                                className="max-sm:min-h-10 inline-flex items-center gap-1 rounded-full bg-[#1B433B] px-3.5 py-1.5 text-[11px] font-semibold text-white shadow-2xs transition hover:bg-[#13322C] disabled:opacity-50"
                               >
                                 {busy ? (
                                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                                 ) : (
                                   <Sparkles className="h-3.5 w-3.5" />
                                 )}
-                                Direct toepassen
+                                {t('Direct toepassen', 'Apply now')}
                               </button>
                             )}
                             <button
                               type="button"
                               disabled={busy}
                               onClick={() => handleReviewContribution(item, 'approved')}
-                              className="inline-flex items-center gap-1 rounded-full bg-[#245748] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#1B4236] disabled:opacity-50"
+                              className="max-sm:min-h-10 inline-flex items-center gap-1 rounded-full bg-[#245748] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#1B4236] disabled:opacity-50"
                             >
                               <CheckCircle2 className="h-3.5 w-3.5" />
-                              Goedkeuren
+                              {t('Goedkeuren', 'Approve')}
                             </button>
                             <button
                               type="button"
                               disabled={busy}
                               onClick={() => handleReviewContribution(item, 'applied')}
-                              className="inline-flex items-center gap-1 rounded-full bg-[#245066] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#1B3C4D] disabled:opacity-50"
+                              className="max-sm:min-h-10 inline-flex items-center gap-1 rounded-full bg-[#245066] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#1B3C4D] disabled:opacity-50"
                             >
                               <Check className="h-3.5 w-3.5" />
-                              Verwerkt
+                              {t('Verwerkt', 'Mark processed')}
                             </button>
                             <button
                               type="button"
                               disabled={busy}
                               onClick={() => handleReviewContribution(item, 'rejected')}
-                              className="inline-flex items-center gap-1 rounded-full border border-[#EBCBC4] bg-[#FDF5F3] px-3 py-1.5 text-[11px] font-semibold text-[#8A3A2B] transition hover:bg-[#F9E4DF] disabled:opacity-50"
+                              className="max-sm:min-h-10 inline-flex items-center gap-1 rounded-full border border-[#EBCBC4] bg-[#FDF5F3] px-3 py-1.5 text-[11px] font-semibold text-[#8A3A2B] transition hover:bg-[#F9E4DF] disabled:opacity-50"
                             >
                               <XCircle className="h-3.5 w-3.5" />
-                              Afwijzen
+                              {t('Afwijzen', 'Reject')}
                             </button>
                             <button
                               type="button"
                               onClick={() => copyContributionJson(item)}
-                              title="Kopieer gestructureerde JSON"
-                              className="inline-flex items-center gap-1 rounded-full border border-[#DDD8CE] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#5C5850] transition hover:bg-[#FAF9F5] hover:text-[#1C1A17]"
+                              title={t('Kopieer gestructureerde JSON', 'Copy structured JSON')}
+                              className="max-sm:min-h-10 inline-flex items-center gap-1 rounded-full border border-[#DDD8CE] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#5C5850] transition hover:bg-[#FAF9F5] hover:text-[#1C1A17]"
                             >
                               {copiedJsonId === item.id ? (
                                 <Check className="h-3.5 w-3.5 text-[#245748]" />
                               ) : (
                                 <Code2 className="h-3.5 w-3.5" />
                               )}
-                              {copiedJsonId === item.id ? 'Gekopieerd' : 'Kopieer JSON'}
+                              {copiedJsonId === item.id ? t('Gekopieerd', 'Copied') : t('Kopieer JSON', 'Copy JSON')}
                             </button>
                           </div>
                         </div>
 
                         {item.reviewedBy && (
-                          <div className="mt-2 text-[10.5px] text-[#8C867B]">
-                            Beoordeeld door {item.reviewedBy}
-                            {item.reviewedAt ? ` op ${formatDateTime(item.reviewedAt)}` : ''}
+                          <div className="mt-2 text-[11px] text-[#8C867B]">
+                            {t('Beoordeeld door', 'Reviewed by')} {item.reviewedBy}
+                            {item.reviewedAt ? ` ${t('op', 'on')} ${formatDateTime(item.reviewedAt, lang)}` : ''}
                           </div>
                         )}
                       </div>
@@ -2023,19 +2076,19 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                   <select
                     value={activityDays}
                     onChange={(e) => setActivityDays(Number(e.target.value))}
-                    className="rounded-full border border-[#DDD8CE] bg-white px-3 py-1.5 text-xs font-medium text-[#1C1A17] focus:border-[#265D5A] focus:outline-none"
+                    className="max-sm:min-h-10 rounded-full border border-[#DDD8CE] bg-white px-3 py-1.5 text-[12px] font-medium text-[#1C1A17] focus:border-[#265D5A] focus:outline-none"
                   >
-                    <option value={7}>Laatste 7 dagen</option>
-                    <option value={30}>Laatste 30 dagen</option>
-                    <option value={90}>Laatste 90 dagen</option>
+                    <option value={7}>{t('Laatste 7 dagen', 'Last 7 days')}</option>
+                    <option value={30}>{t('Laatste 30 dagen', 'Last 30 days')}</option>
+                    <option value={90}>{t('Laatste 90 dagen', 'Last 90 days')}</option>
                   </select>
 
                   <select
                     value={activityUser}
                     onChange={(e) => setActivityUser(e.target.value)}
-                    className="max-w-[220px] rounded-full border border-[#DDD8CE] bg-white px-3 py-1.5 text-xs text-[#4C4840] focus:border-[#265D5A] focus:outline-none"
+                    className="max-sm:min-h-10 max-w-[220px] rounded-full border border-[#DDD8CE] bg-white px-3 py-1.5 text-[12px] text-[#4C4840] focus:border-[#265D5A] focus:outline-none"
                   >
-                    <option value="">Alle familieleden</option>
+                    <option value="">{t('Alle familieleden', 'All family members')}</option>
                     {activitySummary.byUser.map((u) => (
                       <option key={u.email} value={u.email}>
                         {u.name || u.email} ({u.count})
@@ -2046,12 +2099,12 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                   <select
                     value={activityType}
                     onChange={(e) => setActivityType(e.target.value)}
-                    className="max-w-[200px] rounded-full border border-[#DDD8CE] bg-white px-3 py-1.5 text-xs text-[#4C4840] focus:border-[#265D5A] focus:outline-none"
+                    className="max-sm:min-h-10 max-w-[200px] rounded-full border border-[#DDD8CE] bg-white px-3 py-1.5 text-[12px] text-[#4C4840] focus:border-[#265D5A] focus:outline-none"
                   >
-                    <option value="">Alle acties</option>
+                    <option value="">{t('Alle acties', 'All actions')}</option>
                     {activitySummary.byEventType.map((et) => (
                       <option key={et.eventType} value={et.eventType}>
-                        {EVENT_TYPE_LABELS[et.eventType] || et.eventType} ({et.count})
+                        {eventTypeLabel(et.eventType)} ({et.count})
                       </option>
                     ))}
                   </select>
@@ -2063,9 +2116,9 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                         setActivityUser('');
                         setActivityType('');
                       }}
-                      className="rounded-full px-2.5 py-1 text-[11px] font-medium text-[#265D5A] hover:bg-white"
+                      className="max-sm:min-h-10 rounded-full px-2.5 py-1 text-[11px] font-medium text-[#265D5A] hover:bg-white"
                     >
-                      Filters wissen
+                      {t('Filters wissen', 'Clear filters')}
                     </button>
                   )}
                 </div>
@@ -2073,51 +2126,51 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                 <button
                   type="button"
                   onClick={loadActivity}
-                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] text-[#6B665D] hover:bg-white hover:text-[#1C1A17]"
+                  className="max-sm:min-h-10 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] text-[#6B665D] hover:bg-white hover:text-[#1C1A17]"
                 >
                   <RefreshCw className={`h-3 w-3 ${loadingActivity ? 'animate-spin' : ''}`} />
-                  Vernieuwen
+                  {t('Vernieuwen', 'Refresh')}
                 </button>
               </div>
 
               {loadingActivity && activityEvents.length === 0 && activitySummary.totalEvents === 0 ? (
-                <div className="flex items-center justify-center py-16 text-xs text-[#7B756A]">
+                <div className="flex items-center justify-center py-16 text-[12px] text-[#7B756A]">
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Gebruiksgegevens laden…
+                  {t('Gebruiksgegevens laden…', 'Loading usage data…')}
                 </div>
               ) : (
                 <>
                   <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
                     <div className="rounded-2xl border border-[#E8E4DA] bg-white p-4">
-                      <div className="text-[10.5px] font-semibold tracking-wider text-[#8C867B] uppercase">
-                        Totaal acties
+                      <div className="text-[11px] font-semibold tracking-wider text-[#8C867B] uppercase">
+                        {t('Totaal acties', 'Total actions')}
                       </div>
                       <div className="mt-1 font-serif-editorial text-3xl text-[#1C1A17] tabular-nums">
                         {activitySummary.totalEvents}
                       </div>
-                      <div className="mt-0.5 text-[11px] text-[#7B756A]">Afgelopen {activityDays} dagen</div>
+                      <div className="mt-0.5 text-[11px] text-[#7B756A]">{t(`Afgelopen ${activityDays} dagen`, `Past ${activityDays} days`)}</div>
                     </div>
                     <div className="rounded-2xl border border-[#E8E4DA] bg-white p-4">
-                      <div className="text-[10.5px] font-semibold tracking-wider text-[#8C867B] uppercase">
-                        Actieve familieleden
+                      <div className="text-[11px] font-semibold tracking-wider text-[#8C867B] uppercase">
+                        {t('Actieve familieleden', 'Active family members')}
                       </div>
                       <div className="mt-1 font-serif-editorial text-3xl text-[#265D5A] tabular-nums">
                         {activitySummary.uniqueUsers}
                       </div>
-                      <div className="mt-0.5 text-[11px] text-[#7B756A]">Unieke bezoekers</div>
+                      <div className="mt-0.5 text-[11px] text-[#7B756A]">{t('Unieke bezoekers', 'Unique visitors')}</div>
                     </div>
                     <div className="rounded-2xl border border-[#E8E4DA] bg-white p-4">
-                      <div className="text-[10.5px] font-semibold tracking-wider text-[#8C867B] uppercase">
-                        Vragen aan de archivaris
+                      <div className="text-[11px] font-semibold tracking-wider text-[#8C867B] uppercase">
+                        {t(`Vragen aan ${archivistName}`, `Questions to ${archivistName}`)}
                       </div>
                       <div className="mt-1 font-serif-editorial text-3xl text-[#1C1A17] tabular-nums">
                         {archivistQuestionCount}
                       </div>
-                      <div className="mt-0.5 text-[11px] text-[#7B756A]">Chat &amp; spraak</div>
+                      <div className="mt-0.5 text-[11px] text-[#7B756A]">{t('Chat & spraak', 'Chat & voice')}</div>
                     </div>
                     <div className="rounded-2xl border border-[#E8E4DA] bg-white p-4">
-                      <div className="text-[10.5px] font-semibold tracking-wider text-[#8C867B] uppercase">
-                        Meest bekeken
+                      <div className="text-[11px] font-semibold tracking-wider text-[#8C867B] uppercase">
+                        {t('Meest bekeken', 'Most viewed')}
                       </div>
                       <div className="mt-1 truncate font-serif-editorial text-lg leading-snug text-[#1C1A17]">
                         {activitySummary.topPeople[0]?.label ||
@@ -2126,28 +2179,28 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                       </div>
                       <div className="mt-0.5 text-[11px] text-[#7B756A]">
                         {activitySummary.topPeople[0]
-                          ? `${activitySummary.topPeople[0].count}× geopend`
+                          ? `${activitySummary.topPeople[0].count}× ${t('geopend', 'opened')}`
                           : activitySummary.topStories[0]
-                            ? `${activitySummary.topStories[0].count}× gelezen`
-                            : 'Nog geen data'}
+                            ? `${activitySummary.topStories[0].count}× ${t('gelezen', 'read')}`
+                            : t('Nog geen data', 'No data yet')}
                       </div>
                     </div>
                   </div>
 
                   <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                     <div className="rounded-2xl border border-[#E8E4DA] bg-white p-4">
-                      <div className="mb-3 flex items-center gap-1.5 text-xs font-semibold text-[#1C1A17]">
+                      <div className="mb-3 flex items-center gap-1.5 text-[12px] font-semibold text-[#1C1A17]">
                         <Eye className="h-3.5 w-3.5 text-[#265D5A]" />
-                        Meest bekeken personen &amp; verhalen
+                        {t('Meest bekeken personen & verhalen', 'Most viewed people & stories')}
                       </div>
                       {activitySummary.topPeople.length === 0 && activitySummary.topStories.length === 0 ? (
-                        <p className="py-4 text-xs text-[#8C867B]">Nog geen weergaven geregistreerd.</p>
+                        <p className="py-4 text-[12px] text-[#8C867B]">{t('Nog geen weergaven geregistreerd.', 'No views recorded yet.')}</p>
                       ) : (
-                        <div className="space-y-3 text-xs">
+                        <div className="space-y-3 text-[12px]">
                           {activitySummary.topPeople.length > 0 && (
                             <div>
-                              <div className="mb-1 text-[10px] font-semibold tracking-wider text-[#8C867B] uppercase">
-                                Personen
+                              <div className="mb-1 text-[11px] font-semibold tracking-wider text-[#8C867B] uppercase">
+                                {t('Personen', 'People')}
                               </div>
                               <ul className="space-y-1">
                                 {activitySummary.topPeople.slice(0, 5).map((p) => (
@@ -2166,8 +2219,8 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                           )}
                           {activitySummary.topStories.length > 0 && (
                             <div>
-                              <div className="mb-1 text-[10px] font-semibold tracking-wider text-[#8C867B] uppercase">
-                                Verhalen
+                              <div className="mb-1 text-[11px] font-semibold tracking-wider text-[#8C867B] uppercase">
+                                {t('Verhalen', 'Stories')}
                               </div>
                               <ul className="space-y-1">
                                 {activitySummary.topStories.slice(0, 5).map((st) => (
@@ -2189,23 +2242,28 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                     </div>
 
                     <div className="rounded-2xl border border-[#E8E4DA] bg-white p-4">
-                      <div className="mb-3 flex items-center gap-1.5 text-xs font-semibold text-[#1C1A17]">
+                      <div className="mb-3 flex items-center gap-1.5 text-[12px] font-semibold text-[#1C1A17]">
                         <MessageSquare className="h-3.5 w-3.5 text-[#265D5A]" />
-                        Recente vragen aan de archivaris
+                        {t(`Recente vragen aan ${archivistName}`, `Recent questions to ${archivistName}`)}
                       </div>
                       {activitySummary.recentQuestions.length === 0 ? (
-                        <p className="py-4 text-xs text-[#8C867B]">Nog geen vragen aan de archivaris in deze periode.</p>
+                        <p className="py-4 text-[12px] text-[#8C867B]">
+                          {t(
+                            `Nog geen vragen aan ${archivistName} in deze periode.`,
+                            `No questions to ${archivistName} in this period yet.`,
+                          )}
+                        </p>
                       ) : (
                         <div className="space-y-2">
                           {activitySummary.recentQuestions.slice(0, 6).map((q, i) => (
                             <div
                               key={`${q.createdAt}-${i}`}
-                              className="rounded-xl border border-[#F0ECE3] bg-[#FAF9F5] px-3 py-2 text-xs"
+                              className="rounded-xl border border-[#F0ECE3] bg-[#FAF9F5] px-3 py-2 text-[12px]"
                             >
                               <div className="line-clamp-2 font-medium text-[#1C1A17]">“{q.question}”</div>
-                              <div className="mt-1 flex items-center justify-between gap-2 text-[10.5px] text-[#7B756A]">
+                              <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-[#7B756A]">
                                 <span className="truncate">{q.userName || q.userEmail}</span>
-                                <span className="shrink-0">{formatDateTime(q.createdAt)}</span>
+                                <span className="shrink-0">{formatDateTime(q.createdAt, lang)}</span>
                               </div>
                             </div>
                           ))}
@@ -2216,18 +2274,18 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
 
                   {activitySummary.byUser.length > 0 && (
                     <div className="overflow-hidden rounded-2xl border border-[#E8E4DA] bg-white">
-                      <div className="border-b border-[#F0ECE3] px-4 py-3 text-xs font-semibold text-[#1C1A17]">
-                        Activiteit per familielid
+                      <div className="border-b border-[#F0ECE3] px-4 py-3 text-[12px] font-semibold text-[#1C1A17]">
+                        {t('Activiteit per familielid', 'Activity per family member')}
                       </div>
                       <div className="overflow-x-auto">
-                        <table className="w-full text-left text-xs">
-                          <thead className="border-b border-[#EFEBE2] bg-[#FAF9F5] text-[10.5px] text-[#7B756A] uppercase">
+                        <table className="w-full text-left text-[12px]">
+                          <thead className="border-b border-[#EFEBE2] bg-[#FAF9F5] text-[11px] text-[#7B756A] uppercase">
                             <tr>
-                              <th className="px-4 py-2 font-semibold">Naam</th>
-                              <th className="px-4 py-2 font-semibold">E-mail</th>
-                              <th className="px-4 py-2 text-right font-semibold">Acties</th>
-                              <th className="px-4 py-2 text-right font-semibold">Archivaris</th>
-                              <th className="px-4 py-2 text-right font-semibold">Laatst actief</th>
+                              <th className="px-4 py-2 font-semibold">{t('Naam', 'Name')}</th>
+                              <th className="px-4 py-2 font-semibold">{t('E-mail', 'Email')}</th>
+                              <th className="px-4 py-2 text-right font-semibold">{t('Acties', 'Actions')}</th>
+                              <th className="px-4 py-2 text-right font-semibold">{archivistName}</th>
+                              <th className="px-4 py-2 text-right font-semibold">{t('Laatst actief', 'Last active')}</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-[#F2EFE8]">
@@ -2237,7 +2295,7 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                                 onClick={() =>
                                   setActivityUser((cur) => (cur === u.email ? '' : u.email))
                                 }
-                                className={`cursor-pointer transition hover:bg-[#FAF9F5] ${
+                                className={`cursor-pointer transition hover:bg-[#FAF9F5] max-sm:h-10 ${
                                   activityUser === u.email ? 'bg-[#EFF7F4]' : ''
                                 }`}
                               >
@@ -2252,7 +2310,7 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                                   {u.archivistCount ?? 0}
                                 </td>
                                 <td className="px-4 py-2.5 text-right text-[#7B756A]">
-                                  {u.lastSeen ? formatDateTime(u.lastSeen) : '—'}
+                                  {u.lastSeen ? formatDateTime(u.lastSeen, lang) : '—'}
                                 </td>
                               </tr>
                             ))}
@@ -2263,27 +2321,27 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                   )}
 
                   <div>
-                    <div className="mb-2 text-xs font-semibold tracking-wider text-[#7B756A] uppercase">
-                      Recente gebeurtenissen ({activityEvents.length})
+                    <div className="mb-2 text-[12px] font-semibold tracking-wider text-[#7B756A] uppercase">
+                      {t('Recente gebeurtenissen', 'Recent events')} ({activityEvents.length})
                     </div>
                     {activityEvents.length === 0 ? (
-                      <div className="rounded-2xl border border-[#ECE8DF] bg-white py-10 text-center text-xs text-[#8C867B]">
-                        Nog geen activiteit in deze selectie.
+                      <div className="rounded-2xl border border-[#ECE8DF] bg-white py-10 text-center text-[12px] text-[#8C867B]">
+                        {t('Nog geen activiteit in deze selectie.', 'No activity in this selection yet.')}
                       </div>
                     ) : (
                       <div className="space-y-1.5">
                         {activityEvents.map((ev) => (
                           <div
                             key={ev.id}
-                            className="flex flex-col gap-1 rounded-xl border border-[#ECE8DF] bg-white px-4 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:gap-3"
+                            className="flex flex-col gap-1 rounded-xl border border-[#ECE8DF] bg-white px-4 py-2.5 text-[12px] sm:flex-row sm:items-center sm:justify-between sm:gap-3"
                           >
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="font-semibold text-[#1C1A17]">
                                   {ev.userName || ev.userEmail}
                                 </span>
-                                <span className="rounded-full bg-[#F4F1EA] px-2 py-0.5 text-[10.5px] font-medium text-[#4C4840]">
-                                  {EVENT_TYPE_LABELS[ev.eventType] || ev.eventType}
+                                <span className="rounded-full bg-[#F4F1EA] px-2 py-0.5 text-[11px] font-medium text-[#4C4840]">
+                                  {eventTypeLabel(ev.eventType)}
                                 </span>
                                 {ev.targetLabel && (
                                   <span className="truncate font-medium text-[#265D5A]">
@@ -2294,11 +2352,11 @@ export const AccessManagerModal: React.FC<AccessManagerModalProps> = ({
                             </div>
                             <div className="flex shrink-0 items-center gap-2 text-[11px] whitespace-nowrap text-[#7B756A]">
                               {ev.country && (
-                                <span className="rounded bg-[#FAF9F5] px-1.5 py-0.5 font-mono text-[10px]">
+                                <span className="rounded bg-[#FAF9F5] px-1.5 py-0.5 font-mono text-[11px]">
                                   {ev.country}
                                 </span>
                               )}
-                              <span>{formatDateTime(ev.createdAt)}</span>
+                              <span>{formatDateTime(ev.createdAt, lang)}</span>
                             </div>
                           </div>
                         ))}

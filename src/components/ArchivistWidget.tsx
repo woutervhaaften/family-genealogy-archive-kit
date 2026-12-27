@@ -1741,15 +1741,15 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
   const safeMessages = messages ?? [];
 
   // Launcher placement: never on top of drawer text, tree controls or map controls.
-  // The drawers are 430px wide + 16px inset from sm up, and full-screen sheets on phones.
+  // On phones (<640px), hide the floating launcher while a full-screen drawer/reader is open.
   const drawerOpen = !compactBottom && (rightDrawerOpen || Boolean(activePersonId));
   const launcherPosition = compactBottom
-    ? 'right-3 bottom-4 sm:right-5 sm:bottom-5'
+    ? 'max-sm:hidden right-3 bottom-4 sm:right-5 sm:bottom-5'
     : drawerOpen
-      ? 'right-3 bottom-4 sm:right-[462px] sm:bottom-[196px] lg:bottom-[116px] min-[1540px]:bottom-[68px]'
+      ? 'max-sm:hidden right-3 bottom-4 sm:right-[462px] sm:bottom-[196px] lg:bottom-[116px] min-[1540px]:bottom-[68px]'
       : mobileTreeBarActive
-        ? 'right-3 bottom-[112px] sm:right-5 sm:bottom-[116px] md:bottom-[164px] lg:bottom-[68px]'
-        : 'right-3 bottom-[68px] sm:right-5';
+        ? 'right-3 bottom-[calc(112px+env(safe-area-inset-bottom,0px))] sm:right-5 sm:bottom-[116px] md:bottom-[164px] lg:bottom-[68px]'
+        : 'right-3 bottom-[calc(68px+env(safe-area-inset-bottom,0px))] sm:right-5 sm:bottom-[68px]';
 
   return (
     <>
@@ -1801,7 +1801,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                   onClick={() => setMobileSidebarOpen(true)}
                   title={lang === 'nl' ? 'Chatgeschiedenis openen' : 'Open chat history'}
                   aria-label={lang === 'nl' ? 'Chatgeschiedenis openen' : 'Open chat history'}
-                  className="md:hidden p-2.5 -ml-1.5 rounded-xl text-[#5C564C] hover:text-[#1C1A17] hover:bg-[#EFECE4] transition-colors shrink-0"
+                  className="md:hidden h-10 w-10 flex items-center justify-center -ml-1.5 rounded-xl text-[#5C564C] hover:text-[#1C1A17] hover:bg-[#EFECE4] transition-colors shrink-0"
                 >
                   <PanelLeft className="w-4 h-4" />
                 </button>
@@ -1848,14 +1848,14 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                       {conversationTitle && safeMessages.length > 0 ? (
                         <>
                           <span className="hidden sm:inline text-[#CFC8BC]">/</span>
-                          <span className="hidden sm:inline text-[12.5px] text-[#7D776D] truncate max-w-[220px]">
+                          <span className="hidden sm:inline text-[12px] text-[#7D776D] truncate max-w-[220px]">
                             {conversationTitle}
                           </span>
                         </>
                       ) : (
                         <>
                           <span className="hidden sm:inline text-[#CFC8BC]">·</span>
-                          <span className="hidden sm:inline text-[12.5px] text-[#7D776D] whitespace-nowrap">
+                          <span className="hidden sm:inline text-[12px] text-[#7D776D] whitespace-nowrap">
                             {archivistRole}
                           </span>
                         </>
@@ -1869,9 +1869,9 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                 <button
                   type="button"
                   onClick={toggleVoiceConversation}
-                  title={lang === 'nl' ? 'Spraakgesprek met de archivaris' : 'Voice conversation with the archivist'}
+                  title={lang === 'nl' ? `Spraakgesprek met ${archivistName}` : `Voice conversation with ${archivistName}`}
                   aria-label={lang === 'nl' ? 'Spraakgesprek' : 'Voice mode'}
-                  className={`p-2.5 sm:p-2 rounded-xl transition-colors ${
+                  className={`h-10 w-10 sm:h-auto sm:w-auto sm:p-2 flex items-center justify-center rounded-xl transition-colors ${
                     panelView === 'voice'
                       ? 'bg-[#B8633C] text-white'
                       : 'text-[#6B655C] hover:text-[#1C1A17] hover:bg-[#EFECE4]'
@@ -1885,7 +1885,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                   onClick={startNewChat}
                   title={lang === 'nl' ? 'Nieuwe chat' : 'New chat'}
                   aria-label={lang === 'nl' ? 'Nieuwe chat' : 'New chat'}
-                  className="p-2.5 sm:p-2 rounded-xl text-[#6B655C] hover:text-[#1C1A17] hover:bg-[#EFECE4] transition-colors"
+                  className="h-10 w-10 sm:h-auto sm:w-auto sm:p-2 flex items-center justify-center rounded-xl text-[#6B655C] hover:text-[#1C1A17] hover:bg-[#EFECE4] transition-colors"
                 >
                   <SquarePen className="w-4 h-4" />
                 </button>
@@ -1917,7 +1917,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                   onClick={closePanel}
                   title={lang === 'nl' ? 'Sluiten' : 'Close'}
                   aria-label={lang === 'nl' ? 'Sluiten' : 'Close'}
-                  className="p-2.5 sm:p-2 rounded-xl text-[#6B655C] hover:text-[#1C1A17] hover:bg-[#EFECE4] transition-colors"
+                  className="h-10 w-10 sm:h-auto sm:w-auto sm:p-2 flex items-center justify-center rounded-xl text-[#6B655C] hover:text-[#1C1A17] hover:bg-[#EFECE4] transition-colors"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -1984,7 +1984,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                                 key={i}
                                 type="button"
                                 onClick={() => void sendQuestion(label)}
-                                className="group flex items-start justify-between gap-2.5 p-3.5 rounded-2xl bg-white hover:bg-[#F5F3ED] border border-[#E6E2D8] hover:border-[#CFC8BA] text-[13.5px] text-[#2B2723] leading-snug transition-all shadow-[0_1px_2px_rgba(28,25,20,0.03)]"
+                                className="group text-left flex items-start justify-between gap-2.5 p-3.5 rounded-2xl bg-white hover:bg-[#F5F3ED] border border-[#E6E2D8] hover:border-[#CFC8BA] text-[14px] text-[#2B2723] leading-snug transition-all shadow-[0_1px_2px_rgba(28,25,20,0.03)]"
                               >
                                 <span className="line-clamp-2">{label}</span>
                                 <ArrowUpRight className="w-4 h-4 text-[#A8A095] group-hover:text-[#B8633C] shrink-0 mt-0.5 transition-colors" />
@@ -2004,7 +2004,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                             );
                             window.setTimeout(() => inputRef.current?.focus(), 40);
                           }}
-                          className="mt-4 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#F3F1EB] hover:bg-[#EAE6DC] border border-[#E3DDD1] text-[12.5px] font-medium text-[#3A352E] transition-colors"
+                          className="mt-4 inline-flex max-sm:min-h-10 items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#F3F1EB] hover:bg-[#EAE6DC] border border-[#E3DDD1] text-[12px] font-medium text-[#3A352E] transition-colors"
                         >
                           <FilePlus2 className="w-3.5 h-3.5 text-[#1F514C] shrink-0" />
                           <span>
@@ -2020,7 +2020,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                         {safeMessages.map((m, idx) =>
                           m.role === 'user' ? (
                             <div key={m.id} className="flex justify-end">
-                              <div className="max-w-[85%] rounded-[20px] bg-[#F1EFE9] text-[#1C1A17] px-4 py-2.5 text-[14.5px] leading-relaxed whitespace-pre-wrap border border-[#E7E3D8]/70 space-y-2">
+                              <div className="max-w-[85%] rounded-[20px] bg-[#F1EFE9] text-[#1C1A17] px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap border border-[#E7E3D8]/70 space-y-2">
                                 {(m.attachments ?? []).length > 0 && (
                                   <div className="flex flex-wrap gap-1.5">
                                     {(m.attachments ?? []).map((att) => (
@@ -2081,6 +2081,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                   onStop={() => abortCtrlRef.current?.abort()}
                   loading={loading}
                   lang={lang}
+                  archivistName={archivistName}
                   voicePhase={voicePhase}
                   voiceError={voiceError}
                   onClearVoiceError={() => setVoiceError(null)}

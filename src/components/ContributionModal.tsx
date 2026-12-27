@@ -402,6 +402,9 @@ export const ContributionModal: React.FC<ContributionModalProps> = ({
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('Bijdragen aan het familiearchief', 'Contribute to the family archive')}
         className="pill-shadow flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl bg-[#FAF9F5]"
         onClick={(e) => e.stopPropagation()}
       >
@@ -415,7 +418,7 @@ export const ContributionModal: React.FC<ContributionModalProps> = ({
               <h2 className="font-serif-editorial text-xl leading-tight text-[#1C1A17] sm:text-2xl">
                 {t('Bijdragen aan het familiearchief', 'Contribute to the family archive')}
               </h2>
-              <p className="text-xs text-[#6B665D]">
+              <p className="text-[12px] text-[#6B665D]">
                 {t(
                   'Deel een correctie, herinnering, foto of document ter beoordeling door de beheerder.',
                   'Share a correction, memory, photo, or document for review by the archive administrator.',
@@ -427,7 +430,7 @@ export const ContributionModal: React.FC<ContributionModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label={t('Sluiten', 'Close')}
-            className="-mr-1.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#6B665D] transition hover:bg-[#F2F0E9] hover:text-[#1C1A17]"
+            className="-mr-1.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#6B665D] transition hover:bg-[#F2F0E9] hover:text-[#1C1A17]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -441,7 +444,7 @@ export const ContributionModal: React.FC<ContributionModalProps> = ({
               setTab('new');
               setSubmittedTitle(null);
             }}
-            className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
+            className={`max-sm:min-h-10 rounded-full px-3.5 py-1.5 text-[12px] font-medium transition ${
               tab === 'new' ? 'bg-[#1C1A17] text-[#FAF9F5]' : 'text-[#5C5850] hover:bg-[#F2F0E9]'
             }`}
           >
@@ -450,7 +453,7 @@ export const ContributionModal: React.FC<ContributionModalProps> = ({
           <button
             type="button"
             onClick={() => setTab('mine')}
-            className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition ${
+            className={`max-sm:min-h-10 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-medium transition ${
               tab === 'mine' ? 'bg-[#1C1A17] text-[#FAF9F5]' : 'text-[#5C5850] hover:bg-[#F2F0E9]'
             }`}
           >
@@ -513,9 +516,9 @@ export const ContributionModal: React.FC<ContributionModalProps> = ({
                         key={cat.id}
                         type="button"
                         onClick={() => setCategory(cat.id)}
-                        className={`rounded-full border px-3 py-1.5 text-xs font-medium transition ${
+                        className={`max-sm:min-h-10 rounded-full border px-3 py-1.5 text-[12px] font-medium transition ${
                           category === cat.id
-                            ? 'border-[#265D5A] bg-[#265D5A] text-white'
+                            ? 'border-[#1C1A17] bg-[#1C1A17] text-[#FAF9F5]'
                             : 'border-[#DFDAD0] bg-white text-[#4C4840] hover:border-[#B6AFA2]'
                         }`}
                       >
@@ -537,7 +540,7 @@ export const ContributionModal: React.FC<ContributionModalProps> = ({
                           key={sc}
                           type="button"
                           onClick={() => setTreeScope(sc)}
-                          className={`rounded-full border px-3 py-1 text-[11px] font-medium transition ${
+                          className={`max-sm:min-h-10 rounded-full border px-3 py-1.5 text-[12px] font-medium transition ${
                             treeScope === sc
                               ? 'border-[#1C1A17] bg-[#1C1A17] text-[#FAF9F5]'
                               : 'border-[#DFDAD0] bg-white text-[#5C5850] hover:border-[#ABA599]'
@@ -584,8 +587,8 @@ export const ContributionModal: React.FC<ContributionModalProps> = ({
                             setPersonQuery(e.target.value);
                             setPersonMenuOpen(true);
                           }}
-                          placeholder={t('Zoek een familielid in de stamboom…', 'Search a relative in the tree…')}
-                          className="w-full rounded-xl border border-[#DDD8CE] bg-white py-2 pr-3 pl-8.5 text-base text-[#1C1A17] placeholder:text-[#A39D91] focus:border-[#265D5A] focus:outline-none sm:text-xs"
+                          placeholder={t('Zoek familielid…', 'Search relative…')}
+                          className="w-full text-ellipsis rounded-xl border border-[#DDD8CE] bg-white py-2 pr-3 pl-8.5 text-base text-[#1C1A17] placeholder:text-[#A39D91] focus:border-[#265D5A] focus:outline-none sm:text-[12px]"
                         />
                       </div>
                       {personMenuOpen && matchingPeople.length > 0 && (
@@ -632,10 +635,10 @@ export const ContributionModal: React.FC<ContributionModalProps> = ({
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
                     placeholder={t(
-                      'Bijv. Geboortedatum klopt niet / Foto van opa in 1968',
-                      'e.g. Birth date correction / Photo of grandfather in 1968',
+                      'Bijv. Geboortedatum klopt niet',
+                      'e.g. Birth date correction',
                     )}
-                    className="w-full rounded-xl border border-[#DDD8CE] bg-white px-3.5 py-2.5 text-base text-[#1C1A17] placeholder:text-[#A39D91] focus:border-[#265D5A] focus:outline-none sm:text-xs"
+                    className="w-full text-ellipsis rounded-xl border border-[#DDD8CE] bg-white px-3.5 py-2.5 text-base text-[#1C1A17] placeholder:text-[#A39D91] focus:border-[#265D5A] focus:outline-none sm:text-[12px]"
                   />
                 </div>
 

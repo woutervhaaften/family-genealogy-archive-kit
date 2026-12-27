@@ -25,9 +25,6 @@ export default defineConfig({
           if (id.includes('/node_modules/maplibre-gl/')) {
             return 'vendor-maplibre';
           }
-          if (id.includes('/node_modules/lucide-react/')) {
-            return 'vendor-lucide';
-          }
           if (id.includes('/node_modules/posthog-js/')) {
             return 'vendor-posthog';
           }
@@ -37,14 +34,8 @@ export default defineConfig({
           ) {
             return 'vendor-geo';
           }
-          if (
-            id.includes('/node_modules/d3') ||
-            id.includes('/node_modules/internmap/') ||
-            id.includes('/node_modules/delaunator/') ||
-            id.includes('/node_modules/robust-predicates/')
-          ) {
-            return 'vendor-d3';
-          }
+          // Let Rollup split icons and D3 by actual usage. Grouping entire
+          // packages pulls the secondary views' icons and projections into boot.
           return undefined;
         },
       },

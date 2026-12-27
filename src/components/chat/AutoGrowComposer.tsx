@@ -24,6 +24,7 @@ interface AutoGrowComposerProps {
   onStop?: () => void;
   loading: boolean;
   lang: 'nl' | 'en';
+  archivistName?: string;
   voicePhase: 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
   voiceError: string | null;
   onClearVoiceError: () => void;
@@ -53,6 +54,7 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
   onStop,
   loading,
   lang,
+  archivistName,
   voicePhase,
   voiceError,
   onClearVoiceError,
@@ -211,13 +213,13 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
                   ? 'Luisteren… spreek je vraag in'
                   : 'Listening… speak your question'
                 : lang === 'nl'
-                  ? 'Stel de archivaris een vraag…'
-                  : 'Ask the archivist a question…'
+                  ? (archivistName ? `Stel ${archivistName} een vraag…` : 'Stel de archivaris een vraag…')
+                  : (archivistName ? `Ask ${archivistName} a question…` : 'Ask the archivist a question…')
             }
             aria-label={
               lang === 'nl'
-                ? 'Stel de archivaris een vraag'
-                : 'Ask the archivist a question'
+                ? (archivistName ? `Stel ${archivistName} een vraag` : 'Stel de archivaris een vraag')
+                : (archivistName ? `Ask ${archivistName} a question` : 'Ask the archivist a question')
             }
             className="w-full resize-none bg-transparent text-[16px] sm:text-[15px] text-[#1C1A17] placeholder:text-[#948E83] focus:outline-none leading-[1.5] min-h-[26px]"
             style={{ maxHeight: `${MAX_TEXTAREA_HEIGHT}px` }}
@@ -251,7 +253,7 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
                         : 'Attach file (photo, PDF or text)'
                     }
                     aria-label={lang === 'nl' ? 'Bijlage toevoegen' : 'Attach file'}
-                    className="inline-flex items-center justify-center gap-1.5 h-9 w-9 md:h-auto md:w-auto md:px-2 md:py-1.5 rounded-xl text-[12px] font-medium text-[#6B655C] hover:bg-[#F3F1EB] hover:text-[#1C1A17] disabled:opacity-45 transition-colors shrink-0"
+                    className="inline-flex items-center justify-center gap-1.5 h-10 w-10 md:h-auto md:w-auto md:px-2 md:py-1.5 rounded-xl text-[12px] font-medium text-[#6B655C] hover:bg-[#F3F1EB] hover:text-[#1C1A17] disabled:opacity-45 transition-colors shrink-0"
                   >
                     <Paperclip className="w-4 h-4 md:w-3.5 md:h-3.5" />
                   </button>
@@ -271,7 +273,7 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
                       : 'Dictate question'
                 }
                 aria-label={lang === 'nl' ? 'Microfoon' : 'Microphone'}
-                className={`inline-flex items-center justify-center gap-1.5 h-9 w-9 md:h-auto md:w-auto md:px-2 md:py-1.5 rounded-xl text-[12px] font-medium transition-colors shrink-0 ${
+                className={`inline-flex items-center justify-center gap-1.5 h-10 w-10 md:h-auto md:w-auto md:px-2 md:py-1.5 rounded-xl text-[12px] font-medium transition-colors shrink-0 ${
                   voicePhase === 'listening'
                     ? 'bg-[#D96B3B] text-white animate-pulse'
                     : voicePhase === 'transcribing'
@@ -300,9 +302,13 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
               <button
                 type="button"
                 onClick={onStartVoiceMode}
-                title={lang === 'nl' ? 'Spraakgesprek met de archivaris (Gemini)' : 'Voice conversation with the archivist (Gemini)'}
+                title={
+                  lang === 'nl'
+                    ? (archivistName ? `Spraakgesprek met ${archivistName} (Gemini)` : 'Spraakgesprek met de archivaris (Gemini)')
+                    : (archivistName ? `Voice conversation with ${archivistName} (Gemini)` : 'Voice conversation with the archivist (Gemini)')
+                }
                 aria-label={lang === 'nl' ? 'Spraakgesprek' : 'Voice mode'}
-                className="inline-flex items-center justify-center gap-1.5 h-9 w-9 md:h-auto md:w-auto md:px-2 md:py-1.5 rounded-xl text-[12px] font-medium text-[#6B655C] hover:bg-[#F3F1EB] hover:text-[#1C1A17] transition-colors shrink-0"
+                className="hidden sm:inline-flex items-center justify-center gap-1.5 h-9 w-9 md:h-auto md:w-auto md:px-2 md:py-1.5 rounded-xl text-[12px] font-medium text-[#6B655C] hover:bg-[#F3F1EB] hover:text-[#1C1A17] transition-colors shrink-0"
               >
                 <AudioLines className="w-4 h-4 md:w-3.5 md:h-3.5" />
                 <span className="hidden md:inline">
@@ -333,7 +339,7 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
                     aria-haspopup="listbox"
                     aria-expanded={openMenu === 'model'}
                     aria-label={lang === 'nl' ? 'Kies AI-model' : 'Choose AI model'}
-                    className={`flex items-center gap-1 h-9 md:h-auto px-2 md:py-1.5 rounded-xl text-[12px] font-medium transition-colors max-w-full sm:max-w-[155px] ${
+                    className={`flex items-center gap-1 h-10 sm:h-9 md:h-auto px-1.5 sm:px-2 md:py-1.5 rounded-xl text-[12px] font-medium transition-colors max-w-full sm:max-w-[155px] ${
                       openMenu === 'model'
                         ? 'bg-[#EFECE4] text-[#1C1A17]'
                         : 'text-[#5C564C] hover:bg-[#F3F1EB] hover:text-[#1C1A17]'
@@ -353,7 +359,7 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
                       aria-label={lang === 'nl' ? 'Beschikbare modellen' : 'Available models'}
                       className="absolute bottom-full right-0 mb-2 w-[268px] max-w-[calc(100vw-56px)] max-h-[min(55dvh,420px)] overflow-y-auto rounded-2xl bg-white border border-[#E2DDD2] shadow-[0_12px_36px_rgba(24,20,16,0.16)] p-1.5 z-30"
                     >
-                      <div className="px-2.5 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-[#8C867B]">
+                      <div className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-[#8C867B]">
                         {lang === 'nl' ? 'Model' : 'Model'}
                       </div>
                       <div className="space-y-0.5">
@@ -381,11 +387,11 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
                             >
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5">
-                                  <span className="text-[12.5px] font-medium truncate">
+                                  <span className="text-[12px] font-medium truncate">
                                     {opt.label}
                                   </span>
                                   {!opt.available && (
-                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#F3F0E9] text-[10px] text-[#847D72]">
+                                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-[#F3F0E9] text-[11px] text-[#847D72]">
                                       <Lock className="w-2.5 h-2.5" />
                                       <span>{lang === 'nl' ? 'API-sleutel' : 'API key'}</span>
                                     </span>
@@ -419,7 +425,7 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
                     aria-expanded={openMenu === 'reasoning'}
                     aria-label={lang === 'nl' ? 'Redeneersterkte' : 'Reasoning strength'}
                     title={lang === 'nl' ? 'Redeneersterkte' : 'Reasoning strength'}
-                    className={`flex items-center gap-1 h-9 md:h-auto px-2 md:py-1.5 rounded-xl text-[12px] font-medium whitespace-nowrap transition-colors ${
+                    className={`flex items-center gap-1 h-10 sm:h-9 md:h-auto px-1.5 sm:px-2 md:py-1.5 rounded-xl text-[12px] font-medium whitespace-nowrap transition-colors ${
                       openMenu === 'reasoning'
                         ? 'bg-[#EFECE4] text-[#1C1A17]'
                         : 'text-[#6B655C] hover:bg-[#F3F1EB] hover:text-[#1C1A17]'
@@ -440,7 +446,7 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
                       aria-label={lang === 'nl' ? 'Redeneersterkte' : 'Reasoning strength'}
                       className="absolute bottom-full right-0 mb-2 w-[188px] rounded-2xl bg-white border border-[#E2DDD2] shadow-[0_12px_36px_rgba(24,20,16,0.16)] p-1.5 z-30"
                     >
-                      <div className="px-2.5 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-[#8C867B]">
+                      <div className="px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-[#8C867B]">
                         {lang === 'nl' ? 'Redeneersterkte' : 'Reasoning'}
                       </div>
                       <div className="space-y-0.5">
@@ -475,10 +481,10 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
                               }`}
                             >
                               <div>
-                                <div className="text-[12.5px] font-medium">
+                                <div className="text-[12px] font-medium">
                                   {lang === 'nl' ? lvl.labelNl : lvl.labelEn}
                                 </div>
-                                <div className="text-[10.5px] text-[#847D72]">{hint}</div>
+                                <div className="text-[11px] text-[#847D72]">{hint}</div>
                               </div>
                               {isSelected && (
                                 <Check className="w-3.5 h-3.5 text-[#B8633C] shrink-0" />
@@ -498,7 +504,7 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
                   type="button"
                   onClick={onStop}
                   aria-label={lang === 'nl' ? 'Stop antwoord' : 'Stop generating'}
-                  className="ml-0.5 w-9 h-9 md:w-8 md:h-8 rounded-full bg-[#1C1A17] hover:bg-[#322E29] text-[#FAF9F5] flex items-center justify-center transition-colors shadow-xs shrink-0"
+                  className="ml-0.5 w-10 h-10 md:w-8 md:h-8 rounded-full bg-[#1C1A17] hover:bg-[#322E29] text-[#FAF9F5] flex items-center justify-center transition-colors shadow-xs shrink-0"
                 >
                   <Square className="w-3 h-3 fill-current" />
                 </button>
@@ -508,7 +514,7 @@ export const AutoGrowComposer: React.FC<AutoGrowComposerProps> = ({
                   disabled={!canSend}
                   onClick={onSend}
                   aria-label={lang === 'nl' ? 'Verstuur vraag' : 'Send question'}
-                  className="ml-0.5 w-9 h-9 md:w-8 md:h-8 rounded-full bg-[#B8633C] hover:bg-[#A35430] disabled:bg-[#E5E0D6] disabled:text-[#A59E92] text-white flex items-center justify-center transition-colors shadow-xs shrink-0"
+                  className="ml-0.5 w-10 h-10 md:w-8 md:h-8 rounded-full bg-[#B8633C] hover:bg-[#A35430] disabled:bg-[#E5E0D6] disabled:text-[#A59E92] text-white flex items-center justify-center transition-colors shadow-xs shrink-0"
                 >
                   <ArrowUp className="w-4 h-4 stroke-[2.25]" />
                 </button>

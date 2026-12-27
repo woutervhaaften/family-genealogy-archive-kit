@@ -21,6 +21,7 @@ import {
 import {
   ArchiveStorageError,
   checkScopedArchiveEtag,
+  computeArchiveScopeFingerprint,
   getArchiveConfig,
   getArchiveReadContext,
   getAssetScopesFromDb,
@@ -2319,11 +2320,15 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
   // 6. Authenticated viewer identity endpoint (with role, allowedTrees, avatarUrl, analytics)
   if (pathname === '/api/auth/me' && request.method === 'GET') {
     const dbConfig = await getArchiveConfig(env.DB);
+    const scopeFingerprint = await computeArchiveScopeFingerprint(
+      dbConfig, auth.member.allowedTrees, auth.member.role, auth.member.defaultRootId,
+    );
     const allowedSet = new Set<string>(auth.member.allowedTrees);
     const dynamicScopes = treeScopeMeta(dbConfig)
       .filter((s) => auth.member.role === 'admin' || allowedSet.has(s.id));
 
     return jsonResponse({
+      scopeFingerprint,
       email: auth.member.email,
       name: auth.member.name,
       greeting: auth.member.greeting,
@@ -2363,8 +2368,8 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
   // Each wire representation and scoped subresource has a distinct strong validator.
   if (archiveRead) {
     const mode = url.searchParams.get('mode') ?? 'full';
-    if (mode !== 'full' && mode !== 'core') return jsonResponse({ error: 'Invalid archive mode' }, 400);
-    const rawLang = mode === 'core' ? url.searchParams.get('lang') : null;
+    if (mode !== 'full' && mode !== 'core' && mode !== 'boot') return jsonResponse({ error: 'Invalid archive mode' }, 400);
+    const rawLang = mode !== 'full' ? url.searchParams.get('lang') : null;
     if (rawLang !== null && rawLang !== 'nl' && rawLang !== 'en') {
       return jsonResponse({ error: 'Invalid archive lang' }, 400);
     }
@@ -2388,8 +2393,8 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     const kind = detailRoute[1]!;
     const loadDetail = kind === 'story' ? getScopedStoryDetailFromDb : getScopedArtifactDetailFromDb;
     const result = await loadDetail(env.DB, auth.member.allowedTrees, detailRoute[2]!, staticArchive, auth.member.role);
-    // Missing and forbidden IDs are indistinguishable, even with If-None-Match: *.
-    if (!result) return jsonResponse({ error: 'Forbidden' }, 403);
+    // Uniform 404 keeps missing and out-of-scope IDs indistinguishable without wiping valid sessions.
+    if (!result) return jsonResponse({ error: 'Not found' }, 404);
     const { detail, etag, version } = result;
     const matched = matchesArchiveEtag(request.headers.get('if-none-match'), etag);
     return archiveResponse(matched ? null : JSON.stringify({ [kind]: detail, version }), etag, version);
@@ -2403,7 +2408,7 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     const result = await getScopedArchiveResourceFromDb(
       env.DB, resource, auth.member.allowedTrees, auth.member.role, personId, condition, staticArchive,
     );
-    if (!result) return jsonResponse({ error: 'Forbidden' }, 403);
+    if (!result) return jsonResponse({ error: 'Not found' }, 404);
     const { json, etag, version } = result;
     return archiveResponse(matchesArchiveEtag(condition, etag) ? null : json, etag, version);
   }

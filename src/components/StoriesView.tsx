@@ -5,6 +5,8 @@ import {
   ArrowUpDown,
   BookOpen,
   Calendar,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Compass,
   ExternalLink,
@@ -555,7 +557,7 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
                   lang={code}
                   aria-pressed={lang === code}
                   onClick={() => setLang(code)}
-                  className={`min-h-10 min-w-10 rounded-full transition ${
+                  className={`min-h-10 min-w-10 rounded-full transition sm:min-h-8 sm:min-w-9 ${
                     lang === code ? 'bg-[#1C1A17] text-[#FAF9F5]' : 'text-[#6B665D] hover:bg-[#EFECE4]'
                   }`}
                 >
@@ -579,7 +581,7 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
               }
               className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#E6E2D8] bg-white text-[#4C4840] transition hover:border-[#C9C2B4] hover:text-[#1C1A17] disabled:opacity-30"
             >
-              <ArrowLeft className="h-4 w-4" />
+              <ChevronLeft className="h-4 w-4" />
             </button>
             <button
               onClick={() => nextEntry && onNavigate(nextEntry.story.id)}
@@ -592,7 +594,7 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
               }
               className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#E6E2D8] bg-white text-[#4C4840] transition hover:border-[#C9C2B4] hover:text-[#1C1A17] disabled:opacity-30"
             >
-              <ArrowRight className="h-4 w-4" />
+              <ChevronRight className="h-4 w-4" />
             </button>
             <button
               onClick={onClose}
@@ -1725,7 +1727,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                     'Search title, person, place or source…',
                   )}
                   aria-label={t('Zoek verhalen', 'Search stories')}
-                  className="h-10 w-full rounded-xl border border-[#E4DFD5] bg-[#FDFCF9] pr-10 pl-9 text-xs text-[#1C1A17] placeholder:text-[#7B756A] [&::-webkit-search-cancel-button]:hidden focus:border-[#1F514C] focus:bg-white focus:outline-none sm:h-9"
+                  className="h-10 w-full rounded-xl border border-[#E4DFD5] bg-[#FDFCF9] pr-10 pl-9 text-[16px] placeholder:text-[12px] sm:text-[14px] text-[#1C1A17] placeholder:text-[#7B756A] [&::-webkit-search-cancel-button]:hidden focus:border-[#1F514C] focus:bg-white focus:outline-none sm:h-9"
                 />
                 {query && (
                   <button

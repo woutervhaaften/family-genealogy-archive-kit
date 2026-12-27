@@ -10,7 +10,7 @@ This handbook codifies the reusable visual design language, multi-view genealogy
 - **Reference tone:** Calm archival museum book inspired by Rijksmuseum catalogues and classic Dutch book typography. Zero garish gradients, zero emoji icons in UI chrome, generous whitespace, and warm ink shadows (`rgba(28, 26, 23, 0.06–0.10)`) rather than cold neutral grey.
 - **Typography:**
   - **Editorial serif (`Newsreader`):** Page titles, person names, dates/years, pull-quotes, and historical place essays. Keep titles at weight `400` so scale and whitespace—not heavy bolding—carry the hierarchy.
-  - **Clean geometric sans (`Inter`):** Navigation, filters, tables, metadata, badges, and interactive controls.
+  - **Clean geometric sans (`Inter`):** Navigation, filters, tables, metadata, badges, and interactive controls. Standardize on a **global 3-token UI label scale** (`12px` primary control/meta label, `11px` compact micro-badge, `14px` body/list label; always **`16px` minimum** on mobile inputs to prevent iOS Safari auto-zoom).
   - **Display serif (`Cormorant Garamond`):** Engraved monograms (when no verified portrait exists) and large documentary film numerals.
 - **Surface & Ink Tokens (Single Source of Truth):**
   - Store all surface, ink, and branch colors in **one shared token module** consumed by CSS, D3/SVG trees, MapLibre layers, and Canvas/DOM film stages so branch hues never drift across views.
@@ -109,7 +109,7 @@ Every screen progressively discloses evidence from quick glance to full primary-
     import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
     maplibregl.setWorkerUrl(maplibreWorkerUrl);
     ```
-  - Use free, zero-API-key **OpenFreeMap** vector styles (`https://tiles.openfreemap.org/styles/positron` with a subtle warm sepia canvas filter for *Archival* mode; `https://tiles.openfreemap.org/styles/liberty` for *Topographic* mode) with verified `['Noto Sans Bold']` glyphs. Avoid anonymous raster tile hosts.
+  - Use free, zero-API-key **OpenFreeMap** vector styles (`https://tiles.openfreemap.org/styles/positron` with a subtle warm sepia canvas filter for *Archival* mode; `https://tiles.openfreemap.org/styles/liberty` for *Topographic* mode) with verified `['Noto Sans Bold']` glyphs. Add `<link rel="preconnect" href="https://tiles.openfreemap.org" crossorigin>` and a **bounded public-only Service Worker tile cache** (caching only public OpenFreeMap vector tiles/glyphs, **never** any authenticated private family data!) for instant 3D Globe rendering. Avoid anonymous raster tile hosts.
   - Sum per-place record counts inside clusters via MapLibre `clusterProperties`.
 - **Safe Style Switching:** Increment a `styleGen` ref on every `setStyle()` call, ignore stale `style.load` callbacks from earlier generations, reattach idempotent sources/layers from a `latestDataRef` (never stale closure state), and handle `error` events so `mapReady` never deadlocks if a tile style request fails.
 - **Preventing Cross-Branch Leaks on Shared Places (Critical!):**
@@ -156,9 +156,9 @@ Compute deterministic Bayesian posterior scores (`0–100`) under the hood, but 
 
 ### Mobile (`360–390px`), Desktop (`1440px`), PWA Install, Perceived Speed & Hidden Mac Visual QA Gate
 - **CLS `<= 0.004` & Font Discipline:** Reserve explicit aspect-ratio / height boxes (`h-60 sm:h-72`, fixed Story Reader hero frames, stable desktop `NL ↔ EN` header widths, `0.000` Register/Pedigree CLS) on every image and card so lazy decoding and `NL ↔ EN` or tab switches cause virtually zero layout shift (`CLS <= 0.004`); drop unused font italics, include real `Newsreader 600` (avoiding faux-bold), and configure measured fallback font metrics.
-- **Hidden Mac Visual QA Gate Lessons (Mandatory Before Deploy):**
-  - Run automated off-screen real-browser smoke tests on BOTH mobile (`390×844`) and desktop (`1440×900`) opening real `PersonDrawer` / `PersonFullPage` views across featured photo galleries (catching numeric-field runtime crashes that static TypeScript misses).
-  - Verify **`100% >= 40×40px` mobile tap targets** across 3D Globe map pills, Pedigree side-branches buttons (`min-h-10`), Stories, and Registers, with **safe clearance from the floating AI-archivist orb** so bottom controls never collide.
+- **Hidden Mac Visual QA Gate Lessons (Mandatory Before Deploy — `360×800` Android + `390×844` iPhone + `1440×900` Desktop):**
+  - Run automated off-screen real-browser smoke tests on **`360×800` Android**, **`390×844` iPhone**, and **`1440×900` Desktop** opening real `PersonDrawer` / `PersonFullPage` views across featured photo galleries (catching numeric-field runtime crashes that static TypeScript misses).
+  - Verify **`100% >= 40×40px` mobile tap targets** across 3D Globe map pills, Pedigree side-branches buttons (`min-h-10`), Stories, and Registers, with **safe clearance from the floating AI-archivist orb on `360×800` Android** so bottom controls never collide.
   - Scope tree zoom controls strictly to `activeTab === 'tree'` so they never float over other tabs.
 - **Network-Aware Prefetch:** Guard chunk prefetching against `navigator.connection.saveData` / `2g`; idle-prefetch only tiny high-frequency chunks (`CommandSearch`, `TimelineView`) on `4g`, hover/focus-prefetch secondary views, and **never** prefetch heavy map/geo bundles (`vendor-maplibre`, `vendor-geo`).
 - **PWA Mobile Install UX, `vite:preloadError` & Zero-Private-Data Offline `503` SW:**

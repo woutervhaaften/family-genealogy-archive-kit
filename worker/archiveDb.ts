@@ -122,7 +122,7 @@ export interface ArchiveSiteConfig {
   perspectives: ArchivePerspectiveConfig[];
 }
 
-export type ArchivePayloadMode = 'full' | 'core';
+export type ArchivePayloadMode = 'full' | 'core' | 'boot';
 
 type ArchiveWireLang = 'both' | 'nl' | 'en';
 type VerificationSummary = { summaryNl?: string; summaryEn?: string };
@@ -138,10 +138,10 @@ export interface ScopedArchiveResult {
     curatedFilms?: Record<string, unknown>;
     filmAudioManifest?: Record<string, unknown>;
     config: ArchiveSiteConfig;
-    wireFormat?: typeof CORE_WIRE.wireFormat;
+    wireFormat?: typeof CORE_WIRE.wireFormat | typeof BOOT_WIRE;
     wireLang?: ArchiveWireLang;
     verificationFactorDict?: Record<string, unknown>[];
-    deferred?: typeof CORE_WIRE.deferred & { altLang?: 'nl' | 'en' };
+    deferred?: typeof CORE_WIRE.deferred & { fullCore?: boolean; altLang?: 'nl' | 'en' };
     verificationSummaries?: Record<string, VerificationSummary>;
     personEventsDict?: Record<string, Record<string, unknown>>;
   };
@@ -218,7 +218,7 @@ const GENERIC_FALLBACK_CONFIG: ArchiveSiteConfig = {
 //       full-tree ~22 MiB payloads are NEVER pinned in Worker isolate RAM.
 
 // Bump when ACLs or payload semantics change independently of the D1 version.
-const ACL_PAYLOAD_REV = 'r1';
+const ACL_PAYLOAD_REV = 'r2';
 const MAX_SCOPED_CACHE_ENTRIES = 2;
 const MAX_SCOPED_CACHE_BYTES = 4 * 1024 * 1024;
 const MAX_ETAG_CACHE_ENTRIES = 32;
@@ -311,13 +311,24 @@ function buildScopedCacheKey(
   const sortedScopes = [...normalizeTreeScopes(allowedTrees, config)].sort();
   const safeRole = role === 'admin' ? 'admin' : 'member';
   const scopeKey = JSON.stringify([ACL_PAYLOAD_REV, sortedScopes, safeRole, preferredRootId || '']);
-  const format = mode === 'core' ? CORE_WIRE.wireFormat : mode;
+  const format = mode === 'boot' ? BOOT_WIRE : mode === 'core' ? CORE_WIRE.wireFormat : mode;
+  const wireLang = mode === 'full' ? 'both' : lang;
   return {
     sortedScopes,
     scopeKey,
-    cacheKey: JSON.stringify([version, scopeKey, format, mode === 'core' ? lang : 'both']),
-    prefix: mode === 'core' ? format + '-' : '',
+    cacheKey: JSON.stringify([version, scopeKey, format, wireLang]),
+    prefix: mode === 'full' ? '' : format + '-',
   };
+}
+
+export async function computeArchiveScopeFingerprint(
+  config: ArchiveSiteConfig,
+  allowedTrees: string[],
+  role: string,
+  preferredRootId?: string | null,
+): Promise<string> {
+  const { scopeKey } = buildScopedCacheKey(config, '0', allowedTrees, role, preferredRootId, 'full', 'both');
+  return shortDigest(scopeKey);
 }
 
 function buildSubResourceCacheKey(
@@ -422,10 +433,12 @@ async function fetchPaginatedScopedJsonRows<T>(
   table: 'archive_people' | 'archive_stories' | 'archive_artifacts' | 'archive_events',
   queryScopes: string[],
   pageSize: number,
+  bootPeople = false,
 ): Promise<T[]> {
   if (queryScopes.length === 0) return [];
   const placeholders = queryScopes.map(() => '?').join(', ');
-  const sql = `SELECT id, data_json FROM ${table} WHERE tree_scope IN (${placeholders}) AND id > ? ORDER BY id ASC LIMIT ?`;
+  const projection = bootPeople && table === 'archive_people' ? BOOT_PEOPLE_SQL : 'data_json';
+  const sql = `SELECT id, ${projection} FROM ${table} WHERE tree_scope IN (${placeholders}) AND id > ? ORDER BY id ASC LIMIT ?`;
   const out: T[] = [];
   let cursor = '';
 
@@ -504,7 +517,12 @@ async function fetchChronicleRows<T>(
 
 async function fetchArchiveMetaMap(db: D1Database, mode: ArchivePayloadMode | 'films'): Promise<Map<string, unknown>> {
   const filmKeys = "('branchFilmScripts', 'personFilmScripts', 'filmAudioManifest')";
-  const where = mode === 'full' ? '' : ` WHERE key ${mode === 'core' ? 'NOT IN' : 'IN'} ${filmKeys}`;
+  const where =
+    mode === 'full'
+      ? ''
+      : mode === 'boot'
+        ? " WHERE key = 'meta'"
+        : ` WHERE key ${mode === 'core' ? 'NOT IN' : 'IN'} ${filmKeys}`;
   const res = await db.prepare('SELECT key, value_json FROM archive_meta' + where).all<{
     key: string;
     value_json: string;
@@ -820,6 +838,60 @@ const CORE_WIRE = {
   deferred: { sources: true, films: true, storyBodies: true, artifactTexts: true },
 } as const;
 
+const BOOT_WIRE = 'boot-v1';
+// 28 projected fields = 56 SQLite json_object() arguments (comfortably under D1's 100-arg limit).
+const BOOT_PERSON_FIELDS = [
+  'id', 'displayName', 'firstName', 'lastName', 'maidenName', 'nickname', 'gender', 'branch',
+  'birthYear', 'deathYear', 'birthDate', 'deathDate', 'birthPlace', 'deathPlace', 'isLiving',
+  'fatherId', 'motherId', 'parentIds', 'spouseIds', 'formerSpouseIds', 'childrenIds', 'portrait',
+  'confidence', 'verificationScore', 'verificationTier', 'linkedToFamily', 'sourceIds', 'artifactIds',
+] as const;
+const BOOT_PEOPLE_SQL = `json_object(${BOOT_PERSON_FIELDS.map(key =>
+  `'${key}', data_json -> '$.${key}'`).join(', ')}) AS data_json`;
+
+function compactBoot(
+  filtered: ScopedArchiveResult['dataset'],
+  lang: ArchiveWireLang,
+): ScopedArchiveResult['dataset'] {
+  const allowedIds = new Set(filtered.people.map(p => p.id));
+  const people = filtered.people.map(person => {
+    const row: WireRow = {};
+    for (const key of BOOT_PERSON_FIELDS) {
+      let value = (person as unknown as WireRow)[key];
+      if (key === 'parentIds' && Array.isArray(value)) {
+        value = value.filter((id): id is string => typeof id === 'string' && allowedIds.has(id));
+      }
+      if (
+        stripEmpty(value) === undefined ||
+        (key === 'isLiving' && value === false) ||
+        (key === 'linkedToFamily' && value === true)
+      ) {
+        continue;
+      }
+      row[key] = value;
+    }
+    return row;
+  });
+  return {
+    meta: filtered.meta,
+    config: filtered.config,
+    people,
+    stories: [],
+    artifacts: [],
+    events: [],
+    places: [],
+    chapters: [],
+    sources: [],
+    wireFormat: BOOT_WIRE,
+    wireLang: lang,
+    deferred: {
+      ...CORE_WIRE.deferred,
+      fullCore: true,
+      ...(lang === 'both' ? {} : { altLang: lang === 'nl' ? 'en' : 'nl' }),
+    },
+  } as unknown as ScopedArchiveResult['dataset'];
+}
+
 type StoryRow = FilteredArchive['stories'][number];
 type ArtifactRow = FilteredArchive['artifacts'][number] & { parsedText?: string; ocrText?: string };
 
@@ -1036,7 +1108,7 @@ export async function getScopedArchiveFromDb(
 ): Promise<ScopedArchiveResult> {
   // Keep both legacy positions for the kit's static loader.
   const mode = typeof modeOrStatic === 'function' ? 'full' : modeOrStatic;
-  const lang = mode === 'core' && typeof langOrStatic === 'string' ? langOrStatic : 'both';
+  const lang = mode !== 'full' && typeof langOrStatic === 'string' ? langOrStatic : 'both';
   if (typeof modeOrStatic === 'function') staticArchive = modeOrStatic;
   else if (typeof langOrStatic === 'function') staticArchive = langOrStatic;
   const { config, noStore } = context ?? await getArchiveReadContext(db);
@@ -1061,7 +1133,12 @@ export async function getScopedArchiveFromDb(
   }
 
   const scoped = await loadScopedArchive(db, config, sortedScopes, preferredRootId, mode, staticArchive);
-  const dataset = mode === 'core' ? compactArchiveForCoreWire(scoped, lang) : scoped;
+  const dataset =
+    mode === 'boot'
+      ? compactBoot(scoped, lang)
+      : mode === 'core'
+        ? compactArchiveForCoreWire(scoped, lang)
+        : scoped;
   const json = JSON.stringify(dataset);
   if (noStore) return { ...metadata, dataset, json, etag: null };
   if (version === '0') {
@@ -1084,7 +1161,8 @@ async function loadScopedArchive(
   staticArchive?: StaticArchiveLoader,
 ): Promise<ScopedArchiveResult['dataset']> {
   const { version } = fullConfig;
-  const core = mode === 'core';
+  const boot = mode === 'boot';
+  const deferDetails = mode !== 'full';
   const allowedSet = new Set<string>(sortedScopes);
   const isFullScope = sortedScopes.length > 0 && sortedScopes.length === fullConfig.treeScopes.length;
 
@@ -1142,13 +1220,13 @@ async function loadScopedArchive(
     sources,
   ] = await Promise.all([
     fetchArchiveMetaMap(db, mode),
-    fetchPaginatedScopedJsonRows<Record<string, unknown>>(db, 'archive_people', sqlScopes, 350),
-    fetchPaginatedScopedJsonRows<Record<string, unknown>>(db, 'archive_stories', sqlScopes, 250),
-    fetchPaginatedScopedJsonRows<Record<string, unknown>>(db, 'archive_artifacts', sqlScopes, 450),
-    fetchPaginatedScopedJsonRows<Record<string, unknown>>(db, 'archive_events', sqlScopes, 900),
-    fetchPaginatedMultiScopeJsonRows<Record<string, unknown>>(db, 'archive_places', allowedSet, isFullScope, 250),
-    fetchChronicleRows<Record<string, unknown>>(db, allowedSet, isFullScope),
-    core ? [] : fetchPaginatedMultiScopeJsonRows<Record<string, unknown>>(
+    fetchPaginatedScopedJsonRows<Record<string, unknown>>(db, 'archive_people', sqlScopes, boot ? 1500 : 350, boot),
+    boot ? [] : fetchPaginatedScopedJsonRows<Record<string, unknown>>(db, 'archive_stories', sqlScopes, 250),
+    boot ? [] : fetchPaginatedScopedJsonRows<Record<string, unknown>>(db, 'archive_artifacts', sqlScopes, 450),
+    boot ? [] : fetchPaginatedScopedJsonRows<Record<string, unknown>>(db, 'archive_events', sqlScopes, 900),
+    boot ? [] : fetchPaginatedMultiScopeJsonRows<Record<string, unknown>>(db, 'archive_places', allowedSet, isFullScope, 250),
+    boot ? [] : fetchChronicleRows<Record<string, unknown>>(db, allowedSet, isFullScope),
+    deferDetails ? [] : fetchPaginatedMultiScopeJsonRows<Record<string, unknown>>(
       db, 'archive_sources', allowedSet, isFullScope, 1500,
     ),
   ]);
@@ -1156,11 +1234,15 @@ async function loadScopedArchive(
   const rawMeta = (metaMap.get('meta') as Record<string, unknown> | null) ?? {};
   const branchFilmScripts = (metaMap.get('branchFilmScripts') as Record<string, unknown> | null) ?? {};
   const personFilmScripts = (metaMap.get('personFilmScripts') as Record<string, unknown> | null) ?? {};
-  const curatedFilms: Record<string, unknown> = {
-    ...branchFilmScripts,
-    ...personFilmScripts,
-  };
-  const filmAudioManifest = (metaMap.get('filmAudioManifest') as Record<string, unknown> | null) ?? {};
+  const curatedFilms: Record<string, unknown> = deferDetails
+    ? {}
+    : {
+        ...branchFilmScripts,
+        ...personFilmScripts,
+      };
+  const filmAudioManifest = deferDetails
+    ? {}
+    : ((metaMap.get('filmAudioManifest') as Record<string, unknown> | null) ?? {});
   const pdfDossiers = Array.isArray(metaMap.get('pdfDossiers'))
     ? (metaMap.get('pdfDossiers') as unknown[])
     : [];
@@ -1178,9 +1260,9 @@ async function loadScopedArchive(
     : [];
 
   // The canonical filter intersects stubs with references on visible people and events.
-  // Never query archive_sources (even COUNT) for a core request.
+  // Never query archive_sources (even COUNT) for a boot or core request.
   const stubIds = new Set<string>();
-  if (core) {
+  if (deferDetails) {
     collectSourceIds(people, stubIds);
     collectSourceIds(events, stubIds);
   }
@@ -1192,7 +1274,7 @@ async function loadScopedArchive(
     events,
     places,
     chapters,
-    sources: core ? Array.from(stubIds, (id) => ({ id })) : sources,
+    sources: deferDetails ? Array.from(stubIds, (id) => ({ id })) : sources,
     footnotes,
     researchGaps,
     ...(validationSummary ? { validationSummary } : {}),
@@ -1206,7 +1288,7 @@ async function loadScopedArchive(
   const filtered = scopeDataset(assembledCandidate, fullConfig, sortedScopes, preferredRootId);
   // A full register can include unreferenced sources. Only use its seeded count at full scope.
   const total = (rawMeta.stats as { totalSources?: number } | undefined)?.totalSources;
-  if (core && isFullScope && typeof total === 'number' && total > stubIds.size && filtered.meta?.stats) {
+  if (deferDetails && isFullScope && typeof total === 'number' && total > stubIds.size && filtered.meta?.stats) {
     (filtered.meta.stats as Record<string, unknown>).totalSources = total;
   }
   return filtered;

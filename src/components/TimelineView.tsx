@@ -405,6 +405,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
         {availableBranches.length > 0 && (
           <FilterDropdown
             multiple
+            variant="pill"
             label={t('Familietakken', 'Branches')}
             panelTitle={t('Selecteer familietakken', 'Select branches')}
             clearLabel={t('Alle', 'All')}
@@ -419,6 +420,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
 
         <FilterDropdown
           multiple
+          variant="pill"
           label={t('Periodes', 'Eras')}
           panelTitle={t('Selecteer periodes', 'Select eras')}
           clearLabel={t('Alle', 'All')}
@@ -446,19 +448,19 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
         <div className="pill-shadow inline-flex items-center rounded-full bg-white/95 p-1 backdrop-blur-md">
           <button
             onClick={() => setMode('stories')}
-            className={`max-sm:min-h-10 rounded-full px-4 py-1.5 text-xs font-medium transition ${
-              mode === 'stories' ? 'bg-[#EFECE4] text-[#1C1A17]' : 'text-[#6B665D] hover:text-[#1C1A17]'
+            className={`min-h-10 sm:min-h-0 rounded-full px-4 py-1.5 text-[12px] font-medium transition ${
+              mode === 'stories' ? 'bg-[#1C1A17] text-[#FAF9F5]' : 'text-[#6B665D] hover:text-[#1C1A17]'
             }`}
           >
-            {t('Verhalen', 'Stories')} ({visibleStories.length})
+            {t('Verhalen', 'Stories')} ({visibleStories.length.toLocaleString(lang === 'nl' ? 'nl-NL' : 'en-GB')})
           </button>
           <button
             onClick={() => setMode('events')}
-            className={`max-sm:min-h-10 rounded-full px-4 py-1.5 text-xs font-medium transition ${
-              mode === 'events' ? 'bg-[#EFECE4] text-[#1C1A17]' : 'text-[#6B665D] hover:text-[#1C1A17]'
+            className={`min-h-10 sm:min-h-0 rounded-full px-4 py-1.5 text-[12px] font-medium transition ${
+              mode === 'events' ? 'bg-[#1C1A17] text-[#FAF9F5]' : 'text-[#6B665D] hover:text-[#1C1A17]'
             }`}
           >
-            {t('Alle gebeurtenissen', 'All events')} ({sortedEvents.length})
+            {t('Alle gebeurtenissen', 'All events')} ({sortedEvents.length.toLocaleString(lang === 'nl' ? 'nl-NL' : 'en-GB')})
           </button>
         </div>
       </div>
@@ -547,7 +549,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                           />
                           {/* On a portrait the label would cover the face, and the name is in the list below */}
                           {visual.kind !== 'portrait' && (
-                            <span className="pointer-events-none absolute right-1.5 bottom-1.5 max-w-[90%] truncate rounded-md bg-[#1C1A17]/72 px-1.5 py-0.5 text-[9.5px] font-medium text-[#FAF9F5] backdrop-blur-xs">
+                            <span className="pointer-events-none absolute right-1.5 bottom-1.5 max-w-[90%] truncate rounded-md bg-[#1C1A17]/72 px-1.5 py-0.5 text-[11px] font-medium text-[#FAF9F5] backdrop-blur-xs">
                               {visual.caption}
                             </span>
                           )}
@@ -605,19 +607,19 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                     <div className="mt-3.5 flex flex-wrap items-center gap-x-3 gap-y-2">
                       {people.length > 0 && (
                         <div className="flex max-w-full min-w-0 items-center gap-2">
-                          <div className="flex shrink-0 sm:-space-x-1.5">
+                          <div className="flex shrink-0 -space-x-1.5">
                             {people.slice(0, 3).map((p) => (
                               <button
                                 key={p.id}
                                 onClick={() => onSelectPerson(p.id)}
-                                className="flex items-center justify-center max-sm:min-h-10 max-sm:min-w-10 rounded-full bg-[#F9F8F4] transition hover:scale-110"
+                                className="inline-flex h-10 w-10 sm:h-auto sm:w-auto items-center justify-center rounded-full bg-[#F9F8F4] transition hover:scale-110"
                                 title={personName(p, lang)}
                                 aria-label={personName(p, lang)}
                               >
                                 <PersonAvatar
                                   person={p}
-                                  className="h-7 w-7 border-2 border-[#F9F8F4]"
-                                  textClassName="text-[10px] font-semibold"
+                                  className="h-8 w-8 sm:h-7 sm:w-7 border-2 border-[#F9F8F4]"
+                                  textClassName="text-[11px] font-semibold"
                                 />
                               </button>
                             ))}

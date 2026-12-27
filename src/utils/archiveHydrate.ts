@@ -10,6 +10,7 @@ export interface DeferredArchiveFlags {
   films?: boolean;
   storyBodies?: boolean;
   artifactTexts?: boolean;
+  fullCore?: boolean;
   altLang?: Lang;
 }
 
@@ -45,7 +46,7 @@ export interface CompactWireArchive extends Omit<HydratedArchiveDataset,
   artifacts: WireArtifact[];
   stories: WireStory[];
   places: WirePlace[];
-  wireFormat?: 'core-v1' | 'core-v2' | 'core-v3';
+  wireFormat?: 'boot-v1' | 'core-v1' | 'core-v2' | 'core-v3';
   sources?: FamilyArchiveDataset['sources'];
   people: WirePerson[];
   events: Partial<LifeEvent>[];
@@ -112,8 +113,9 @@ export function normalizeArtifactRecord(raw: WireArtifact): Artifact {
 /** Expand references before providing safe defaults for sparse wire records. */
 export function hydrateArchiveDataset(raw: CompactWireArchive): HydratedArchiveDataset {
   const { wireFormat, personEventsDict, verificationSummaries, verificationFactorDict, ...dataset } = raw;
+  const boot = wireFormat === 'boot-v1';
   const v3 = wireFormat === 'core-v3';
-  const lazyDetails = v3 || wireFormat === 'core-v2';
+  const lazyDetails = boot || v3 || wireFormat === 'core-v2';
   const bilingualV3 = v3 && (!raw.wireLang || raw.wireLang === 'both');
   function restore<T extends object>(row: T): T {
     return restoreBilingualFallbacks(row, bilingualV3);
@@ -169,6 +171,8 @@ export function hydrateArchiveDataset(raw: CompactWireArchive): HydratedArchiveD
     person.lastName ??= '';
     person.displayName ??= '';
     person.bio ??= '';
+    person.isLiving ??= false;
+    if (boot) person.linkedToFamily ??= true;
     if (row.verificationDetails) {
       const vd = { ...row.verificationDetails };
       const template = vd.tier && verificationSummaries?.[vd.tier];

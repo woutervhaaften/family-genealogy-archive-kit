@@ -175,9 +175,12 @@ const DUTCH_PLACE: Record<string, string> = {
 /** Dutch names for the places the archive records in English; only whole parts between commas or slashes change. */
 export const localizePlace = (value: RecordValue, lang: Lang) => {
   const place = recordText(value);
-  return lang === 'nl' && place
-    ? place.split(/(, | \/ )/).map((part) => (Object.hasOwn(DUTCH_PLACE, part) ? DUTCH_PLACE[part] : part)).join('')
-    : place;
+  if (lang !== 'nl' || !place) return place;
+  const normalized = place.replace(/The Hague\s*\(['’]s-Gravenhage\)/gi, 'The Hague');
+  return normalized
+    .split(/(, | \/ )/)
+    .map((part) => (Object.hasOwn(DUTCH_PLACE, part) ? DUTCH_PLACE[part] : part))
+    .join('');
 };
 
 export const isGenerated = (e: LifeEvent) => /^ev-(birt|deat|mar)-/.test(e.id);
@@ -231,7 +234,7 @@ export const PersonAvatar: React.FC<{
   className: string;
   textClassName?: string;
   onImageError?: () => void;
-}> = ({ person, className, textClassName = 'text-xs font-medium', onImageError }) => {
+}> = ({ person, className, textClassName = 'text-[12px] font-medium', onImageError }) => {
   const { lang } = useLanguage();
   const { branches } = useArchiveConfig();
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
@@ -397,7 +400,7 @@ export const PortraitProvenanceNote: React.FC<{ provenance: PortraitProvenance; 
               href={provenance.sourceUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex max-sm:min-h-10 max-sm:min-w-10 items-center gap-0.5 font-medium text-[#265D5A] underline decoration-[#265D5A]/40 hover:decoration-[#265D5A]"
+              className="relative inline-flex items-center gap-0.5 font-medium text-[#1F514C] underline decoration-[#1F514C]/40 hover:decoration-[#1F514C] before:absolute before:-inset-x-2 before:-inset-y-3 before:content-['']"
             >
               {t('bron', 'source')}
               <ExternalLink className="h-2.5 w-2.5" />
@@ -475,7 +478,7 @@ export const SourceBadge: React.FC<{ source: SourceRecord }> = ({ source }) => {
   const times = isRecording(medium) ? recordText(source.reference).match(/\b(?:\d{1,2}:)?\d{1,2}:\d{2}\b/g) : null;
   return (
     <span
-      className={`inline-flex min-w-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${cls}`}
+      className={`inline-flex min-w-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${cls}`}
     >
       {Icon && <Icon className="h-3 w-3 shrink-0" />}
       <span className="truncate whitespace-nowrap">{t(nl, en)}</span>
@@ -1378,9 +1381,16 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
                 <h2 className="font-serif-editorial text-2xl leading-tight font-normal break-words text-[#1C1A17]">
                   {name}
                 </h2>
-                <p className="mt-0.5 text-xs text-[#6B665D]">
-                  {isFormerOfRoot ? t('Voormalig partner (gescheiden)', 'Former spouse (divorced)') : relation}
-                  {lifespan ? ` · ${lifespan}` : ''}
+                <p className="mt-0.5 text-[12px] text-[#6B665D]">
+                  {isFormerOfRoot
+                    ? t('Voormalig partner (gescheiden)', 'Former spouse (divorced)')
+                    : relation}
+                  {lifespan ? (
+                    <>
+                      {' · '}
+                      <span className="whitespace-nowrap">{lifespan}</span>
+                    </>
+                  ) : null}
                 </p>
               </div>
             </div>
@@ -1394,14 +1404,14 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
             )}
           </div>
 
-          {/* Primary action pills — single compact horizontal row */}
-          <div className="flex items-center gap-1.5 px-6 pb-4">
+          {/* Primary action pills — 2-col grid on phones (zero truncation), compact row on sm+ */}
+          <div className="grid grid-cols-2 gap-1.5 px-6 pb-4 sm:flex sm:items-center">
             {onPlayFilm && (
               <button
                 onClick={() => onPlayFilm(person.id)}
                 title={t('Bekijk levensfilm', 'Watch life story film')}
                 aria-label={t('Bekijk levensfilm', 'Watch life story film')}
-                className="flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-full bg-[#265D5A] px-2.5 py-2 text-[11.5px] max-sm:min-h-10 font-semibold whitespace-nowrap text-white shadow-sm transition hover:bg-[#1E4C49]"
+                className="flex min-w-0 flex-1 max-sm:col-span-2 items-center justify-center gap-1.5 rounded-full bg-[#1F514C] px-3 py-2 text-[12px] max-sm:min-h-10 font-semibold whitespace-nowrap text-white shadow-sm transition hover:bg-[#163D39]"
               >
                 <Play className="h-3.5 w-3.5 shrink-0 fill-current" />
                 <span className="truncate">{t('Levensfilm', 'Life film')}</span>
@@ -1410,7 +1420,7 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
             <button
               onClick={() => revealTree(onShowInTree, person.id)}
               title={t('Toon in boom', 'Show in tree')}
-              className="flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-full bg-[#1C1A17] px-2.5 py-2 text-[11.5px] max-sm:min-h-10 font-medium whitespace-nowrap text-[#FAF9F5] transition hover:bg-[#332F2A]"
+              className="flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-full border border-[#E5E1D7] bg-[#F6F4EE] px-3 py-2 text-[12px] max-sm:min-h-10 font-medium whitespace-nowrap text-[#2A2722] transition hover:bg-[#ECE8DE]"
             >
               <GitBranch className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{t('Toon in boom', 'Show in tree')}</span>
@@ -1418,7 +1428,7 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
             <button
               onClick={() => revealTree(onSetAsRoot, person.id)}
               title={t('Als startpunt', 'Set as root')}
-              className="flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-full border border-[#E5E1D7] bg-[#F6F4EE] px-2.5 py-2 text-[11.5px] max-sm:min-h-10 font-medium whitespace-nowrap text-[#2A2722] transition hover:bg-[#ECE8DE]"
+              className="flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-full border border-[#E5E1D7] bg-[#F6F4EE] px-3 py-2 text-[12px] max-sm:min-h-10 font-medium whitespace-nowrap text-[#2A2722] transition hover:bg-[#ECE8DE]"
             >
               <Crosshair className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{t('Als startpunt', 'Set as root')}</span>
@@ -1437,7 +1447,7 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
                 key={key}
                 onClick={() => setTab(key)}
                 aria-pressed={tab === key}
-                className={`rounded-full py-2 text-xs font-medium whitespace-nowrap transition max-sm:min-h-10 sm:py-1.5 ${
+                className={`rounded-full py-2 text-[12px] font-medium whitespace-nowrap transition max-sm:min-h-10 sm:py-1.5 ${
                   tab === key
                     ? 'bg-[#FFFFFF] text-[#1C1A17] shadow-sm ring-1 ring-[#E4E0D5]'
                     : 'text-[#757067] hover:text-[#1C1A17]'
@@ -1554,7 +1564,7 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
 
                 {/* Narrative Biography (bilingual NL/EN) */}
                 {(person.bioNl || person.bioEn || person.bio) && (
-                  <div className="space-y-3 text-[13.5px] leading-relaxed break-words text-[#2F2C27]">
+                  <div className="space-y-3 text-[14px] leading-relaxed break-words text-[#2F2C27]">
                     {toParagraphs(pickRecordText(lang, person.bioNl, person.bioEn, person.bio)).map((p, i) => (
                       <p key={i}>{p}</p>
                     ))}
@@ -1565,7 +1575,7 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
                 {onExpandFullPage && (
                   <button
                     onClick={() => onExpandFullPage(person.id)}
-                    className="group flex w-full items-center justify-between gap-2 rounded-xl border border-[#D8E3DF] bg-[#F4F8F6] px-3.5 py-2.5 text-left text-[12.5px] max-sm:min-h-11 font-medium text-[#1F514C] transition hover:border-[#265D5A] hover:bg-[#E9F2EE]"
+                    className="group flex w-full items-center justify-between gap-2 rounded-xl border border-[#D8E3DF] bg-[#F4F8F6] px-3.5 py-2.5 text-left text-[12px] max-sm:min-h-11 font-medium text-[#1F514C] transition hover:border-[#265D5A] hover:bg-[#E9F2EE]"
                   >
                     <span className="flex items-center gap-2">
                       <BookOpen className="h-3.5 w-3.5 shrink-0 text-[#265D5A]" />
@@ -1922,7 +1932,7 @@ const PersonRow: React.FC<{ p: Person; note?: string; onClick: () => void; onVie
           {(note || detail) && (
             <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[#7B756A]">
               {note && (
-                <span className="shrink-0 rounded-full bg-[#F0EDE4] px-1.5 py-px text-[10px] font-medium whitespace-nowrap text-[#6B665D]">
+                <span className="shrink-0 rounded-full bg-[#F0EDE4] px-1.5 py-px text-[11px] font-medium whitespace-nowrap text-[#6B665D]">
                   {note}
                 </span>
               )}

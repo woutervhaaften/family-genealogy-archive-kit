@@ -48,6 +48,15 @@ export function getAvailableArchivistModels(env: ChatWorkerEnv): ArchivistModels
 
   const models: ArchivistModelOption[] = [
     {
+      id: 'claude-sonnet-5-6',
+      label: 'Sonnet 5.6',
+      provider: 'anthropic',
+      available: hasAnthropic,
+      supportsReasoning: true,
+      descriptionNl: 'Snel en scherp · standaard voor dagelijkse archiefvragen',
+      descriptionEn: 'Fast and sharp · default for everyday archive questions',
+    },
+    {
       id: 'claude-opus-5-6',
       label: 'Opus 5.6',
       provider: 'anthropic',
@@ -55,15 +64,6 @@ export function getAvailableArchivistModels(env: ChatWorkerEnv): ArchivistModels
       supportsReasoning: true,
       descriptionNl: 'Diepste genealogische analyse & rijkste vertelstijl',
       descriptionEn: 'Deepest archival reasoning & warmest storytelling',
-    },
-    {
-      id: 'claude-sonnet-5-6',
-      label: 'Sonnet 5.6',
-      provider: 'anthropic',
-      available: hasAnthropic,
-      supportsReasoning: true,
-      descriptionNl: 'Snel en scherp voor dagelijkse archiefvragen',
-      descriptionEn: 'Fast and sharp for everyday archive questions',
     },
     {
       id: 'gemini-3.1-pro-preview',
@@ -91,10 +91,10 @@ export function getAvailableArchivistModels(env: ChatWorkerEnv): ArchivistModels
   const defaultTextModel = envOpt
     ? envOpt.id
     : hasAnthropic
-      ? 'claude-opus-5-6'
+      ? 'claude-sonnet-5-6'
       : hasGemini
         ? 'gemini-3.1-pro-preview'
-        : 'claude-opus-5-6';
+        : 'claude-sonnet-5-6';
 
   return {
     models,
@@ -424,15 +424,59 @@ async function runAnthropicLoop(
       }
 
       const isV5 = model.includes('-5-');
+      const cachedTools = ANTHROPIC_TOOLS.map((t, idx) =>
+        idx === ANTHROPIC_TOOLS.length - 1
+          ? { ...t, cache_control: { type: 'ephemeral' as const } }
+          : t,
+      );
+
+      // Attach a single rolling ephemeral cache breakpoint to the latest user / tool_result turn.
+      // Total breakpoints = 3 (last tool + system + latest user/tool_result), strictly <= Anthropic's max 4.
+      const buildCachedMessages = () => {
+        const lastUserIdx = (() => {
+          for (let i = messages.length - 1; i >= 0; i--) {
+            if (messages[i]?.role === 'user') return i;
+          }
+          return -1;
+        })();
+        return messages.map((m, idx) => {
+          if (idx !== lastUserIdx) return m;
+          if (typeof m.content === 'string') {
+            return {
+              role: m.role,
+              content: [{ type: 'text', text: m.content, cache_control: { type: 'ephemeral' } }],
+            };
+          }
+          if (Array.isArray(m.content) && m.content.length > 0) {
+            const arr = m.content as Array<Record<string, unknown>>;
+            return {
+              role: m.role,
+              content: arr.map((blk, bi) =>
+                bi === arr.length - 1
+                  ? { ...blk, cache_control: { type: 'ephemeral' } }
+                  : blk,
+              ),
+            };
+          }
+          return m;
+        });
+      };
+
       const buildReqBody = (withThinking: boolean): Record<string, unknown> => {
         const baseMaxTokens = voiceMode ? 520 : 1800;
         const body: Record<string, unknown> = {
           model,
           max_tokens: withThinking ? baseMaxTokens + thinkingBudget : baseMaxTokens,
-          system: systemPrompt,
-          messages,
+          system: [
+            {
+              type: 'text',
+              text: systemPrompt,
+              cache_control: { type: 'ephemeral' },
+            },
+          ],
+          messages: buildCachedMessages(),
           stream: true,
-          tools: ANTHROPIC_TOOLS,
+          tools: cachedTools,
           tool_choice: isFinalForced ? { type: 'none' } : { type: 'auto' },
         };
         if (withThinking) {

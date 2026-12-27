@@ -266,7 +266,7 @@ Interleave server-sent events in conversation order. A tool call may split a par
 
 Render a marker such as `[1]` with a React Portal `HoverPreviewCard` so scroll containers cannot clip the preview. Show the thumbnail, custodian, reference and title on hover or focus. Tap or click through to the authorized person, artifact or source. Reject dangling references and unsafe URLs. Never let a model-supplied link bypass the scoped lookup. Responses also parse GFM pipe tables (`| col | col |`) safely around `[[person:id|Label]]` chips and replace raw `---` rules with clean vertical whitespace.
 
-The runtime selector offers **Claude Opus 5.6**, **Claude Sonnet 5.6**, **Gemini 3.1 Pro** and **Gemini Flash**, with **low**, **medium** and **high** reasoning effort where supported. Present only configured choices. Store conversations in D1 `archivist_conversations` under the authenticated `user_email`. Enforce ownership on every read and change. Partition local caches by viewer, clear them on logout and recheck earlier content when access narrows.
+The runtime selector defaults to **Claude Sonnet 5.6** when Anthropic is configured, with 1-click switching to **Claude Opus 5.6**, **Gemini 3.1 Pro**, and **Gemini Flash** (voice default), plus **low**, **medium**, and **high** reasoning effort where supported. Present only configured choices. Store conversations in D1 `archivist_conversations` under the authenticated `user_email`. Enforce ownership on every read and change. Partition local caches by viewer email, clear them on logout and recheck earlier content when access narrows.
 
 ### Full-duplex Gemini Live voice
 

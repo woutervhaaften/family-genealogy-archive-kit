@@ -63,7 +63,8 @@ interface ArchivistWidgetProps {
 }
 
 const LOCAL_CACHE_PREFIX = 'archivist_history_v3';
-const MODEL_PREFS_KEY = 'archivist_model_prefs_v1';
+const MODEL_PREFS_KEY = 'archivist_model_prefs_v2';
+const LEGACY_MODEL_PREFS_KEY = 'archivist_model_prefs_v1';
 
 function makeConvId(): string {
   return `archivist_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -172,7 +173,8 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
   });
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(() => {
     try {
-      const saved = JSON.parse(localStorage.getItem(MODEL_PREFS_KEY) || '{}') as {
+      const rawV2 = localStorage.getItem(MODEL_PREFS_KEY);
+      const saved = JSON.parse(rawV2 || localStorage.getItem(LEGACY_MODEL_PREFS_KEY) || '{}') as {
         reasoningEffort?: string;
       };
       if (

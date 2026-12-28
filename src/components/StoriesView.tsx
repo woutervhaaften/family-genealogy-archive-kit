@@ -31,7 +31,16 @@ import { formatRecordDate, PersonAvatar, personName } from './PersonDrawer';
 import { useStoryBody } from '../utils/archiveHydrate';
 import { useArchiveConfig } from '../utils/archiveConfig';
 import { storyBranch, estimateReadingMinutes, RichStoryText, stripStoryMarkdown } from './RichStoryText';
-import { FilterActiveChip, FilterDropdown, FilterDropdownOption } from './FilterDropdown';
+import {
+  FilterActiveChip,
+  FilterDropdown,
+  type FilterDropdownOption,
+  MobileActiveChipsBar,
+  MobileFilterSearch,
+  MobileFilterSheet,
+  MobileFilterTrigger,
+  useLoadMoreSentinel,
+} from './FilterDropdown';
 import { HoverPreviewCard } from './chat/HoverPreviewCard';
 import { ArchiveLookupContext } from './chat/types';
 
@@ -371,12 +380,12 @@ const EditorialCardPlate: React.FC<{
 
       {/* Top micro-row: Theme icon + subtle era detail */}
       <div className="relative z-10 flex items-center justify-between gap-2 px-1">
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-white/75 px-2.5 py-0.5 text-[10.5px] font-medium text-[#3D3A34] ring-1 ring-[#1C1A17]/[0.07] backdrop-blur-xs">
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-white/75 px-2.5 py-0.5 text-[11px] font-medium text-[#3D3A34] ring-1 ring-[#1C1A17]/[0.07] backdrop-blur-xs">
           <CatIcon className="h-3 w-3 shrink-0 text-[#5C5850]" />
           <span className="truncate">{lang === 'nl' ? catMeta?.shortNl : catMeta?.shortEn}</span>
         </span>
         {hasPrimarySource && (
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#FAF9F5]/80 px-2 py-0.5 text-[10px] font-medium text-[#5C5850] ring-1 ring-[#1C1A17]/[0.06]">
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#FAF9F5]/80 px-2 py-0.5 text-[11px] font-medium text-[#5C5850] ring-1 ring-[#1C1A17]/[0.06]">
             <ScrollText className="h-2.5 w-2.5 text-[#8C5E3C]" />
             {sourceCountHint > 1
               ? t(`${sourceCountHint} bronnen`, `${sourceCountHint} sources`)
@@ -398,7 +407,7 @@ const EditorialCardPlate: React.FC<{
       </div>
 
       {/* Bottom footer line: branch tint + people count */}
-      <div className="relative z-10 flex items-center justify-between gap-2 px-1 text-[10.5px] text-[#5C5850]">
+      <div className="relative z-10 flex items-center justify-between gap-2 px-1 text-[11px] text-[#5C5850]">
         <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
           <span
             className="h-2 w-2 shrink-0 rounded-full"
@@ -538,7 +547,7 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
           <button
             onClick={onClose}
             aria-label={t('Alle verhalen', 'All stories')}
-            className="inline-flex min-h-10 min-w-10 items-center justify-center gap-2 rounded-full px-2.5 text-xs font-medium text-[#4C4840] transition hover:bg-[#EFECE4] hover:text-[#1C1A17] sm:text-[13px]"
+            className="inline-flex min-h-10 min-w-10 items-center justify-center gap-2 rounded-full px-2.5 text-[12px] font-medium text-[#4C4840] transition hover:bg-[#EFECE4] hover:text-[#1C1A17] sm:text-[12px]"
           >
             <ArrowLeft className="h-4 w-4 shrink-0" />
             <span className="hidden min-[380px]:inline">{t('Alle verhalen', 'All stories')}</span>
@@ -611,7 +620,7 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
       {/* Book-like Editorial Column */}
       <article className="mx-auto max-w-[740px] px-5 pt-8 pb-28 sm:px-8 sm:pt-12 sm:pb-32">
         {/* Category, Branch, Era, Place & Reading Time */}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-[#6B665D]">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[12px] text-[#6B665D]">
           {catMeta && (
             <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E6E2D8] bg-white px-3 py-1 font-medium text-[#1C1A17]">
               <span
@@ -712,7 +721,7 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
                 />
               </div>
             )}
-            <figcaption className="flex flex-wrap items-center justify-between gap-2 px-2.5 pt-2.5 pb-1 text-xs text-[#6B665D]">
+            <figcaption className="flex flex-wrap items-center justify-between gap-2 px-2.5 pt-2.5 pb-1 text-[12px] text-[#6B665D]">
               <span>{visual.caption}</span>
               {backedArtifact && (
                 <button
@@ -793,11 +802,11 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
                         textClassName="text-[11px] font-semibold"
                       />
                       <span className="min-w-0">
-                        <span className="block truncate text-xs font-medium text-[#1C1A17] group-hover:text-[#1F514C]">
+                        <span className="block truncate text-[12px] font-medium text-[#1C1A17] group-hover:text-[#1F514C]">
                           {personName(p, lang)}
                         </span>
                         {life && (
-                          <span className="block text-[10.5px] text-[#7B756A] tabular-nums">
+                          <span className="block text-[11px] text-[#7B756A] tabular-nums">
                             {life}
                           </span>
                         )}
@@ -819,7 +828,7 @@ const StoryReaderModal: React.FC<StoryReaderModalProps> = ({
                 <div className="text-[11px] font-semibold tracking-[0.1em] text-[#7B756A] uppercase">
                   {t('Bronvermelding', 'Primary source')}
                 </div>
-                <p className="mt-1 text-[13px] leading-relaxed break-words text-[#4C4840]">
+                <p className="mt-1 text-[12px] leading-relaxed break-words text-[#4C4840]">
                   {story.sourceCitation}
                 </p>
               </div>
@@ -907,6 +916,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
   const [periodFilter, setPeriodFilter] = useState<PeriodKey>('all');
   const [traitFilter, setTraitFilter] = useState<TraitFilterKey>('all');
   const [sortBy, setSortBy] = useState<SortKey>('featured');
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
@@ -1247,94 +1257,52 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
     return q ? q.split(' ').filter(Boolean) : [];
   }, [deferredQuery]);
 
-  // Cross-faceted option counts for each dropdown so every count stays accurate
-  const categoryCounts = useMemo(() => {
-    const map = new Map<StoryCategory, number>();
+  // Search applies everywhere; each facet counts matches against the other three only.
+  const { categoryCounts, branchCounts, periodCounts, traitCounts, matchingStories } = useMemo(() => {
+    const categoryCounts = new Map<StoryCategory, number>();
+    const branchCounts = new Map<BranchGroupKey, number>();
+    const periodCounts = new Map<PeriodKey, number>();
+    const traitCounts = new Map<TraitFilterKey, number>();
+    const matchingStories: EnrichedStory[] = [];
     const periodFn = PERIOD_BY_KEY.get(periodFilter)?.matches ?? (() => true);
-    let total = 0;
-    for (const item of enrichedStories) {
-      if (branchFilter !== 'all' && item.canonicalBranch !== branchFilter) continue;
-      if (!periodFn(item.story.year)) continue;
-      if (!matchesTrait(item, traitFilter)) continue;
-      if (!matchesSearch(item, searchTerms)) continue;
-      total += 1;
-      map.set(item.category, (map.get(item.category) ?? 0) + 1);
+    function increment<K>(counts: Map<K, number>, key: K) {
+      counts.set(key, (counts.get(key) ?? 0) + 1);
     }
-    map.set('all', total);
-    return map;
-  }, [enrichedStories, branchFilter, periodFilter, traitFilter, searchTerms, matchesTrait, matchesSearch]);
 
-  const branchCounts = useMemo(() => {
-    const map = new Map<BranchGroupKey, number>();
-    const periodFn = PERIOD_BY_KEY.get(periodFilter)?.matches ?? (() => true);
-    let total = 0;
     for (const item of enrichedStories) {
-      if (category !== 'all' && item.category !== category) continue;
-      if (!periodFn(item.story.year)) continue;
-      if (!matchesTrait(item, traitFilter)) continue;
       if (!matchesSearch(item, searchTerms)) continue;
-      total += 1;
-      const key = item.canonicalBranch;
-      if (key !== 'core') map.set(key, (map.get(key) ?? 0) + 1);
-    }
-    map.set('all', total);
-    return map;
-  }, [enrichedStories, category, periodFilter, traitFilter, searchTerms, matchesTrait, matchesSearch]);
+      const themeMatches = category === 'all' || item.category === category;
+      const branchMatches = branchFilter === 'all' || item.canonicalBranch === branchFilter;
+      const periodMatches = periodFn(item.story.year);
+      const traitMatches = matchesTrait(item, traitFilter);
 
-  const periodCounts = useMemo(() => {
-    const map = new Map<PeriodKey, number>();
-    let total = 0;
-    for (const item of enrichedStories) {
-      if (category !== 'all' && item.category !== category) continue;
-      if (branchFilter !== 'all' && item.canonicalBranch !== branchFilter) continue;
-      if (!matchesTrait(item, traitFilter)) continue;
-      if (!matchesSearch(item, searchTerms)) continue;
-      total += 1;
-      for (const po of PERIOD_OPTIONS) {
-        if (po.key !== 'all' && po.matches(item.story.year)) {
-          map.set(po.key, (map.get(po.key) ?? 0) + 1);
+      if (branchMatches && periodMatches && traitMatches) {
+        increment(categoryCounts, 'all');
+        increment(categoryCounts, item.category);
+        if (themeMatches) matchingStories.push(item);
+      }
+      if (themeMatches && periodMatches && traitMatches) {
+        increment(branchCounts, 'all');
+        if (item.canonicalBranch !== 'core') increment(branchCounts, item.canonicalBranch);
+      }
+      if (themeMatches && branchMatches && traitMatches) {
+        for (const period of PERIOD_OPTIONS) {
+          if (period.matches(item.story.year)) increment(periodCounts, period.key);
         }
       }
+      if (themeMatches && branchMatches && periodMatches) {
+        increment(traitCounts, 'all');
+        if (matchesTrait(item, 'long')) increment(traitCounts, 'long');
+        if (item.hasArtifact) increment(traitCounts, 'with-artifact');
+        if (item.hasPrimarySource) increment(traitCounts, 'primary-sources');
+      }
     }
-    map.set('all', total);
-    return map;
-  }, [enrichedStories, category, branchFilter, traitFilter, searchTerms, matchesTrait, matchesSearch]);
+    return { categoryCounts, branchCounts, periodCounts, traitCounts, matchingStories };
+  }, [enrichedStories, category, branchFilter, periodFilter, traitFilter, searchTerms, matchesTrait, matchesSearch]);
 
-  const traitCounts = useMemo(() => {
-    const map = new Map<TraitFilterKey, number>();
-    const periodFn = PERIOD_BY_KEY.get(periodFilter)?.matches ?? (() => true);
-    let total = 0;
-    let longCount = 0;
-    let artifactCount = 0;
-    let primaryCount = 0;
-    for (const item of enrichedStories) {
-      if (category !== 'all' && item.category !== category) continue;
-      if (branchFilter !== 'all' && item.canonicalBranch !== branchFilter) continue;
-      if (!periodFn(item.story.year)) continue;
-      if (!matchesSearch(item, searchTerms)) continue;
-      total += 1;
-      if (item.readingMinutes >= 4) longCount += 1;
-      if (item.hasArtifact) artifactCount += 1;
-      if (item.hasPrimarySource) primaryCount += 1;
-    }
-    map.set('all', total);
-    map.set('long', longCount);
-    map.set('with-artifact', artifactCount);
-    map.set('primary-sources', primaryCount);
-    return map;
-  }, [enrichedStories, category, branchFilter, periodFilter, searchTerms, matchesSearch]);
-
-  // Final filtered & sorted catalog
+  // Sorting does not affect facet counts.
   const filteredStories = useMemo(() => {
-    const periodFn = PERIOD_BY_KEY.get(periodFilter)?.matches ?? (() => true);
-    const list = enrichedStories.filter((item) => {
-      if (category !== 'all' && item.category !== category) return false;
-      if (branchFilter !== 'all' && item.canonicalBranch !== branchFilter) return false;
-      if (!periodFn(item.story.year)) return false;
-      if (!matchesTrait(item, traitFilter)) return false;
-      if (!matchesSearch(item, searchTerms)) return false;
-      return true;
-    });
+    const list = [...matchingStories];
 
     list.sort((a, b) => {
       if (sortBy === 'featured') {
@@ -1358,7 +1326,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
     });
 
     return list;
-  }, [enrichedStories, category, branchFilter, periodFilter, traitFilter, searchTerms, sortBy, matchesTrait, matchesSearch]);
+  }, [matchingStories, sortBy]);
 
   // Lead with the strongest visible story, then favor distinct themes.
   const spotlight = useMemo(() => {
@@ -1398,14 +1366,15 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
     setVisibleCount(PAGE_SIZE);
   }, [category, branchFilter, periodFilter, traitFilter, sortBy, deferredQuery]);
 
-  const hasActiveFilter =
-    category !== 'all' ||
-    branchFilter !== 'all' ||
-    periodFilter !== 'all' ||
-    traitFilter !== 'all' ||
-    Boolean(query.trim());
-
-  const showSpotlight = !hasActiveFilter && sortBy === 'featured' && spotlight.hero !== null;
+  const activeCount = [
+    category !== 'all',
+    branchFilter !== 'all',
+    periodFilter !== 'all',
+    traitFilter !== 'all',
+    sortBy !== 'featured',
+  ].filter(Boolean).length;
+  const hasActiveFilter = activeCount > 0 || Boolean(query.trim());
+  const showSpotlight = !hasActiveFilter && spotlight.hero !== null;
 
   const spotlightIds = useMemo(() => {
     if (!showSpotlight) return new Set<string>();
@@ -1420,6 +1389,9 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
     return filteredStories.filter((item) => !spotlightIds.has(item.story.id));
   }, [filteredStories, showSpotlight, spotlightIds]);
 
+  const hasMore = visibleCount < gridStories.length;
+  const loadMore = () => setVisibleCount((n) => n + PAGE_SIZE);
+  const loadMoreRef = useLoadMoreSentinel(hasMore, loadMore);
   const displayedStories = useMemo(
     () => gridStories.slice(0, visibleCount),
     [gridStories, visibleCount],
@@ -1579,6 +1551,55 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
     setSortBy('featured');
   };
 
+  const activeChips = (
+    <>
+      {category !== 'all' && (
+        <FilterActiveChip
+          label={themeOptions.find((o) => o.value === category)?.label || category}
+          dotColor={CATEGORY_BY_KEY.get(category)?.accent}
+          removeLabel={t('Verwijder themafilter', 'Remove theme filter')}
+          onRemove={() => setCategory('all')}
+        />
+      )}
+      {branchFilter !== 'all' && (
+        <FilterActiveChip
+          label={getBranchMeta(branchFilter, lang).shortLabel}
+          dotColor={getBranchMeta(branchFilter, lang).color}
+          removeLabel={t('Verwijder takfilter', 'Remove branch filter')}
+          onRemove={() => setBranchFilter('all')}
+        />
+      )}
+      {periodFilter !== 'all' && (
+        <FilterActiveChip
+          label={periodOptions.find((o) => o.value === periodFilter)?.label || periodFilter}
+          removeLabel={t('Verwijder periodefilter', 'Remove era filter')}
+          onRemove={() => setPeriodFilter('all')}
+        />
+      )}
+      {traitFilter !== 'all' && (
+        <FilterActiveChip
+          label={traitOptions.find((o) => o.value === traitFilter)?.label || traitFilter}
+          removeLabel={t('Verwijder kenmerkfilter', 'Remove type filter')}
+          onRemove={() => setTraitFilter('all')}
+        />
+      )}
+      {query.trim() && (
+        <FilterActiveChip
+          label={`“${query.trim()}”`}
+          removeLabel={t('Wis zoekopdracht', 'Clear search')}
+          onRemove={() => setQuery('')}
+        />
+      )}
+      {sortBy !== 'featured' && (
+        <FilterActiveChip
+          label={sortOptions.find((o) => o.value === sortBy)?.label || sortBy}
+          removeLabel={t('Herstel sortering', 'Reset sort order')}
+          onRemove={() => setSortBy('featured')}
+        />
+      )}
+    </>
+  );
+
   const storyCardProps = (id: string): React.HTMLAttributes<HTMLElement> => ({
     role: 'button',
     tabIndex: 0,
@@ -1602,7 +1623,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
   ) => {
     if (linkedPeople.length === 0) {
       return (
-        <span className="inline-flex items-center gap-1.5 truncate text-[11.5px] text-[#7B756A]">
+        <span className="inline-flex items-center gap-1.5 truncate text-[12px] text-[#7B756A]">
           <span
             className="h-2 w-2 shrink-0 rounded-full"
             style={{ backgroundColor: getBranchMeta(canonicalBranch, lang).color }}
@@ -1644,7 +1665,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
             </HoverPreviewCard>
           ))}
         </div>
-        <div className="flex min-w-0 items-center truncate text-[11.5px] text-[#6B665D]">
+        <div className="flex min-w-0 items-center truncate text-[12px] text-[#6B665D]">
           {shown.map((p, idx) => (
             <React.Fragment key={p.id}>
               {idx > 0 && <span aria-hidden="true" className="shrink-0 pr-1">,</span>}
@@ -1678,23 +1699,23 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
     <div className="relative h-full w-full overflow-y-auto bg-[#F9F8F4] pt-20 pb-32 text-[#1C1A17] sm:pt-24">
       <div className="mx-auto max-w-6xl px-4 sm:px-8 max-sm:[&_button]:min-h-10 max-sm:[&_button]:min-w-10">
         {/* Museum Reading-Room Masthead */}
-        <header className="pb-6 sm:pb-8">
+        <header className="pb-4 sm:pb-8">
           <p className="text-[11px] font-semibold tracking-[0.16em] text-[#6B665D] uppercase">
             {t('Familieverhalen · Leeszaal', 'Family Stories · Reading Room')}
           </p>
-          <div className="mt-2 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div className="mt-1.5 flex flex-col gap-2 sm:mt-2 sm:flex-row sm:items-end sm:justify-between sm:gap-3">
             <div>
               <h1 className="font-serif-editorial text-[2rem] leading-[1.08] font-normal tracking-[-0.015em] text-[#1C1A17] sm:text-[2.75rem]">
                 {t('Verhalen uit het familiearchief', 'Stories from the Family Archive')}
               </h1>
-              <p className="mt-2 max-w-2xl text-[14px] leading-relaxed text-[#5C5850] sm:text-[15px]">
+              <p className="mt-1.5 max-w-2xl text-[14px] leading-relaxed text-[#5C5850] sm:mt-2 sm:text-[15px]">
                 {t(
                   'Verken de verhalen per thema of familietak en bekijk de bronnen achter elk verhaal.',
                   'Explore stories by theme or family branch and follow the sources behind each one.',
                 )}
               </p>
             </div>
-            <div className="flex shrink-0 items-center gap-2.5 text-xs text-[#7B756A] tabular-nums">
+            <div className="flex shrink-0 items-center gap-2.5 text-[12px] text-[#7B756A] tabular-nums">
               <span className="rounded-full border border-[#E6E2D8] bg-white px-3 py-1 font-medium text-[#4C4840]">
                 {enrichedStories.length} {t('verhalen', 'stories')}
               </span>
@@ -1707,13 +1728,80 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
           </div>
         </header>
 
-        {/* Uniform Sleek Dropdown Filter Toolbar (matches Places, Artifacts, Timeline, Chronicle) */}
+        {/* Uniform Sleek Dropdown Filter Toolbar */}
         <section
           ref={catalogRef}
           aria-label={t('Filter en zoek verhalen', 'Filter and search stories')}
-          className="mb-8 sm:mb-10"
+          className="mb-5 sm:mb-10"
         >
-          <div className="rounded-2xl border border-[#E6E2D8] bg-white/95 p-3 shadow-[0_2px_14px_rgba(28,25,20,0.04)]">
+          <div className="md:hidden">
+            <div className="flex h-12 items-center gap-2 rounded-2xl border border-[#E6E2D8] bg-white/95 p-1 shadow-[0_2px_14px_rgba(28,25,20,0.04)]">
+              <MobileFilterSearch
+                value={query}
+                onChange={setQuery}
+                placeholder={t('Zoek verhalen…', 'Search stories…')}
+                isDutch={lang === 'nl'}
+              />
+              <MobileFilterTrigger activeCount={activeCount} onClick={() => setFiltersOpen(true)} />
+            </div>
+            {hasActiveFilter && (
+              <MobileActiveChipsBar onReset={resetFilters} resetLabel={t('Wis filters', 'Clear filters')}>
+                {activeChips}
+              </MobileActiveChipsBar>
+            )}
+            <MobileFilterSheet
+              open={filtersOpen}
+              onClose={() => setFiltersOpen(false)}
+              activeCount={activeCount}
+              hasActiveFilters={hasActiveFilter}
+              onReset={resetFilters}
+              resetLabel={t('Wis filters', 'Clear filters')}
+              resultCount={filteredStories.length}
+              resultNoun={filteredStories.length === 1 ? t('verhaal', 'story') : t('verhalen', 'stories')}
+              isDutch={lang === 'nl'}
+              sections={[
+                {
+                  type: 'single',
+                  label: t('Thema', 'Theme'),
+                  options: themeOptions,
+                  value: category,
+                  onChange: (v) => setCategory(v as StoryCategory),
+                },
+                ...(availableBranchOptions.length > 0
+                  ? [{
+                      type: 'single' as const,
+                      label: t('Familietak', 'Family branch'),
+                      options: branchOptions,
+                      value: branchFilter,
+                      onChange: (v: string) => setBranchFilter(v as BranchGroupKey),
+                    }]
+                  : []),
+                {
+                  type: 'single',
+                  label: t('Periode', 'Time period'),
+                  options: periodOptions,
+                  value: periodFilter,
+                  onChange: (v) => setPeriodFilter(v as PeriodKey),
+                },
+                {
+                  type: 'single',
+                  label: t('Kenmerk', 'Story type'),
+                  options: traitOptions,
+                  value: traitFilter,
+                  onChange: (v) => setTraitFilter(v as TraitFilterKey),
+                },
+                {
+                  type: 'single',
+                  label: t('Sorteren', 'Sort by'),
+                  options: sortOptions,
+                  value: sortBy,
+                  onChange: (v) => setSortBy(v as SortKey),
+                },
+              ]}
+            />
+          </div>
+
+          <div className="hidden rounded-2xl border border-[#E6E2D8] bg-white/95 p-3 shadow-[0_2px_14px_rgba(28,25,20,0.04)] md:block">
             <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center">
               {/* Live Search Input */}
               <div className="relative flex-1 lg:min-w-[220px]">
@@ -1742,7 +1830,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
               </div>
 
               {/* 5 Uniform FilterDropdown Controls */}
-              <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center lg:flex-nowrap">
+              <div className="flex flex-wrap items-center gap-2 lg:flex-nowrap">
                 <FilterDropdown
                   label={t('Thema', 'Theme')}
                   ariaLabel={t('Filter op thema', 'Filter by theme')}
@@ -1815,55 +1903,9 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
             </div>
 
             {/* Active Removable Filter Chips + 1-Click Reset */}
-            {(hasActiveFilter || sortBy !== 'featured') && (
+            {hasActiveFilter && (
               <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#F0ECE3] pt-2.5">
-                {category !== 'all' && (
-                  <FilterActiveChip
-                    label={
-                      lang === 'nl'
-                        ? CATEGORY_BY_KEY.get(category)?.labelNl || category
-                        : CATEGORY_BY_KEY.get(category)?.labelEn || category
-                    }
-                    dotColor={CATEGORY_BY_KEY.get(category)?.accent}
-                    removeLabel={t('Verwijder themafilter', 'Remove theme filter')}
-                    onRemove={() => setCategory('all')}
-                  />
-                )}
-                {branchFilter !== 'all' && (
-                  <FilterActiveChip
-                    label={getBranchMeta(branchFilter, lang).shortLabel}
-                    dotColor={getBranchMeta(branchFilter, lang).color}
-                    removeLabel={t('Verwijder takfilter', 'Remove branch filter')}
-                    onRemove={() => setBranchFilter('all')}
-                  />
-                )}
-                {periodFilter !== 'all' && (
-                  <FilterActiveChip
-                    label={
-                      lang === 'nl'
-                        ? PERIOD_BY_KEY.get(periodFilter)?.labelNl || periodFilter
-                        : PERIOD_BY_KEY.get(periodFilter)?.labelEn || periodFilter
-                    }
-                    removeLabel={t('Verwijder periodefilter', 'Remove era filter')}
-                    onRemove={() => setPeriodFilter('all')}
-                  />
-                )}
-                {traitFilter !== 'all' && (
-                  <FilterActiveChip
-                    label={
-                      traitOptions.find((o) => o.value === traitFilter)?.label || traitFilter
-                    }
-                    removeLabel={t('Verwijder kenmerkfilter', 'Remove type filter')}
-                    onRemove={() => setTraitFilter('all')}
-                  />
-                )}
-                {query.trim() && (
-                  <FilterActiveChip
-                    label={`“${query.trim()}”`}
-                    removeLabel={t('Wis zoekopdracht', 'Clear search')}
-                    onRemove={() => setQuery('')}
-                  />
-                )}
+                {activeChips}
                 <button
                   type="button"
                   onClick={resetFilters}
@@ -1952,7 +1994,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
 
                   <div className="flex flex-col justify-between p-6 sm:p-8">
                     <div>
-                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#7B756A]">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-[#7B756A]">
                         <span className="inline-flex items-center gap-1.5 font-medium text-[#4C4840]">
                           <span
                             className="h-2 w-2 rounded-full"
@@ -1995,7 +2037,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                       <div className="min-w-0 basis-full sm:flex-1">
                         {renderCardPeople(hero.linkedPeople, hero.canonicalBranch, 2)}
                       </div>
-                      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#1F514C] max-sm:min-h-10 px-4 py-2 text-xs font-medium text-white transition group-hover:bg-[#173E3A]">
+                      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[#1F514C] max-sm:min-h-10 px-4 py-2 text-[12px] font-medium text-white transition group-hover:bg-[#173E3A]">
                         {t('Lees verhaal', 'Read story')}
                         <ArrowRight className="h-3.5 w-3.5 transition group-hover:translate-x-0.5" />
                       </span>
@@ -2061,7 +2103,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                           <h3 className="mt-2 line-clamp-2 font-serif-editorial text-[19px] leading-snug text-[#1C1A17] transition group-hover:text-[#1F514C]">
                             {sTitle}
                           </h3>
-                          <p className="mt-1.5 line-clamp-2 text-[13px] leading-relaxed text-[#5C5850]">
+                          <p className="mt-1.5 line-clamp-2 text-[12px] leading-relaxed text-[#5C5850]">
                             {sSummary}
                           </p>
                         </div>
@@ -2069,7 +2111,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                           <div className="min-w-0 flex-1">
                             {renderCardPeople(item.linkedPeople, item.canonicalBranch, 1)}
                           </div>
-                          <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] font-medium text-[#1F514C]">
+                          <span className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium text-[#1F514C]">
                             {t('Lezen', 'Read')}
                             <ArrowRight className="h-3 w-3 transition group-hover:translate-x-0.5" />
                           </span>
@@ -2084,7 +2126,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
         )}
 
         {/* Section Result Header */}
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs text-[#7B756A]">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#7B756A]">
           <p>
             {showSpotlight
               ? t(
@@ -2112,7 +2154,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
               <button
                 type="button"
                 onClick={resetFilters}
-                className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-[#1C1A17] px-4 py-2 text-xs font-medium text-[#FAF9F5] transition hover:bg-[#2F2B25]"
+                className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-[#1C1A17] px-4 py-2 text-[12px] font-medium text-[#FAF9F5] transition hover:bg-[#2F2B25]"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 {t('Toon alle verhalen', 'Show all stories')}
@@ -2138,7 +2180,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                   <article
                     key={story.id}
                     {...storyCardProps(story.id)}
-                    className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-[#E6E2D8] bg-white shadow-[0_2px_12px_rgba(28,25,20,0.035)] transition hover:-translate-y-0.5 hover:border-[#D4CCBD] hover:shadow-[0_10px_26px_rgba(28,25,20,0.075)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1F514C]"
+                    className="group flex cursor-pointer flex-col overflow-hidden rounded-2xl border border-[#E6E2D8] bg-white shadow-[0_2px_12px_rgba(28,25,20,0.035)] transition [content-visibility:auto] [contain-intrinsic-size:auto_380px] hover:-translate-y-0.5 hover:border-[#D4CCBD] hover:shadow-[0_10px_26px_rgba(28,25,20,0.075)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1F514C]"
                   >
                     {/* Unique Visual Thumbnail OR Museum-Editorial Typographic Cover Plate */}
                     <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#F2EFE8]">
@@ -2157,7 +2199,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                         <EditorialCardPlate entry={item} lang={lang} t={t} />
                       )}
                       {visual && (story.artifactId || visual.kind === 'artifact') && (
-                        <span className="pointer-events-none absolute top-2.5 right-2.5 inline-flex items-center gap-1 rounded-full bg-[#1C1A17]/75 px-2 py-0.5 text-[10px] font-medium text-[#FAF9F5] backdrop-blur-xs">
+                        <span className="pointer-events-none absolute top-2.5 right-2.5 inline-flex items-center gap-1 rounded-full bg-[#1C1A17]/75 px-2 py-0.5 text-[11px] font-medium text-[#FAF9F5] backdrop-blur-xs">
                           <FileText className="h-2.5 w-2.5" />
                           {t('Archiefstuk', 'Document')}
                         </span>
@@ -2199,7 +2241,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                           {title}
                         </h3>
 
-                        <p className="mt-2 line-clamp-3 text-[13.5px] leading-relaxed text-[#5C5850]">
+                        <p className="mt-2 line-clamp-3 text-[14px] leading-relaxed text-[#5C5850]">
                           {teaser}
                         </p>
                       </div>
@@ -2209,7 +2251,7 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
                         <div className="min-w-0 flex-1">
                           {renderCardPeople(linkedPeople, canonicalBranch, 2)}
                         </div>
-                        <span className="inline-flex shrink-0 items-center gap-1 text-[11.5px] font-medium text-[#1F514C]">
+                        <span className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium text-[#1F514C]">
                           {t('Lezen', 'Read')}
                           <ArrowRight className="h-3 w-3 transition group-hover:translate-x-0.5" />
                         </span>
@@ -2221,12 +2263,12 @@ export const StoriesView: React.FC<StoriesViewProps> = ({
             </div>
 
             {/* Progressive Load More */}
-            {visibleCount < gridStories.length && (
-              <div className="mt-9 flex justify-center">
+            {hasMore && (
+              <div ref={loadMoreRef} className="mt-9 flex justify-center">
                 <button
                   type="button"
-                  onClick={() => setVisibleCount((n) => n + PAGE_SIZE)}
-                  className="inline-flex items-center gap-2 rounded-full border border-[#D8D2C5] bg-white px-6 py-2.5 text-xs font-medium text-[#1C1A17] shadow-xs transition hover:border-[#1C1A17] hover:bg-[#FAF9F5]"
+                  onClick={loadMore}
+                  className="inline-flex items-center gap-2 rounded-full border border-[#D8D2C5] bg-white px-6 py-2.5 text-[12px] font-medium text-[#1C1A17] shadow-xs transition hover:border-[#1C1A17] hover:bg-[#FAF9F5]"
                 >
                   {t(
                     `Toon meer verhalen (${gridStories.length - visibleCount} over)`,

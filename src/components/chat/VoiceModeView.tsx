@@ -23,6 +23,8 @@ import { RealtimeToolStatus, RealtimeVoicePhase } from './useRealtimeVoice';
 
 interface VoiceModeViewProps {
   lang: 'nl' | 'en';
+  archivistName?: string;
+  archivistAvatar?: string;
   phase: RealtimeVoicePhase;
   micMuted: boolean;
   speakerMuted: boolean;
@@ -45,6 +47,8 @@ interface VoiceModeViewProps {
 
 export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
   lang,
+  archivistName: archivistNameProp,
+  archivistAvatar: archivistAvatarProp,
   phase,
   micMuted,
   speakerMuted,
@@ -65,7 +69,8 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
   onEndVoice,
 }) => {
   const { site } = useArchiveConfig();
-  const archivistName = getArchivistName(site, lang);
+  const archivistName = archivistNameProp || getArchivistName(site, lang);
+  const archivistAvatar = archivistAvatarProp || site.archivist.avatarUrl || '/archivist-avatar.svg';
   // Smooth reactive ring scale driven by live RMS amplitude
   const activeLevel = phase === 'speaking' ? speakerLevel : phase === 'listening' ? micLevel : 0;
   const outerScale = 1 + Math.min(0.28, activeLevel * 0.35);
@@ -198,7 +203,7 @@ export const VoiceModeView: React.FC<VoiceModeViewProps> = ({
             }`}
           />
           <img
-            src={site.archivist.avatarUrl || '/archivist-avatar.svg'}
+            src={archivistAvatar}
             alt={archivistName}
             decoding="async"
             className="relative w-26 h-26 rounded-full object-cover shadow-[0_12px_32px_rgba(27,25,23,0.2)] ring-4 ring-white"

@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Crosshair,
   ExternalLink,
+  Eye,
   FileText,
   GitBranch,
   Link2,
@@ -30,6 +31,7 @@ import {
   artifactTitle,
   eventText,
   eventTitle,
+  findLinkedArtifactForSource,
   formatRecordDate,
   GalleryPhoto,
   getDisplayYear,
@@ -51,7 +53,8 @@ import {
   recordText,
   rowLifespan,
   SourceBadge,
-  toParagraphs,
+  SourcePreviewSheet,
+  SubstantiatedBio,
   useCopyShareUrl,
   validGallery,
   VerificationBadge,
@@ -624,16 +627,19 @@ const LifeLine: React.FC<{
 
 const SOURCES_SHOWN = 10;
 
-const SourceTable: React.FC<{ sources: SourceRecord[] }> = ({ sources }) => {
+const SourceTable: React.FC<{ sources: SourceRecord[]; onPreviewSource: (source: SourceRecord) => void }> = ({
+  sources,
+  onPreviewSource,
+}) => {
   const { t } = useLanguage();
   const [showAll, setShowAll] = useState(false);
   const shown = showAll || sources.length <= SOURCES_SHOWN + 2 ? sources : sources.slice(0, SOURCES_SHOWN);
-  const linkCls = `inline-flex min-h-9 items-center gap-1.5 whitespace-nowrap sm:min-h-0 ${TEXT_LINK}`;
+  const linkCls = `inline-flex min-h-10 items-center gap-1.5 whitespace-nowrap sm:min-h-0 ${TEXT_LINK}`;
   return (
     <>
-      <table className="block w-full border-collapse text-left text-sm sm:table">
+      <table className="block w-full border-collapse text-left text-[14px] sm:table">
         <thead className="hidden sm:table-header-group">
-          <tr className="border-b border-[#D8CFBC] text-[13px] text-[#6B665D]">
+          <tr className="border-b border-[#D8CFBC] text-[12px] text-[#6B665D]">
             <th className="pr-4 pb-2 font-medium">{t('Bron', 'Source')}</th>
             <th className="w-16 pr-4 pb-2 font-medium">{t('Jaar', 'Year')}</th>
             <th className="w-32 pb-2 font-medium">{t('Raadplegen', 'Consult')}</th>
@@ -645,8 +651,14 @@ const SourceTable: React.FC<{ sources: SourceRecord[] }> = ({ sources }) => {
             return (
               <tr key={s.id} className="block border-b border-[#E9E4D8] py-3 align-top sm:table-row sm:py-0">
                 <td className="block sm:table-cell sm:py-3 sm:pr-4">
-                  <div className="leading-snug font-medium break-words text-[#1B1917]">{s.title}</div>
-                  <div className="mt-0.5 text-[13px] leading-snug break-words text-[#6B665D]">
+                  <button
+                    type="button"
+                    onClick={() => onPreviewSource(s)}
+                    className={`block min-h-11 w-full cursor-pointer text-left leading-snug font-medium break-words text-[#1B1917] underline decoration-transparent underline-offset-[3px] transition hover:text-[#1F514C] hover:decoration-[#1F514C]/40 sm:min-h-0 ${FOCUS}`}
+                  >
+                    {s.title}
+                  </button>
+                  <div className="mt-0.5 text-[12px] leading-snug break-words text-[#6B665D]">
                     {[s.repository, s.reference].filter(Boolean).join(', ')}
                   </div>
                   <div className="mt-1.5 flex">
@@ -656,8 +668,17 @@ const SourceTable: React.FC<{ sources: SourceRecord[] }> = ({ sources }) => {
                 <td className="hidden text-[#5C5850] tabular-nums sm:table-cell sm:py-3 sm:pr-4">
                   {getDisplayYear(s) ?? ''}
                 </td>
-                <td className="mt-1.5 block text-[13px] sm:mt-0 sm:table-cell sm:py-3">
+                <td className="mt-1.5 block text-[12px] sm:mt-0 sm:table-cell sm:py-3">
                   <div className="flex flex-wrap gap-x-5 sm:flex-col sm:items-start sm:gap-y-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onPreviewSource(s)}
+                      aria-label={`${t('Voorbeeld', 'Preview')}: ${s.title}`}
+                      className={`${linkCls} cursor-pointer`}
+                    >
+                      <Eye className="h-3.5 w-3.5 shrink-0" />
+                      {t('Voorbeeld', 'Preview')}
+                    </button>
                     {s.url && (
                       <a href={s.url} target="_blank" rel="noopener noreferrer" className={linkCls}>
                         <ExternalLink className="h-3.5 w-3.5 shrink-0" />
@@ -839,7 +860,13 @@ const PersonArticle: React.FC<PersonFullPageProps> = ({
   const datedPerson = withTextDates(person);
   const lifespan = formatLifespanWithAge(datedPerson, lang);
   const age = formatDynamicAge(datedPerson, new Date(), lang);
-  const paragraphs = toParagraphs(pickRecordText(lang, person.bioNl, person.bioEn, person.bio));
+  const hasBio = !!pickRecordText(lang, person.bioNl, person.bioEn, person.bio).trim();
+  const [openSource, setOpenSource] = useState<{ source: SourceRecord; artifact?: Artifact } | null>(null);
+  useEffect(() => setOpenSource(null), [person.id]);
+  const previewSource = (
+    source: SourceRecord,
+    artifact = findLinkedArtifactForSource(source, artifactsById.values())
+  ) => setOpenSource({ source, artifact });
   const occupation = pickRecordText(lang, person.occupationNl, person.occupationEn, person.occupation);
   const places = useMemo(() => mainPlaces(lifeLine, lang), [lifeLine, lang]);
   const verification = person.verificationDetails;
@@ -930,12 +957,17 @@ const PersonArticle: React.FC<PersonFullPageProps> = ({
       {/* On phones the overview sits between the biography and the rest; on desktop it is the right column. */}
       <div className="mx-auto grid max-w-6xl gap-x-16 gap-y-10 px-5 pt-9 pb-[calc(7.5rem+env(safe-area-inset-bottom))] sm:px-8 sm:pt-12 sm:pb-28 lg:grid-cols-[minmax(0,1fr)_320px] lg:grid-rows-[auto_1fr]">
         <div className="max-w-[66ch] space-y-4 font-serif-editorial text-lg leading-[1.7] text-[#2B2823]">
-          {paragraphs.length > 0 ? (
-            paragraphs.map((p, i) => (
-              <p key={i} className={i === 0 && paragraphs.length > 1 ? 'text-[#1B1917] sm:text-[21px] sm:leading-[1.6]' : ''}>
-                {p}
-              </p>
-            ))
+          {hasBio ? (
+            <SubstantiatedBio
+              person={person}
+              peopleById={peopleById}
+              artifactsById={artifactsById}
+              sources={sources}
+              onSelectPerson={onSelectPerson}
+              onPreviewSource={previewSource}
+              className="space-y-4"
+              leadClassName="text-[#1B1917] sm:text-[21px] sm:leading-[1.6]"
+            />
           ) : (
             <p className="text-[#5C5850]">
               {t('Over deze persoon is nog geen levensverhaal geschreven.', 'No life story has been written for this person yet.')}
@@ -1113,7 +1145,7 @@ const PersonArticle: React.FC<PersonFullPageProps> = ({
               </div>
             )}
             {sources.length > 0 ? (
-              <SourceTable sources={sources} />
+              <SourceTable sources={sources} onPreviewSource={previewSource} />
             ) : (
               <p className="text-[15px] text-[#5C5850]">
                 {t('Aan deze persoon is nog geen bron gekoppeld.', 'No source has been linked to this person yet.')}
@@ -1140,6 +1172,15 @@ const PersonArticle: React.FC<PersonFullPageProps> = ({
           index={openPhotoIdx}
           onIndex={(i) => setOpenPhotoUrl(photos[i].url)}
           onClose={() => setOpenPhotoUrl(null)}
+        />
+      )}
+      {openSource && (
+        <SourcePreviewSheet
+          key={openSource.source.id}
+          source={openSource.source}
+          linkedArtifact={openSource.artifact}
+          onClose={() => setOpenSource(null)}
+          onOpenArtifact={openArtifact}
         />
       )}
     </article>

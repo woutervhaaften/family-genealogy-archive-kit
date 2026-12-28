@@ -1,5 +1,6 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
-import { Check, ChevronDown, X } from 'lucide-react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Check, ChevronDown, Search, SlidersHorizontal, X } from 'lucide-react';
 
 export interface FilterDropdownOption {
   value: string;
@@ -66,17 +67,73 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const listId = useId();
+
+  useLayoutEffect(() => {
+    const trigger = triggerRef.current;
+    const panel = panelRef.current;
+    const scroll = scrollRef.current;
+    if (!open || !trigger || !panel || !scroll) return;
+
+    let frame = 0;
+    const position = () => {
+      frame = 0;
+      const rect = trigger.getBoundingClientRect();
+      if (!rect.width && !rect.height) {
+        setOpen(false); // The desktop toolbar was hidden at the mobile breakpoint.
+        return;
+      }
+      const padding = 12;
+      const gap = 8;
+      const { innerWidth, innerHeight } = window;
+      const bounds = panel.getBoundingClientRect();
+      const panelW = Math.min(bounds.width, innerWidth - 2 * padding);
+      const left = align === 'right' ? rect.right - panelW : rect.left;
+      // Measure unconstrained content even after a previous scroll shortened the list.
+      const chrome = bounds.height - scroll.getBoundingClientRect().height;
+      const measuredHeight = chrome + scroll.scrollHeight;
+      const threshold = Math.min(measuredHeight, 260);
+      const above = rect.top - gap - padding;
+      const below = innerHeight - rect.bottom - gap - padding;
+      const up = placement === 'top'
+        ? !(above < threshold && below > above)
+        : below < threshold && above > below;
+      const available = Math.max(0, Math.min(up ? above : below, innerHeight - 2 * padding));
+      panel.style.left = `${Math.max(padding, Math.min(left, innerWidth - panelW - padding))}px`;
+      panel.style.top = `${up ? padding + available : innerHeight - padding - available}px`;
+      panel.style.transform = up ? 'translateY(-100%)' : 'none';
+      panel.style.maxHeight = `${available}px`;
+      scroll.style.maxHeight = `${Math.max(0, Math.min(320, available - chrome))}px`;
+    };
+    const schedule = (event: Event) => {
+      if (event.target !== scroll && !frame) frame = requestAnimationFrame(position);
+    };
+    position();
+    window.addEventListener('scroll', schedule, { capture: true, passive: true });
+    window.addEventListener('resize', schedule);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('scroll', schedule, true);
+      window.removeEventListener('resize', schedule);
+    };
+  }, [open, align, placement, panelClassName, options, panelTitle, values.length]);
 
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (e: PointerEvent) => {
-      if (!containerRef.current?.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (!containerRef.current?.contains(target) && !panelRef.current?.contains(target)) {
         setOpen(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus({ preventScroll: true });
+      }
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('keydown', onKey);
@@ -140,15 +197,20 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
             : 'border-[#E4DFD5] bg-[#FDFCF9] text-[#1C1A17] hover:border-[#CFC8BA]'
         }`;
 
-  const positionClasses = `${placement === 'top' ? 'bottom-full mb-2' : 'top-full mt-2'} ${
-    align === 'right' ? 'right-0' : 'left-0'
-  }`;
+  const defaultWidth = /(?:^|\s)w-/.test(panelClassName) ? '' : 'w-[256px]';
 
   return (
     <div ref={containerRef} className={`relative min-w-0 ${className}`}>
       <button
         type="button"
+        ref={triggerRef}
         onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => {
+          if (open && (e.key === 'ArrowDown' || (e.key === 'Tab' && !e.shiftKey))) {
+            e.preventDefault();
+            panelRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+          }
+        }}
         aria-label={ariaLabel || label}
         aria-expanded={open}
         aria-haspopup="listbox"
@@ -194,12 +256,14 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
         />
       </button>
 
-      {open && (
+      {open && createPortal(
         <div
+          ref={panelRef}
           id={listId}
           role="listbox"
+          aria-label={ariaLabel || label}
           aria-multiselectable={multiple || undefined}
-          className={`pill-shadow absolute z-40 w-64 max-w-[calc(100vw-24px)] overflow-hidden rounded-2xl border border-[#E6E2D8] bg-white py-1.5 ${positionClasses} ${panelClassName}`}
+          className={`pill-shadow fixed z-[9999] max-w-[calc(100vw-24px)] overflow-hidden rounded-2xl border border-[#E6E2D8] bg-white py-1.5 ${defaultWidth} ${panelClassName}`}
         >
           {(panelTitle || isActive) && (
             <div className="flex items-center justify-between gap-2 border-b border-[#F0ECE3] px-3.5 py-1.5">
@@ -217,7 +281,7 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
               )}
             </div>
           )}
-          <div className="max-h-[min(320px,55vh)] overflow-y-auto py-1">
+          <div ref={scrollRef} className="overflow-y-auto overscroll-contain py-1">
             {options.map((opt) => {
               const checked = multiple ? values.includes(opt.value) : value === opt.value;
               return (
@@ -272,7 +336,8 @@ export const FilterDropdown: React.FC<FilterDropdownProps> = ({
               );
             })}
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
@@ -295,3 +360,225 @@ export const FilterActiveChip: React.FC<{
     <X className="h-3 w-3 shrink-0 text-[#8C867B]" aria-hidden="true" />
   </button>
 );
+
+export const MobileFilterSearch: React.FC<{
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+  isDutch: boolean;
+}> = ({ value, onChange, placeholder, isDutch }) => (
+  <div className="relative h-10 min-w-0 flex-1">
+    <Search aria-hidden="true" className="pointer-events-none absolute top-3 left-2.5 h-4 w-4 text-[#8C867B]" />
+    <input
+      type="text"
+      inputMode="search"
+      aria-label={placeholder}
+      placeholder={placeholder}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+      className={`h-10 w-full min-w-0 rounded-xl bg-transparent pl-8 text-[16px] text-[#1C1A17] placeholder:text-[12px] placeholder:text-[#7B756A] focus:ring-2 focus:ring-[#1F514C]/20 focus:outline-none ${value ? 'pr-10' : 'pr-1'}`}
+    />
+    {value && (
+      <button
+        type="button"
+        onClick={() => onChange('')}
+        aria-label={isDutch ? 'Wis zoekopdracht' : 'Clear search'}
+        className="absolute top-0 right-0 grid h-10 w-10 place-items-center rounded-full text-[#7B756A]"
+      >
+        <X className="h-4 w-4" />
+      </button>
+    )}
+  </div>
+);
+
+export const MobileFilterTrigger: React.FC<{
+  activeCount: number;
+  onClick: () => void;
+  label?: string;
+}> = ({ activeCount, onClick, label = 'Filters' }) => (
+  <button
+    type="button"
+    aria-haspopup="dialog"
+    onClick={onClick}
+    className={`inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-[12px] font-medium whitespace-nowrap transition ${
+      activeCount > 0
+        ? 'border-[#1F514C]/35 bg-[#1F514C] text-[#FAF9F5]'
+        : 'border-[#E4DFD5] bg-[#FDFCF9] text-[#1C1A17]'
+    }`}
+  >
+    <SlidersHorizontal aria-hidden="true" className="h-3.5 w-3.5" />
+    {label}
+    {activeCount > 0 && (
+      <span className="min-w-5 rounded-full bg-white/20 px-1 text-[11px] leading-5 tabular-nums">{activeCount}</span>
+    )}
+  </button>
+);
+
+export const MobileActiveChipsBar: React.FC<{
+  children: React.ReactNode;
+  onReset?: () => void;
+  resetLabel?: string;
+}> = ({ children, onReset, resetLabel = 'Reset' }) => (
+  <div className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto py-0.5 md:hidden [&>button]:min-h-10 [&>button]:shrink-0">
+    {children}
+    {onReset && (
+      <button type="button" className="px-2.5 text-[11px] font-medium text-[#1F514C] hover:underline" onClick={onReset}>
+        {resetLabel}
+      </button>
+    )}
+  </div>
+);
+
+export type MobileFilterSheetSection = {
+  label: string;
+  options: FilterDropdownOption[];
+} & (
+  | { type: 'segmented' | 'single'; value: string; onChange: (value: string) => void }
+  | { type: 'multiple'; values: string[]; onChangeValues: (values: string[]) => void }
+);
+
+const SheetSection: React.FC<{ section: MobileFilterSheetSection; locale: string }> = ({ section, locale }) => {
+  const segmented = section.type === 'segmented';
+  return (
+    <fieldset className="min-w-0">
+      <legend className="mb-2 text-[12px] font-semibold text-[#4C4840]">{section.label}</legend>
+      <div className={segmented ? 'flex rounded-xl bg-[#EFECE4] p-1' : 'flex flex-wrap gap-2'}>
+        {section.options.map(({ value, label, count, dotColor, disabled, sublabel }) => {
+          const checked = section.type === 'multiple' ? section.values.includes(value) : section.value === value;
+          const select = () => {
+            if (section.type === 'multiple') {
+              section.onChangeValues(checked ? section.values.filter((v) => v !== value) : [...section.values, value]);
+            } else {
+              section.onChange(value);
+            }
+          };
+          return (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={checked}
+              onClick={select}
+              disabled={disabled}
+              className={`inline-flex min-h-10 min-w-0 items-center justify-center py-1 text-[12px] font-medium transition disabled:opacity-45 ${
+                segmented ? 'flex-1 flex-col rounded-lg px-0.5' : 'gap-1.5 rounded-2xl px-3 ring-1 ring-inset'
+              } ${checked ? 'bg-[#1F514C] text-[#FAF9F5] ring-[#1F514C]' : 'text-[#4C4840] ring-[#E4DFD5]'} ${!segmented && !checked ? 'bg-white' : ''}`}
+            >
+              {section.type === 'multiple' && (
+                <span className="grid h-4 w-4 shrink-0 place-items-center rounded border border-current/50">
+                  {checked && <Check aria-hidden="true" className="h-3 w-3" />}
+                </span>
+              )}
+              {dotColor && <span className="h-2 w-2 shrink-0 rounded-full ring-1 ring-white/60" style={{ backgroundColor: dotColor }} />}
+              <span className="min-w-0 [overflow-wrap:anywhere]">
+                {label}
+                {sublabel && <span className="block text-[11px] font-normal opacity-80">{sublabel}</span>}
+              </span>
+              {count !== undefined && (
+                <span className="text-[11px] font-normal tabular-nums opacity-80">
+                  {count.toLocaleString(locale)}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    </fieldset>
+  );
+};
+
+export const MobileFilterSheet: React.FC<{
+  open: boolean;
+  onClose: () => void;
+  sections: MobileFilterSheetSection[];
+  activeCount: number;
+  hasActiveFilters: boolean;
+  onReset: () => void;
+  resetLabel?: string;
+  resultCount: number;
+  resultNoun: string;
+  isDutch: boolean;
+}> = ({ open, onClose, sections, activeCount, hasActiveFilters, onReset, resetLabel = 'Reset', resultCount, resultNoun, isDutch }) => {
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const previousFocus = document.activeElement;
+    const previousOverflow = document.body.style.overflow;
+    const root = document.getElementById('root');
+    const wasInert = root?.inert;
+    document.body.style.overflow = 'hidden';
+    if (root) root.inert = true;
+    closeRef.current?.focus({ preventScroll: true });
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      if (root) root.inert = !!wasInert;
+      if (previousFocus instanceof HTMLElement) previousFocus.focus({ preventScroll: true });
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const desktop = window.matchMedia('(min-width: 768px)');
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    desktop.addEventListener('change', onClose);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      desktop.removeEventListener('change', onClose);
+    };
+  }, [open, onClose]);
+
+  if (!open) return null;
+  const locale = isDutch ? 'nl-NL' : 'en-GB';
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[9998] flex items-end overscroll-contain bg-[#1C1A17]/40 backdrop-blur-[2px]"
+      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+    >
+      <div role="dialog" aria-modal="true" aria-label="Filters" className="mobile-sheet-enter flex max-h-[85dvh] w-full flex-col rounded-t-3xl border-t border-[#E6E2D8] bg-[#FAF9F5] shadow-[0_-12px_40px_rgba(28,25,20,0.18)]">
+        <div aria-hidden="true" className="mx-auto mt-2.5 h-1 w-10 shrink-0 rounded-full bg-[#D9D4C8]" />
+        <header className="flex shrink-0 items-center gap-2 border-b border-[#E6E2D8] py-1.5 pr-2 pl-4">
+          <h2 className="text-[16px] font-semibold text-[#1C1A17]">Filters</h2>
+          {activeCount > 0 && <span className="rounded-full bg-[#1F514C] px-2 text-[11px] leading-5 text-white tabular-nums">{activeCount}</span>}
+          <button ref={closeRef} type="button" aria-label={isDutch ? 'Sluiten' : 'Close'} onClick={onClose} className="ml-auto grid h-10 w-10 place-items-center rounded-full text-[#4C4840] hover:bg-[#EFECE4]">
+            <X className="h-5 w-5" />
+          </button>
+        </header>
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-4 py-3">
+          {sections.map((section) => <SheetSection key={section.label} section={section} locale={locale} />)}
+        </div>
+        <footer className="sticky bottom-0 flex shrink-0 items-center gap-2.5 border-t border-[#E6E2D8] bg-white/95 px-4 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))]">
+          {hasActiveFilters && (
+            <button type="button" onClick={onReset} className="h-11 rounded-full border border-[#E4DFD5] px-4 text-[13px] font-medium text-[#4C4840]">
+              {resetLabel}
+            </button>
+          )}
+          <button type="button" onClick={onClose} aria-live="polite" className="h-11 flex-1 rounded-full bg-[#1F514C] text-[13px] font-medium text-[#FAF9F5]">
+            {isDutch ? 'Toon' : 'Show'} {resultCount.toLocaleString(locale)} {resultNoun}
+          </button>
+        </footer>
+      </div>
+    </div>,
+    document.body,
+  );
+};
+
+/** Observe the actual scrolling view, not the window outside its overflow clip. */
+export function useLoadMoreSentinel(hasMore: boolean, onLoadMore: () => void) {
+  const latest = useRef(onLoadMore);
+  useLayoutEffect(() => { latest.current = onLoadMore; }, [onLoadMore]);
+  return React.useCallback((node: HTMLDivElement | null) => {
+    if (!node || !hasMore || typeof IntersectionObserver === 'undefined') return;
+    let root = node.parentElement;
+    while (root && !/^(auto|scroll)$/.test(getComputedStyle(root).overflowY)) root = root.parentElement;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) latest.current();
+    }, { root, rootMargin: '400px' });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasMore]);
+}

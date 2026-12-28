@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState, useEffect, useCallback, useDeferredValue } from 'react';
+import React, { useMemo, useRef, useState, useEffect, useLayoutEffect, useCallback, useDeferredValue } from 'react';
 import { createPortal } from 'react-dom';
 import { feature } from 'topojson-client';
 import type { Topology, GeometryCollection } from 'topojson-specification';
@@ -37,13 +37,23 @@ import { HoverPreviewCard } from './chat/HoverPreviewCard';
 import { ArchiveLookupContext } from './chat/types';
 import { useStoryBody } from '../utils/archiveHydrate';
 import { useArchiveConfig } from '../utils/archiveConfig';
-import { stripStoryMarkdown } from './RichStoryText';
+import {
+  buildPersonMentionIndex,
+  PersonMentionIndex,
+  PersonMentionLink,
+  ResolvedPersonMention,
+  resolveParagraphMentions,
+  stripStoryMarkdown,
+} from './RichStoryText';
 import { TREE_SCOPES, pickLang, useLanguage } from '../utils/i18n';
 
 interface PlacesViewProps {
+  isActive?: boolean;
   preview?: React.ReactNode;
   initialPlaceId?: string | null;
+  placeJumpNonce?: number;
   places: PlaceNode[];
+  placesById?: ReadonlyMap<string, PlaceNode>;
   peopleById: Map<string, Person>;
   eventsById: Map<string, LifeEvent>;
   artifactsById: Map<string, Artifact>;
@@ -307,109 +317,13 @@ function classifyPlaceScopes(
 }
 
 /* ------------------------------------------------------------------ */
-/* Person-Name Linker for Place Stories & Essays                       */
+/* Person-Name Linker for Place Stories & Essays (unified RichStoryText) */
 /* ------------------------------------------------------------------ */
-
-const HONORIFIC_PREFIX_RE =
-  /^(?:(?:prof|dr|mr|ir|ds|jhr|jkvr|kapitein|luitenant|generaal|majoor|kolonel|baron|barones|mevr|dhr)\.?\s+)+/i;
-
-function escapeRegexLiteral(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function cleanPersonAlias(raw: string): string {
-  return raw
-    .replace(/\([^)]*\)/g, ' ')
-    .replace(HONORIFIC_PREFIX_RE, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-interface PersonMentionIndex {
-  byAlias: Map<string, Person[]>;
-  regex: RegExp | null;
-}
-
-/** Build a fast longest-first regex index of multi-word person names for interactive place prose linking. */
-function buildPersonMentionIndex(peopleById: Map<string, Person>): PersonMentionIndex {
-  const byAlias = new Map<string, Person[]>();
-  const addAlias = (raw: string, person: Person) => {
-    const cleaned = raw.replace(/\s+/g, ' ').trim();
-    if (cleaned.length < 7) return;
-    if (!/\s/.test(cleaned)) return; // Require at least 2 words (first + surname) to avoid false matches
-    if (!/^[A-ZÀ-Þ]/.test(cleaned)) return;
-    const key = cleaned.toLowerCase();
-    const list = byAlias.get(key);
-    if (!list) {
-      byAlias.set(key, [person]);
-    } else if (!list.some((p) => p.id === person.id)) {
-      list.push(person);
-    }
-  };
-
-  for (const person of peopleById.values()) {
-    const displayClean = cleanPersonAlias(person.displayName || '');
-    if (displayClean) addAlias(displayClean, person);
-    const fullClean = cleanPersonAlias(`${person.firstName || ''} ${person.lastName || ''}`);
-    if (fullClean) addAlias(fullClean, person);
-    // Also support the first given name plus surname.
-    const firstToken = cleanPersonAlias(person.firstName || '').split(/\s+/)[0] || '';
-    const lastClean = (person.lastName || '').trim();
-    if (firstToken.length >= 3 && lastClean.length >= 3) {
-      addAlias(`${firstToken} ${lastClean}`, person);
-    }
-    if (person.maidenName && firstToken.length >= 3) {
-      addAlias(`${firstToken} ${person.maidenName.trim()}`, person);
-      if (lastClean.length >= 3) {
-        addAlias(`${firstToken} ${lastClean}-${person.maidenName.trim()}`, person);
-      }
-    }
-  }
-
-  const keys = Array.from(byAlias.keys()).sort((a, b) => b.length - a.length);
-  if (keys.length === 0) return { byAlias, regex: null };
-
-  // Build exact-text alternation sorted longest-first with Unicode word boundaries
-  const pattern = `(?<![\\p{L}\\p{N}])(?:${keys.map(escapeRegexLiteral).join('|')})(?![\\p{L}\\p{N}])`;
-  return { byAlias, regex: new RegExp(pattern, 'giu') };
-}
-
-function pickBestCandidatePerson(
-  candidates: Person[],
-  priorityIds: Set<string>,
-  yearRange: [number, number] | null,
-  followingText: string,
-): Person {
-  if (candidates.length === 1) return candidates[0];
-
-  // Use a birth year immediately following the name to resolve ambiguous mentions.
-  const explicitYearMatch = followingText.match(/^\s*\((?:ca\.?\s*)?(\d{4})/);
-  const explicitYear = explicitYearMatch ? Number(explicitYearMatch[1]) : null;
-
-  let best = candidates[0];
-  let bestScore = -Infinity;
-  for (const p of candidates) {
-    let score = 0;
-    if (priorityIds.has(p.id)) score += 1000;
-    if (explicitYear && p.birthYear && Math.abs(p.birthYear - explicitYear) <= 1) score += 800;
-    if (yearRange && p.birthYear) {
-      const [yMin, yMax] = yearRange;
-      const dEnd = p.deathYear ?? p.birthYear + 80;
-      if (p.birthYear <= yMax && dEnd >= yMin) score += 200;
-    }
-    if (p.portrait && p.portraitProvenance?.status !== 'inferred') score += 60;
-    if (typeof p.verificationScore === 'number') score += p.verificationScore * 0.25;
-    if (score > bestScore) {
-      bestScore = score;
-      best = p;
-    }
-  }
-  return best;
-}
 
 const LinkedPersonProse: React.FC<{
   text?: string | null;
   mentionIndex: PersonMentionIndex;
+  peopleById: Map<string, Person>;
   priorityPersonIds: Set<string>;
   yearRange: [number, number] | null;
   archiveLookup: ArchiveLookupContext;
@@ -419,6 +333,7 @@ const LinkedPersonProse: React.FC<{
 }> = ({
   text,
   mentionIndex,
+  peopleById,
   priorityPersonIds,
   yearRange,
   archiveLookup,
@@ -429,63 +344,48 @@ const LinkedPersonProse: React.FC<{
   const safeText = String(text ?? '').trim();
   if (!safeText) return null;
 
-  const renderPlainWithPeople = (segment: string, keyPrefix: string): React.ReactNode => {
-    const regex = mentionIndex.regex;
-    if (!regex || !segment) return segment;
-    regex.lastIndex = 0;
+  const renderRangeWithMentions = (
+    raw: string,
+    from: number,
+    to: number,
+    mentions: ResolvedPersonMention[],
+    keyPrefix: string,
+  ): React.ReactNode => {
+    const plain = (a: number, b: number) => raw.slice(a, b).replace(/\*\*/g, '');
+    const inRange = mentions.filter((m) => m.start >= from && m.end <= to);
+    if (inRange.length === 0) return plain(from, to);
+
     const out: React.ReactNode[] = [];
-    let last = 0;
-    let match: RegExpExecArray | null;
-    let idx = 0;
-
-    while ((match = regex.exec(segment)) !== null) {
-      const matchedText = match[0];
-      // Require capitalized start in prose so ordinary lowercase words never turn into links
-      if (!/^[A-ZÀ-Þ]/.test(matchedText)) continue;
-      const candidates = mentionIndex.byAlias.get(matchedText.toLowerCase());
-      if (!candidates || candidates.length === 0) continue;
-
-      if (match.index > last) {
-        out.push(<React.Fragment key={`${keyPrefix}-t-${idx++}`}>{segment.slice(last, match.index)}</React.Fragment>);
+    let last = from;
+    inRange.forEach((m, i) => {
+      if (m.start > last) {
+        out.push(<React.Fragment key={`${keyPrefix}-t-${i}`}>{plain(last, m.start)}</React.Fragment>);
       }
-      const person = pickBestCandidatePerson(
-        candidates,
-        priorityPersonIds,
-        yearRange,
-        segment.slice(match.index + matchedText.length, match.index + matchedText.length + 20),
-      );
       out.push(
-        <HoverPreviewCard
-          key={`${keyPrefix}-p-${idx++}`}
-          target={{ kind: 'person', personId: person.id }}
-          archive={archiveLookup}
+        <PersonMentionLink
+          key={`${keyPrefix}-p-${i}`}
+          person={m.person}
+          archiveLookup={archiveLookup}
           lang={lang}
-          onActivate={() => onSelectPerson(person.id)}
-          className="inline"
+          onSelectPerson={onSelectPerson}
         >
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onSelectPerson(person.id);
-            }}
-            className="inline cursor-pointer rounded-xs font-medium text-[#1F514C] underline decoration-[#1F514C]/40 decoration-dotted underline-offset-[3px] transition hover:bg-[#EDF5F3] hover:text-[#133834] hover:decoration-[#1F514C] focus-visible:ring-2 focus-visible:ring-[#1F514C]/25 focus-visible:outline-none"
-          >
-            {matchedText}
-          </button>
-        </HoverPreviewCard>,
+          {m.text}
+        </PersonMentionLink>,
       );
-      last = match.index + matchedText.length;
-    }
-
-    if (last === 0) return segment;
-    if (last < segment.length) {
-      out.push(<React.Fragment key={`${keyPrefix}-tail`}>{segment.slice(last)}</React.Fragment>);
+      last = m.end;
+    });
+    if (last < to) {
+      out.push(<React.Fragment key={`${keyPrefix}-tail`}>{plain(last, to)}</React.Fragment>);
     }
     return out;
   };
 
   const renderInlineMarkdown = (raw: string, keyPrefix: string): React.ReactNode => {
+    const mentions = resolveParagraphMentions(raw, mentionIndex, {
+      peopleById,
+      priorityPersonIds,
+      yearRange,
+    });
     const tokenRe = /(\*\*[^*\n]+?\*\*|\*(?!\s)[^*\n]+?(?<!\s)\*)/g;
     const parts: React.ReactNode[] = [];
     let last = 0;
@@ -495,7 +395,7 @@ const LinkedPersonProse: React.FC<{
       if (m.index > last) {
         parts.push(
           <React.Fragment key={`${keyPrefix}-plain-${idx++}`}>
-            {renderPlainWithPeople(raw.slice(last, m.index).replace(/\*\*/g, ''), `${keyPrefix}-pl-${idx}`)}
+            {renderRangeWithMentions(raw, last, m.index, mentions, `${keyPrefix}-pl-${idx}`)}
           </React.Fragment>,
         );
       }
@@ -503,13 +403,13 @@ const LinkedPersonProse: React.FC<{
       if (seg.startsWith('**') && seg.endsWith('**')) {
         parts.push(
           <strong key={`${keyPrefix}-b-${idx++}`} className="font-semibold text-[#1C1A17]">
-            {renderPlainWithPeople(seg.slice(2, -2), `${keyPrefix}-bi-${idx}`)}
+            {renderRangeWithMentions(raw, m.index + 2, m.index + seg.length - 2, mentions, `${keyPrefix}-bi-${idx}`)}
           </strong>,
         );
       } else if (seg.startsWith('*') && seg.endsWith('*')) {
         parts.push(
           <em key={`${keyPrefix}-i-${idx++}`} className="italic text-[#2F2B25]">
-            {renderPlainWithPeople(seg.slice(1, -1), `${keyPrefix}-ii-${idx}`)}
+            {renderRangeWithMentions(raw, m.index + 1, m.index + seg.length - 1, mentions, `${keyPrefix}-ii-${idx}`)}
           </em>,
         );
       }
@@ -518,7 +418,7 @@ const LinkedPersonProse: React.FC<{
     if (last < raw.length) {
       parts.push(
         <React.Fragment key={`${keyPrefix}-end`}>
-          {renderPlainWithPeople(raw.slice(last).replace(/\*\*/g, ''), `${keyPrefix}-e`)}
+          {renderRangeWithMentions(raw, last, raw.length, mentions, `${keyPrefix}-e`)}
         </React.Fragment>,
       );
     }
@@ -786,9 +686,12 @@ const PlaceImagePreview: React.FC<{ image: PlaceImage; onClose: () => void }> = 
 };
 
 export const PlacesView: React.FC<PlacesViewProps> = ({
+  isActive = true,
   preview,
   initialPlaceId,
+  placeJumpNonce,
   places,
+  placesById,
   peopleById,
   eventsById,
   artifactsById,
@@ -811,8 +714,12 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
   onPlaceSelectionChangeRef.current = onPlaceSelectionChange;
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
-  const popupRef = useRef<maplibregl.Popup | null>(null);
-  const styleGenRef = useRef(0);
+  const activeRef = useRef(isActive);
+  const contextLostRef = useRef(false);
+  const syncMapRef = useRef<((visibilityChanged?: boolean) => void) | null>(null);
+  const pendingFocusRef = useRef<PlaceNode | null>(null);
+  const [started, setStarted] = useState(isActive);
+  const placeIndex = useMemo(() => placesById ?? new Map(places.map((p) => [p.id, p])), [placesById, places]);
 
   const [era, setEra] = useState<EraFilter>('all');
   const [branchFilter, setBranchFilter] = useState<BranchFilter>('all');
@@ -836,25 +743,10 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
   );
 
   const [selectedPlaceId, setSelectedPlaceId] = useState<string | null>(() => {
+    if (!isActive) return null;
     const candidate = initialPlaceId || new URLSearchParams(window.location.search).get('place');
-    return candidate && places.some((x) => x.id === candidate) ? candidate : null;
+    return candidate && placeIndex.has(candidate) ? candidate : null;
   });
-
-  useEffect(() => {
-    if (!initialPlaceId || !places.some((x) => x.id === initialPlaceId)) return;
-    setSelectedPlaceId(initialPlaceId);
-    const target = places.find((x) => x.id === initialPlaceId);
-    const map = mapRef.current;
-    if (target && map) {
-      map.flyTo({
-        center: [target.lng, target.lat],
-        zoom: Math.max(map.getZoom(), 5.8),
-        padding: { right: window.innerWidth >= 768 ? 420 : 0, top: 60, bottom: 60, left: 40 },
-        duration: 600,
-        essential: true,
-      });
-    }
-  }, [initialPlaceId, places]);
   const [drawerFilter, setDrawerFilter] = useState('');
   const deferredDrawerFilter = useDeferredValue(drawerFilter);
   const [drawerPeopleLimit, setDrawerPeopleLimit] = useState(50);
@@ -869,11 +761,6 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
     setExpandedLinkedStoryId(null);
     setShowAllPlaceStories(false);
   }, [selectedPlaceId]);
-
-  useEffect(() => {
-    onPlaceSelectionChangeRef.current?.(Boolean(selectedPlaceId));
-  }, [selectedPlaceId]);
-  useEffect(() => () => onPlaceSelectionChangeRef.current?.(false), []);
 
   // Enrich each place strictly from its actual non-core residents' branches + origin/international scope
   const enrichedPlaces = useMemo(() => {
@@ -920,21 +807,57 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
     });
   }, [enrichedPlaces, era, branchFilter, placeScope]);
 
-  // If the currently open place no longer belongs to the active filter, close it cleanly
-  useEffect(() => {
-    if (selectedPlaceId && !filteredPlaces.some((e) => e.place.id === selectedPlaceId)) {
-      setSelectedPlaceId(null);
+  // A search is a one-shot request, not a controlled selection. Replacing the archive
+  // or showing an already-mounted map must not fly back to an old search result.
+  const lastJump = useRef<{ id: string; nonce?: number } | null>(null);
+  const selectedPlace = selectedPlaceId ? placeIndex.get(selectedPlaceId) ?? null : null;
+  const drawerOpen = isActive && Boolean(selectedPlace);
+  useLayoutEffect(() => {
+    activeRef.current = isActive;
+    if (!isActive) {
+      setHeroPreviewOpen(false);
+      pendingFocusRef.current = null;
+      syncMapRef.current?.(true);
     }
-    setShowOtherBranchesInDrawer(false);
-  }, [branchFilter, era, placeScope, filteredPlaces, selectedPlaceId]);
+  }, [isActive]);
 
-  const selectedPlace = useMemo(
-    () => places.find((p) => p.id === selectedPlaceId) || null,
-    [places, selectedPlaceId],
-  );
+  useLayoutEffect(() => {
+    if (!initialPlaceId) lastJump.current = null;
+    if (!isActive) return;
+    if (!started) setStarted(true);
+    const requestId = initialPlaceId || (!started && new URLSearchParams(window.location.search).get('place'));
+    const target = requestId ? placeIndex.get(requestId) : null;
+    if (target && (lastJump.current?.id !== target.id || lastJump.current.nonce !== placeJumpNonce)) {
+      lastJump.current = { id: target.id, nonce: placeJumpNonce };
+      setSelectedPlaceId(target.id);
+      setDrawerFilter('');
+      if (!filteredPlaces.some((e) => e.place.id === target.id)) {
+        setBranchFilter('all');
+        setEra('all');
+        setPlaceScope('all');
+      }
+      pendingFocusRef.current = target;
+    } else {
+      if (pendingFocusRef.current?.id !== selectedPlaceId) pendingFocusRef.current = null;
+      if (selectedPlaceId && !filteredPlaces.some((e) => e.place.id === selectedPlaceId)) {
+        setSelectedPlaceId(null);
+      }
+    }
+  }, [isActive, started, initialPlaceId, placeJumpNonce, placeIndex, filteredPlaces, selectedPlaceId]);
+
+  useEffect(() => {
+    setShowOtherBranchesInDrawer(false);
+  }, [filteredPlaces, selectedPlaceId]);
+
+  useEffect(() => {
+    // Don't report a transient close that would clear App's new search request.
+    if (isActive && pendingFocusRef.current && pendingFocusRef.current.id !== selectedPlaceId) return;
+    onPlaceSelectionChangeRef.current?.(drawerOpen);
+  }, [isActive, selectedPlaceId, drawerOpen]);
+  useEffect(() => () => onPlaceSelectionChangeRef.current?.(false), []);
 
   // Build GeoJSON for places (counts and tint reflect active branchFilter when filtered)
-  const placesGeoJson = useMemo(() => {
+  const buildPlaces = useCallback(() => {
     return {
       type: 'FeatureCollection' as const,
       features: filteredPlaces.map(({ place, color, count, countByGroup }) => {
@@ -968,7 +891,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
 
   // Connect consecutive stops explicitly listed in a story, without guessing a journey
   // from birthplaces or drawing a shortcut across a filtered-out stop.
-  const routesGeoJson = useMemo(() => {
+  const buildRoutes = useCallback(() => {
     const byName = new Map<string, PlaceNode>();
     for (const { place } of filteredPlaces) {
       for (const token of getPlaceNameTokens(place)) byName.set(token, place);
@@ -1007,7 +930,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
 
   // Helper to attach all data sources & layers cleanly (called on load and style toggle)
   const attachDataLayers = useCallback(
-    (map: maplibregl.Map, placesData: typeof placesGeoJson, routesData: typeof routesGeoJson, routesVisible: boolean) => {
+    (map: maplibregl.Map, placesData: ReturnType<typeof buildPlaces>, routesData: ReturnType<typeof buildRoutes>, routesVisible: boolean) => {
       if (!map.getSource('routes')) {
         map.addSource('routes', { type: 'geojson', data: routesData });
       }
@@ -1198,15 +1121,28 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
     }
   }, []);
 
-  // Initialize MapLibre once with the local atlas or configured vector styles.
+  const mapInputs = useMemo(
+    () => ({ buildPlaces, buildRoutes, showRoutes, lang, mapStyle, selectedPlaceId }),
+    [buildPlaces, buildRoutes, showRoutes, lang, mapStyle, selectedPlaceId],
+  );
+  const latestInputs = useRef(mapInputs);
+  useLayoutEffect(() => {
+    latestInputs.current = mapInputs;
+  }, [mapInputs]);
+
+  // First activation owns the canvas until unmount. Visibility is not a map lifetime.
   useEffect(() => {
-    if (!mapContainerRef.current) return;
-    const initPlace = selectedPlaceId ? places.find((x) => x.id === selectedPlaceId) : null;
+    const container = mapContainerRef.current;
+    if (!started || !container) return;
+    const initPlace = selectedPlace;
+    pendingFocusRef.current = initPlace;
     const initialGlobeFraming = getEuropeFraming(true);
     let map: maplibregl.Map;
     try {
       map = new maplibregl.Map({
-        container: mapContainerRef.current,
+        container,
+        // Never let display:none resize the backing canvas to a fallback viewport.
+        trackResize: false,
         style: !countries && loadingStyle ? undefined : getMapStyle('archival'),
         fadeDuration: 150,
         center: initPlace ? [initPlace.lng, initPlace.lat] : initialGlobeFraming.center,
@@ -1221,12 +1157,6 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
       return;
     }
     mapRef.current = map;
-    requestAnimationFrame(() => collapseMapAttribution(map));
-    if (!countries && loadingStyle) {
-      void loadingStyle.then(() => {
-        if (mapRef.current === map && styleGenRef.current === 0) map.setStyle(getMapStyle('archival'));
-      });
-    }
 
     const popup = new maplibregl.Popup({
       closeButton: false,
@@ -1234,42 +1164,143 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
       offset: 18,
       maxWidth: '280px',
     });
-    popupRef.current = popup;
 
-    map.on('style.load', () => {
-      const generation = styleGenRef.current;
-      if (!countries) applyParchment(map, langRef.current);
-      applyProjectionAndSky(map, projectionModeRef.current);
-      const latest = latestMapDataRef.current;
-      attachDataLayers(map, latest.placesGeoJson, latest.routesGeoJson, latest.showRoutes);
-      collapseMapAttribution(map);
-      // Draw the base and family markers without waiting on every vector tile.
-      map.once('render', () => {
-        if (mapRef.current === map && styleGenRef.current === generation) setMapReady(true);
-      });
-    });
+    let style: MapStyleMode | null = !countries && loadingStyle ? null : 'archival';
+    let styleLoaded = false;
+    let applied: typeof mapInputs | null = null;
+    let frame: number | null = null;
+    let interaction = 0;
+    const usable = () => mapRef.current === map && activeRef.current && !contextLostRef.current;
+    const cancelFrame = () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = null;
+    };
+    const onRender = () => {
+      if (!usable() || !applied) return;
+      map.off('render', onRender);
+      setMapReady(true);
+    };
 
-    map.on('load', () => {
-      collapseMapAttribution(map);
-      if (initPlace) {
+    // Only build and upload changed data, including changes accumulated while hidden.
+    const sync = () => {
+      if (!usable()) return;
+      const inputs = latestInputs.current;
+      if (style !== inputs.mapStyle) {
+        if (inputs.mapStyle === 'archival' && !countries && loadingStyle) return;
+        style = inputs.mapStyle;
+        styleLoaded = false;
+        applied = null;
+        map.off('render', onRender);
+        setMapReady(false);
+        map.setStyle(getMapStyle(style), { diff: false });
+        return;
+      }
+      if (!styleLoaded) return;
+      if (!applied) {
+        if (!countries) applyParchment(map, inputs.lang);
+        applyProjectionAndSky(map, projectionModeRef.current);
+        const points = inputs.buildPlaces();
+        const routes = inputs.buildRoutes();
+        // A restored style snapshot can already contain our sources and layers.
+        (map.getSource('places') as maplibregl.GeoJSONSource | undefined)?.setData(points);
+        (map.getSource('routes') as maplibregl.GeoJSONSource | undefined)?.setData(routes);
+        attachDataLayers(map, points, routes, inputs.showRoutes);
+        collapseMapAttribution(map);
+        map.on('render', onRender);
+      } else {
+        if (inputs.buildPlaces !== applied.buildPlaces) {
+          (map.getSource('places') as maplibregl.GeoJSONSource | undefined)?.setData(inputs.buildPlaces());
+        }
+        if (inputs.buildRoutes !== applied.buildRoutes) {
+          (map.getSource('routes') as maplibregl.GeoJSONSource | undefined)?.setData(inputs.buildRoutes());
+        }
+        if (!countries && inputs.lang !== applied.lang) applyMapLabelLanguage(map, inputs.lang);
+      }
+      if (inputs.showRoutes !== applied?.showRoutes && map.getLayer('routes-line')) {
+        map.setLayoutProperty('routes-line', 'visibility', inputs.showRoutes ? 'visible' : 'none');
+      }
+      applied = inputs;
+      const target = pendingFocusRef.current;
+      if (target && target.id === inputs.selectedPlaceId) {
+        pendingFocusRef.current = null;
         map.flyTo({
-          center: [initPlace.lng, initPlace.lat],
+          center: [target.lng, target.lat],
+          zoom: Math.max(map.getZoom(), 5.8),
           padding: { right: window.innerWidth >= 768 ? 420 : 0, top: 60, bottom: 60, left: 40 },
-          duration: 500,
+          duration: 600,
           essential: true,
         });
       }
-      setMapReady(true);
-    });
+    };
+    const resize = () => {
+      if (!usable() || frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        if (!usable() || !container.clientWidth || !container.clientHeight) return;
+        map.resize();
+        sync();
+        map.triggerRepaint();
+      });
+    };
+    const observer = new ResizeObserver(resize);
+    const pause = () => {
+      ++interaction;
+      observer.disconnect();
+      cancelFrame();
+      popup.remove();
+      map.getCanvas().style.cursor = '';
+      map.stop();
+    };
+    syncMapRef.current = (visibilityChanged) => {
+      if (!activeRef.current) {
+        pause();
+      } else if (visibilityChanged) {
+        observer.observe(container);
+        resize();
+      } else if (frame === null) {
+        sync();
+      }
+    };
+    if (!countries && loadingStyle) void loadingStyle.then(sync);
+    const onStyleLoad = () => {
+      styleLoaded = true;
+      applied = null;
+      map.off('render', onRender);
+      sync();
+    };
+    const onContextLost = (event: maplibregl.MapContextEvent) => {
+      event.originalEvent.preventDefault();
+      contextLostRef.current = true;
+      styleLoaded = false;
+      applied = null;
+      map.off('render', onRender);
+      setMapReady(false);
+      pause();
+    };
+    const onContextRestored = () => {
+      // MapLibre restores its style snapshot itself. Never re-fetch the basemap here.
+      contextLostRef.current = false;
+      if (map.isStyleLoaded()) styleLoaded = true;
+      if (activeRef.current) {
+        observer.observe(container);
+        resize();
+      }
+    };
+    map.on('style.load', onStyleLoad);
+    map.on('webglcontextlost', onContextLost);
+    map.on('webglcontextrestored', onContextRestored);
 
     // Click on cluster -> smooth flyTo expansion
     map.on('click', 'clusters', async (e: maplibregl.MapLayerMouseEvent) => {
+      if (!usable()) return;
+      const request = ++interaction;
       const features = map.queryRenderedFeatures(e.point, { layers: ['clusters'] });
       const clusterId = features[0]?.properties?.cluster_id;
       const src = map.getSource('places') as maplibregl.GeoJSONSource | undefined;
       if (!src || clusterId === undefined) return;
       try {
         const expZoom = await src.getClusterExpansionZoom(clusterId);
+        if (!usable() || request !== interaction || src !== map.getSource('places')) return;
         const coords = (features[0].geometry as GeoJSON.Point).coordinates as [number, number];
         map.flyTo({
           center: coords,
@@ -1285,6 +1316,8 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
 
     // Click on place marker -> dismiss any open PersonDrawer, open Place Detail Drawer & rotate/fly globe smoothly
     map.on('click', 'unclustered-point', (e: maplibregl.MapLayerMouseEvent) => {
+      if (!usable()) return;
+      ++interaction;
       const f = e.features?.[0];
       const pid = f?.properties?.id;
       if (!pid) return;
@@ -1306,6 +1339,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
 
     // Hover popup on individual places
     map.on('mouseenter', 'unclustered-point', (e: maplibregl.MapLayerMouseEvent) => {
+      if (!usable()) return;
       map.getCanvas().style.cursor = 'pointer';
       const f = e.features?.[0];
       if (!f) return;
@@ -1339,6 +1373,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
       popup.remove();
     });
     map.on('mouseenter', 'clusters', () => {
+      if (!usable()) return;
       map.getCanvas().style.cursor = 'pointer';
     });
     map.on('mouseleave', 'clusters', () => {
@@ -1346,59 +1381,27 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
     });
 
     return () => {
-      popup.remove();
-      map.remove();
+      syncMapRef.current = null;
       mapRef.current = null;
+      pause();
+      map.off('render', onRender);
+      map.off('style.load', onStyleLoad);
+      map.off('webglcontextlost', onContextLost);
+      map.off('webglcontextrestored', onContextRestored);
+      map.remove();
+      contextLostRef.current = false;
       setMapReady(false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Keep a live ref of latest GeoJSON & route toggle so style switches never attach stale data
-  const latestMapDataRef = useRef({ placesGeoJson, routesGeoJson, showRoutes });
-  latestMapDataRef.current = { placesGeoJson, routesGeoJson, showRoutes };
-
-  // Decoupled MapLibre source & layer updates so toggling routes never reparses GeoJSON datasets
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !mapReady) return;
-    const ps = map.getSource('places') as maplibregl.GeoJSONSource | undefined;
-    if (ps) ps.setData(placesGeoJson);
-  }, [placesGeoJson, mapReady]);
+  }, [started]);
 
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !mapReady) return;
-    const rs = map.getSource('routes') as maplibregl.GeoJSONSource | undefined;
-    if (rs) rs.setData(routesGeoJson);
-  }, [routesGeoJson, mapReady]);
+    if (isActive) syncMapRef.current?.(true);
+  }, [started, isActive]);
 
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !mapReady) return;
-    if (map.getLayer('routes-line')) {
-      map.setLayoutProperty('routes-line', 'visibility', showRoutes ? 'visible' : 'none');
-    }
-  }, [showRoutes, mapReady]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !mapReady || countries) return;
-    applyMapLabelLanguage(map, lang);
-  }, [lang, mapReady]);
-
-  // Switch basemap style cleanly with style.load + generation guard (zero stale-data race!)
-  const switchMapStyle = useCallback(
-    (next: MapStyleMode) => {
-      setMapStyle(next);
-      const map = mapRef.current;
-      if (!map) return;
-      ++styleGenRef.current;
-      setMapReady(false);
-      map.setStyle(getMapStyle(next), { diff: false });
-    },
-    [],
-  );
+    if (isActive) syncMapRef.current?.();
+  }, [isActive, mapInputs, initialPlaceId, placeJumpNonce]);
 
   // Toggle between native 3D Globe and 2D flat Mercator projection
   const switchProjection = useCallback(
@@ -1406,7 +1409,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
       projectionModeRef.current = next;
       setProjectionMode(next);
       const map = mapRef.current;
-      if (!map) return;
+      if (!map || !activeRef.current || contextLostRef.current) return;
       applyProjectionAndSky(map, next);
       map.easeTo({
         pitch: next === 'globe' ? (map.getZoom() < 3 ? 0 : 14) : 0,
@@ -1420,7 +1423,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
   const goToPreset = useCallback((target: RegionPreset) => {
     setPreset(target);
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || !activeRef.current || contextLostRef.current) return;
     const isGlobe = projectionModeRef.current === 'globe';
     const nl = getNlFraming();
     const europe = getEuropeFraming(isGlobe);
@@ -1525,7 +1528,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
   }, [selectedPlace, stories, branchFilter]);
   const { pending: bodyPending, failed: bodyFailed, retry } = useStoryBody(
     placeStories.find((story) => story.id === expandedLinkedStoryId),
-    expandedLinkedStoryId !== null,
+    isActive && expandedLinkedStoryId !== null,
     onEnsureStoryLoaded,
   );
 
@@ -1719,6 +1722,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
 
   return (
     <div
+      hidden={!isActive}
       className={`relative h-full w-full overflow-hidden bg-[#EAE5D9] select-none [&_.maplibregl-ctrl-attrib-inner]:pr-4 ${
         // Keep the map credits clear of the Archivist button, the controls row and the open drawer
         selectedPlace
@@ -1726,6 +1730,9 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
           : 'max-sm:[&_.maplibregl-ctrl-bottom-right]:bottom-[calc(166px+env(safe-area-inset-bottom,0px))]! max-sm:[&_.maplibregl-ctrl-attrib]:max-w-[calc(100vw-24px)] sm:[&_.maplibregl-ctrl-bottom-right]:right-[224px]! sm:max-xl:[&_.maplibregl-ctrl-bottom-right]:bottom-[108px]!'
       } ${mapStyle === 'archival' ? 'maplibregl-canvas-warm' : ''}`}
     >
+      {/* Live MapLibre GL JS Canvas */}
+      <div ref={mapContainerRef} className="h-full w-full bg-[#EAE5D9] [&_.maplibregl-canvas-container]:bg-[#EAE5D9]" />
+      {isActive && <>
       {/* Top-Center Region + Uniform FilterDropdown Bar: below the global header until 2xl, hidden behind the
           Place Drawer below lg. From lg up it shifts clear of the drawer and stays on its own row,
           because the header controls move into the centre while the drawer is open */}
@@ -1788,8 +1795,6 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
         </div>
       </div>
 
-      {/* Live MapLibre GL JS Canvas */}
-      <div ref={mapContainerRef} className="h-full w-full bg-[#EAE5D9] [&_.maplibregl-canvas-container]:bg-[#EAE5D9]" />
       {preview && (
         <div
           aria-hidden="true"
@@ -1848,7 +1853,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
 
         {/* Map Style Switcher */}
         <button
-          onClick={() => switchMapStyle(mapStyle === 'archival' ? 'topographic' : 'archival')}
+          onClick={() => setMapStyle(mapStyle === 'archival' ? 'topographic' : 'archival')}
           className="pill-shadow inline-flex h-10 items-center gap-1.5 rounded-full bg-white/95 px-2.5 text-[12px] font-medium whitespace-nowrap text-[#2A2722] backdrop-blur-md hover:bg-white sm:px-3"
           title={t('Wissel kaartstijl', 'Switch map style')}
         >
@@ -2074,6 +2079,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                       <LinkedPersonProse
                         text={selectedLocationStory}
                         mentionIndex={personMentionIndex}
+                        peopleById={peopleById}
                         priorityPersonIds={selectedPlacePriorityPersonIds}
                         yearRange={selectedPlaceYearRange}
                         archiveLookup={archiveLookup}
@@ -2177,6 +2183,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
                               <LinkedPersonProse
                                 text={storyBody || storySummary}
                                 mentionIndex={personMentionIndex}
+                                peopleById={peopleById}
                                 priorityPersonIds={
                                   new Set([...(story.linkedPersonIds ?? []), ...selectedPlacePriorityPersonIds])
                                 }
@@ -2359,6 +2366,7 @@ export const PlacesView: React.FC<PlacesViewProps> = ({
           onClose={closeHeroPreview}
         />
       )}
+      </>}
     </div>
   );
 };

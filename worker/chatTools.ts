@@ -8,7 +8,7 @@
  *   `allowed.peopleById` / `allowed.*` before reading any field.
  */
 
-import { branchToTreeScope, type TreeScope } from './treeFilter';
+import { branchToTreeScope, scopeIds, type TreeScope } from './treeFilter';
 import { createContributionRecord } from './contributions';
 import {
   bm25SearchArchive,
@@ -19,6 +19,7 @@ import {
   type AllowedEntitySets,
 } from './chatSearch';
 import type {
+  ArchiveArtifact,
   ArchivePerson,
   ArchiveSource,
   ChatArtifactChip,
@@ -47,7 +48,19 @@ export class CitationRegistry {
   }
 
   list(): ChatCitationItem[] {
-    return this.items.slice(0, 24);
+    return this.all();
+  }
+
+  all(): ChatCitationItem[] {
+    return this.items.slice();
+  }
+
+  getByIndex(index: number): ChatCitationItem | undefined {
+    return this.items[index - 1];
+  }
+
+  count(): number {
+    return this.items.length;
   }
 }
 
@@ -87,6 +100,149 @@ export type GenealogyToolName =
   | 'query_family_tree'
   | 'get_place_history'
   | 'submit_archive_suggestion';
+
+// Use the filtered records (never a possibly broader index's payload), and require
+// membership in both views. Link-based permissions and core branches come from treeFilter.
+function scopedDocuments(ctx: ToolExecutionContext): ToolExecutionContext {
+  const trees = new Set<string>(ctx.allowedTrees);
+  type ScopedRow = { id: string; branch?: string; treeScope?: string; tree_scope?: string };
+  function withinTrees(row: ScopedRow): boolean {
+    return trees.size > 0 && (!row.treeScope || trees.has(row.treeScope)) && (!row.tree_scope || trees.has(row.tree_scope));
+  }
+  const validScopes = scopeIds(ctx.filtered.config);
+  function permitted(row: ScopedRow): boolean {
+    if (!withinTrees(row)) return false;
+    const scope = branchToTreeScope(row.branch, ctx.filtered.config) || validScopes.find(t => t === row.branch);
+    return !scope || scope === 'core' || trees.has(scope);
+  }
+  const { filtered, allowed } = ctx;
+  // Person permissions include cross-tree relatives; preserve treeFilter's explicit exceptions.
+  const people = (filtered.people || []).filter(p => allowed.peopleById.has(p.id) && withinTrees(p));
+  const places = (filtered.places || []).filter(p => allowed.placesById.has(p.id) && permitted(p));
+  const artifacts = (filtered.artifacts || []).filter(a => allowed.artifactsById.has(a.id) && permitted(a));
+  const stories = (filtered.stories || []).filter(s => allowed.storiesById.has(s.id) && permitted(s));
+  const chapters = (filtered.chapters || []).filter(c => allowed.chaptersById.has(c.id) && permitted(c));
+  const sources = (filtered.sources || []).filter(s => ctx.sourcesById.has(s.id) && permitted(s));
+  const pdfDossiers = (filtered.pdfDossiers || []).filter(d => allowed.pdfsById.has(d.id) && permitted(d));
+  const events = (filtered.events || []).filter(permitted);
+  return {
+    ...ctx,
+    filtered: { ...filtered, people, places, artifacts, stories, chapters, sources, pdfDossiers, events },
+    sourcesById: new Map(sources.map(s => [s.id, s])),
+    allowed: {
+      ...allowed,
+      peopleById: new Map(people.map(p => [p.id, p])),
+      placesById: new Map(places.map(p => [p.id, p])),
+      artifactsById: new Map(artifacts.map(a => [a.id, a])),
+      storiesById: new Map(stories.map(s => [s.id, s])),
+      chaptersById: new Map(chapters.map(c => [c.id, c])),
+      pdfsById: new Map(pdfDossiers.map(d => [d.id, d])),
+    },
+  };
+}
+
+function linkedSourceArtifacts(ctx: ToolExecutionContext, src: ArchiveSource): ArchiveArtifact[] {
+  const ids = new Set(src.artifactIds || []);
+  if (src.artifactId) ids.add(src.artifactId);
+  for (const event of ctx.filtered.events) {
+    if (event.artifactId && event.sourceIds?.includes(src.id)) ids.add(event.artifactId);
+  }
+  return ctx.filtered.artifacts.filter(art => ids.has(art.id) || art.sourceId === src.id ||
+    art.sourceIds?.includes(src.id) || (art.sourceUrl && (art.sourceUrl === src.url || art.sourceUrl === src.archivedCopyUrl)));
+}
+
+function localizedTitle(item: Pick<ArchiveArtifact, 'id' | 'title' | 'titleNl' | 'titleEn'>, lang: ChatLang): string {
+  return (lang === 'en' ? item.titleEn : item.titleNl) || item.titleNl || item.title || item.titleEn || item.id;
+}
+
+function transcriptionFields(art: ArchiveArtifact, lang: ChatLang): (string | undefined)[] {
+  return [
+    ...(lang === 'en' ? [art.parsedTextEn, art.parsedTextNl] : [art.parsedTextNl, art.parsedTextEn]),
+    art.parsedText, art.ocrText, art.transcription,
+  ];
+}
+
+export function extractArtifactFullTranscription(art: ArchiveArtifact, lang: ChatLang): string {
+  const fields = [
+    ...transcriptionFields(art, lang),
+    ...(lang === 'en' ? [art.descriptionEn, art.descriptionNl] : [art.descriptionNl, art.descriptionEn]),
+    ...(lang === 'en' ? [art.summaryEn, art.summaryNl] : [art.summaryNl, art.summaryEn]),
+    art.summary,
+  ];
+  const unique = new Map<string, string>();
+  for (const field of fields) {
+    if (typeof field !== 'string' || !field.trim()) continue;
+    const text = field.trim();
+    const key = text.replace(/\s+/g, ' ');
+    if (!unique.has(key)) unique.set(key, text);
+  }
+  return [...unique.values()].join('\n\n');
+}
+
+function hasArtifactTranscription(art: ArchiveArtifact): boolean {
+  return transcriptionFields(art, 'nl').some((text) => typeof text === 'string' && text.trim().length > 0);
+}
+
+function transcriptionHint(length: number): string {
+  return length > 120 ? ` | hasFullTranscription=true (${length} chars, use read_document_content)` : '';
+}
+
+function artifactHint(art: ArchiveArtifact, lang: ChatLang): string {
+  return hasArtifactTranscription(art) ? transcriptionHint(extractArtifactFullTranscription(art, lang).length) : '';
+}
+
+// Only bare, short numeric Chronicle notes; leave years, Markdown links and reference definitions intact.
+function cleanChronicle(text: string): string {
+  return text.replace(/(?<![!\\\]])\[\s*\d{1,3}(?:\s*,\s*\d{1,3})*\s*\](?![(:\[])/g, '');
+}
+
+function artifactCitation(art: ArchiveArtifact, lang: ChatLang): Omit<ChatCitationItem, 'index'> {
+  const summary = (lang === 'en' && art.summaryEn) || art.summaryNl || art.summary || art.summaryEn;
+  return {
+    id: art.id, artifactId: art.id, kind: 'artifact', title: localizedTitle(art, lang),
+    year: art.date || art.year, repository: art.archiveSource, summary: summary?.slice(0, 200),
+    url: art.sourceUrl, imageUrl: art.imageUrl, thumbnailUrl: art.imageUrl,
+  };
+}
+
+function sourceCitation(src: ArchiveSource): Omit<ChatCitationItem, 'index'> {
+  return {
+    id: src.id, kind: 'source', title: src.title || src.id, year: src.year, repository: src.repository,
+    summary: src.reference || src.notes?.slice(0, 200), url: src.url || src.archivedCopyUrl, archivedCopyUrl: src.archivedCopyUrl,
+  };
+}
+
+function searchScopedSources(ctx: ToolExecutionContext, query: string): ArchiveSource[] {
+  const tokens = tokenizeQuery(query, 10);
+  const phrase = normalizeText(query);
+  if (!phrase) return [];
+  return ctx.filtered.sources.map(src => {
+    const metadata = normalizeText(`${src.title || ''} ${src.repository || ''} ${src.reference || ''} ${src.year || ''} ${src.type || ''}`);
+    const notes = normalizeText(src.notes || '');
+    let score = metadata.includes(phrase) ? 10 : notes.includes(phrase) ? 8 : 0;
+    for (const token of tokens) {
+      if (metadata.includes(token)) score += token.length >= 5 ? 3 : 2;
+      if (notes.includes(token)) score += 2;
+    }
+    return { src, score };
+  }).filter(hit => hit.score > 0).sort((a, b) => b.score - a.score).map(hit => hit.src);
+}
+
+function sourceHint(ctx: ToolExecutionContext, src: ArchiveSource, previewLength = 400): string {
+  const notes = src.notes?.trim() || '';
+  const length = notes.length > 120 ? notes.length : linkedSourceArtifacts(ctx, src)
+    .filter(hasArtifactTranscription)
+    .reduce((n, art) => n + extractArtifactFullTranscription(art, ctx.lang).length, notes.length);
+  return transcriptionHint(length) + (notes ? ` | notes: ${notes.slice(0, previewLength)}` : '');
+}
+
+function documentNotFound(ctx: ToolExecutionContext, kind: string): ToolExecutionResult {
+  return {
+    resultForLlm: `${kind}_NOT_FOUND within authorized branches.`, count: 0,
+    summary: ctx.lang === 'nl' ? 'Document niet gevonden' : 'Document not found',
+    previewItems: [], discoveredSources: [], discoveredPeople: [], discoveredArtifacts: [],
+  };
+}
 
 function formatYears(p: ArchivePerson): string {
   const b = p.birthYear || (p.birthDate ? String(p.birthDate).slice(0, 4) : '');
@@ -364,9 +520,13 @@ async function execHybridSearch(
     return true;
   };
 
+  const chunks = res.chunks.filter(ch => ctx.allowedTrees.some(scope => scope === ch.tree_scope));
+  const sources = !branchFilter && (!rawTypes.length || rawTypes.some(t => ['source', 'sources', 'document', 'documents'].includes(t)))
+    ? searchScopedSources(ctx, query).filter(src => matchesFilters(undefined, src.year)).slice(0, 3) : [];
   const filteredEntities = res.entities
     .filter((hit) => {
-      if (!branchFilter && yearFrom === null && yearTo === null) return true;
+      if (hit.kind === 'c') return ctx.allowed.chaptersById.has(hit.id);
+      if (hit.kind === 'l') return ctx.allowed.placesById.has(hit.id);
       if (hit.kind === 'p') {
         const p = ctx.allowed.peopleById.get(hit.id);
         return p ? matchesFilters(p.branch, p.birthYear ?? p.deathYear) : false;
@@ -394,8 +554,15 @@ async function execHybridSearch(
   const discoveredArtifacts: ChatArtifactChip[] = [];
 
   lines.push(
-    `HYBRID_SEARCH("${query}") [entities=${filteredEntities.length}, passages=${res.chunks.length}]`,
+    `HYBRID_SEARCH("${query}") [entities=${filteredEntities.length}, passages=${chunks.length}, sources=${sources.length}]`,
   );
+  for (const src of sources) {
+    const item = sourceCitation(src);
+    const index = ctx.citations!.register(item);
+    lines.push(`- [ref:${index}] [SOURCE id=${src.id}] ${item.title}${sourceHint(ctx, src, 180)}`);
+    discoveredSources.push({ index, ...item });
+    previewItems.push({ kind: 'source', id: src.id, title: item.title, subtitle: src.repository, url: item.url });
+  }
 
   for (const hit of filteredEntities) {
     if (hit.kind === 'p') {
@@ -426,7 +593,7 @@ async function execHybridSearch(
       const st = ctx.allowed.storiesById.get(hit.id);
       if (!st) continue;
       const title = String((ctx.lang === 'en' ? st.titleEn || st.titleNl : st.titleNl || st.title) || st.id);
-      const sum = String((ctx.lang === 'en' ? st.summaryEn || st.summaryNl : st.summaryNl || st.summary) || '').slice(0, 380);
+      const sum = cleanChronicle((ctx.lang === 'en' && st.summaryEn) || st.summaryNl || st.summary || '').slice(0, 380);
       const yr = st.yearLabel || st.year || '';
       const refNum = ctx.citations?.register({
         id: st.id,
@@ -469,7 +636,7 @@ async function execHybridSearch(
     } else if (hit.kind === 'a') {
       const art = ctx.allowed.artifactsById.get(hit.id);
       if (!art) continue;
-      const title = String((ctx.lang === 'en' ? art.titleEn || art.titleNl : art.titleNl || art.title) || art.id);
+      const title = localizedTitle(art, ctx.lang);
       const sum = String((ctx.lang === 'en' ? art.summaryEn || art.summaryNl : art.summaryNl || art.summary) || '').slice(0, 260);
       const refNum = ctx.citations?.register({
         id: art.id,
@@ -484,7 +651,7 @@ async function execHybridSearch(
         artifactId: art.id,
       });
       lines.push(
-        `- ${refNum ? `[ref:${refNum}] ` : ''}[ARTIFACT id=${art.id}] ${title} (${art.date || art.year || ''}) | src=${art.archiveSource || '-'}${art.sourceUrl ? ` | url=${art.sourceUrl}` : ''} | ${sum}`,
+        `- ${refNum ? `[ref:${refNum}] ` : ''}[ARTIFACT id=${art.id}] ${title} (${art.date || art.year || ''}) | src=${art.archiveSource || '-'}${artifactHint(art, ctx.lang)}${art.sourceUrl ? ` | url=${art.sourceUrl}` : ''} | ${sum}`,
       );
       if (previewItems.length < 6) {
         previewItems.push({
@@ -505,8 +672,10 @@ async function execHybridSearch(
       const ch = ctx.allowed.chaptersById.get(hit.id);
       if (!ch) continue;
       const title = String((ctx.lang === 'en' ? ch.titleEn || ch.titleNl : ch.titleNl || ch.title) || ch.id);
-      const ep = String(ch.epigraphNl || ch.epigraph || '').slice(0, 220);
-      lines.push(`- [CHAPTER id=${ch.id}] ${title} (${ch.years || ''}) | ${ep}`);
+      const ep = cleanChronicle((ctx.lang === 'en' && ch.epigraphEn) || ch.epigraphNl || ch.epigraph || '').slice(0, 220);
+      const index = ctx.citations!.register({ id: ch.id, kind: 'document', title, year: ch.years, summary: ep });
+      lines.push(`- [ref:${index}] [CHAPTER id=${ch.id}] ${title} (${ch.years || ''}) | ${ep}`);
+      discoveredSources.push({ index, kind: 'document', title, id: ch.id });
     } else if (hit.kind === 'd') {
       const pdf = ctx.allowed.pdfsById.get(hit.id);
       if (!pdf) continue;
@@ -543,9 +712,9 @@ async function execHybridSearch(
     }
   }
 
-  if (res.chunks.length > 0) {
+  if (chunks.length > 0) {
     lines.push('--- TRANSCRIBED ARCHIVE PASSAGES (D1 FTS5) ---');
-    for (const ch of res.chunks.slice(0, 4)) {
+    for (const ch of chunks.slice(0, 4)) {
       const refNum = ctx.citations?.register({
         id: ch.chunk_id,
         kind: 'document',
@@ -573,7 +742,7 @@ async function execHybridSearch(
     }
   }
 
-  const totalCount = filteredEntities.length + res.chunks.length;
+  const totalCount = filteredEntities.length + chunks.length + sources.length;
   const summary =
     ctx.lang === 'nl'
       ? totalCount > 0
@@ -605,7 +774,7 @@ async function execPersonDossier(
   const rawName = String(args.name || '').trim();
   const lookup = rawId || rawName;
   const person = rawId
-    ? resolvePersonInAllowed(ctx, rawId, true) || (rawName ? resolvePersonInAllowed(ctx, rawName, false) : null)
+    ? resolvePersonInAllowed(ctx, rawId, true)
     : resolvePersonInAllowed(ctx, rawName, false);
 
   if (!person) {
@@ -698,10 +867,10 @@ async function execPersonDossier(
         kind: 'story',
         title,
         year: st.yearLabel || st.year || undefined,
-        summary: String(st.summaryNl || st.summary || '').slice(0, 200) || undefined,
+        summary: cleanChronicle(st.summaryNl || st.summary || '').slice(0, 200) || undefined,
       });
       lines.push(
-        `  - ${refNum ? `[ref:${refNum}] ` : ''}[story_id=${st.id}] (${st.yearLabel || st.year || '?'}) ${title}: ${String(st.summaryNl || st.summary || '').slice(0, 240)}`,
+        `  - ${refNum ? `[ref:${refNum}] ` : ''}[story_id=${st.id}] (${st.yearLabel || st.year || '?'}) ${title}: ${cleanChronicle(st.summaryNl || st.summary || '').slice(0, 240)}`,
       );
     }
   }
@@ -723,7 +892,7 @@ async function execPersonDossier(
         artifactId: art.id,
       });
       lines.push(
-        `  - ${refNum ? `[ref:${refNum}] ` : ''}[${art.id}] ${title} (${art.date || art.year || ''}, ${art.archiveSource || ''})${art.sourceUrl ? ` | url=${art.sourceUrl}` : ''}`,
+        `  - ${refNum ? `[ref:${refNum}] ` : ''}[artifact_id=${art.id}] ${title} (${art.date || art.year || ''}, ${art.archiveSource || ''})${artifactHint(art, ctx.lang)}${art.sourceUrl ? ` | url=${art.sourceUrl}` : ''}`,
       );
     }
   }
@@ -743,7 +912,7 @@ async function execPersonDossier(
         archivedCopyUrl: src.archivedCopyUrl || undefined,
       });
       lines.push(
-        `  - ${refNum ? `[ref:${refNum}] ` : ''}[source_id=${src.id}] ${title} (${src.repository || ''}, ${src.year || ''}) ${src.reference || ''}${src.archivedCopyUrl ? ` | archivedCopyUrl=${src.archivedCopyUrl}` : ''}${src.url ? ` | url=${src.url}` : ''}`,
+        `  - ${refNum ? `[ref:${refNum}] ` : ''}[source_id=${src.id}] ${title} (${src.repository || ''}, ${src.year || ''}) ${src.reference || ''}${src.archivedCopyUrl ? ` | archivedCopyUrl=${src.archivedCopyUrl}` : ''}${src.url ? ` | url=${src.url}` : ''}${sourceHint(ctx, src, 120)}`,
       );
     }
   }
@@ -1072,27 +1241,14 @@ async function execSearchSources(
 ): Promise<ToolExecutionResult> {
   const query = String(args.query || '').trim().slice(0, 400);
   const limit = Math.min(12, Math.max(3, Number(args.limit) || 8));
-  const tokens = tokenizeQuery(query, 10);
-
-  const [chunks, pdfHits, artHits] = await Promise.all([
+  const [chunkHits, pdfHits, artHits] = await Promise.all([
     fts5SearchChunks(ctx.env, ctx.allowedTrees, ctx.isAdmin, query, limit),
     Promise.resolve(bm25SearchArchive(ctx.filtered, query, new Set<VectorEntityKind>(['d']), 5)),
     Promise.resolve(bm25SearchArchive(ctx.filtered, query, new Set<VectorEntityKind>(['a']), 5)),
   ]);
 
-  // Score institutional sources strictly from filteredArchive.sources
-  const scoredSources = (ctx.filtered.sources || [])
-    .map((src) => {
-      const hay = normalizeText(`${src.title || ''} ${src.repository || ''} ${src.reference || ''} ${src.year || ''} ${src.type || ''}`);
-      let sc = 0;
-      for (const tok of tokens) {
-        if (hay.includes(tok)) sc += tok.length >= 5 ? 3 : 2;
-      }
-      return { src, sc };
-    })
-    .filter((x) => x.sc > 0)
-    .sort((a, b) => b.sc - a.sc)
-    .slice(0, 8);
+  const chunks = chunkHits.filter(ch => ctx.allowedTrees.some(scope => scope === ch.tree_scope));
+  const scoredSources = searchScopedSources(ctx, query).slice(0, 8);
 
   const lines: string[] = [`SOURCES_AND_DOCUMENTS("${query}"):`];
   const previewItems: ChatToolPreviewItem[] = [];
@@ -1143,20 +1299,11 @@ async function execSearchSources(
 
   if (scoredSources.length > 0) {
     lines.push('=== ORIGINAL INSTITUTIONAL ARCHIVE SOURCES ===');
-    for (const { src } of scoredSources) {
+    for (const src of scoredSources) {
       const url = src.archivedCopyUrl || src.url || '';
       const title = src.title || src.id;
-      const refNum = ctx.citations?.register({
-        id: src.id,
-        kind: 'source',
-        title,
-        year: src.year || undefined,
-        repository: src.repository || undefined,
-        summary: src.reference || undefined,
-        url: src.url || src.archivedCopyUrl || undefined,
-        archivedCopyUrl: src.archivedCopyUrl || undefined,
-      });
-      lines.push(`- ${refNum ? `[ref:${refNum}] ` : ''}[SOURCE id=${src.id}] ${title} | repo=${src.repository || '-'} | ref=${src.reference || '-'} | year=${src.year || '-'}${url ? ` | url=${url}` : ''}`);
+      const refNum = ctx.citations?.register(sourceCitation(src));
+      lines.push(`- ${refNum ? `[ref:${refNum}] ` : ''}[SOURCE id=${src.id}] ${title} | repo=${src.repository || '-'} | ref=${src.reference || '-'} | year=${src.year || '-'}${url ? ` | url=${url}` : ''}${sourceHint(ctx, src)}`);
       if (previewItems.length < 6) {
         previewItems.push({
           kind: 'source',
@@ -1188,7 +1335,7 @@ async function execSearchSources(
         thumbnailUrl: art.imageUrl || undefined,
         artifactId: art.id,
       });
-      lines.push(`- ${refNum ? `[ref:${refNum}] ` : ''}[ARTIFACT id=${art.id}] ${title} (${art.date || art.year || ''}, ${art.archiveSource || ''})${art.sourceUrl ? ` | url=${art.sourceUrl}` : ''}`);
+      lines.push(`- ${refNum ? `[ref:${refNum}] ` : ''}[ARTIFACT id=${art.id}] ${title} (${art.date || art.year || ''}, ${art.archiveSource || ''})${artifactHint(art, ctx.lang)}${art.sourceUrl ? ` | url=${art.sourceUrl}` : ''}`);
       discoveredArtifacts.push({ id: art.id, title, url: art.sourceUrl || undefined, year: art.date || art.year });
     }
   }
@@ -1278,8 +1425,9 @@ async function execPlaceHistory(
     lines.push(`Stories in ${placeQuery}:`);
     for (const st of matchedStories) {
       const title = String(st.titleNl || st.title || st.id);
-      lines.push(`  - (${st.yearLabel || st.year || '?'}) ${title}: ${String(st.summaryNl || st.summary || '').slice(0, 260)}`);
-      discoveredSources.push({ title: `${st.year ? `${st.year} · ` : ''}${title}`, kind: 'story', id: st.id });
+      const index = ctx.citations!.register({ id: st.id, kind: 'story', title, year: st.yearLabel || st.year });
+      lines.push(`  - [ref:${index}] (${st.yearLabel || st.year || '?'}) ${title}: ${cleanChronicle(st.summaryNl || st.summary || '').slice(0, 260)}`);
+      discoveredSources.push({ index, title: `${st.year ? `${st.year} · ` : ''}${title}`, kind: 'story', id: st.id });
       if (previewItems.length < 6) {
         previewItems.push({ kind: 'story', id: st.id, title, subtitle: st.yearLabel || (st.year ? String(st.year) : undefined) });
       }
@@ -1336,7 +1484,7 @@ async function execReadDocument(
   args: Record<string, unknown>,
 ): Promise<ToolExecutionResult> {
   const MAX_CHARS = 8000;
-  const offset = Math.max(0, Number(args.offset) || 0);
+  const offset = Math.max(0, Math.trunc(Number(args.offset) || 0));
   const sourceId = String(args.source_id || '').trim();
   const artifactId = String(args.artifact_id || '').trim();
   const storyId = String(args.story_id || '').trim();
@@ -1344,15 +1492,18 @@ async function execReadDocument(
   const docTitle = String(args.doc_title || '').trim();
   const rawUrl = String(args.url || '').trim();
 
-  const slicePaged = (fullText: string, header: string) => {
-    const totalLen = fullText.length;
-    const chunk = fullText.slice(offset, offset + MAX_CHARS);
-    const hasMore = offset + MAX_CHARS < totalLen;
-    return {
-      text: `${header}\n[chars ${offset}..${offset + chunk.length} of ${totalLen}${hasMore ? `, next_offset=${offset + MAX_CHARS}` : ', END'}]\n\n${chunk}`,
-      totalLen,
-    };
+  const slicePaged = (fullText: string, header: string, index: number, hasFullTranscription: boolean) => {
+    const start = Math.min(offset, fullText.length);
+    const chunk = fullText.slice(start, start + MAX_CHARS);
+    const end = start + chunk.length;
+    const hasMore = end < fullText.length;
+    return `[ref:${index}] ${header} | hasFullTranscription=${hasFullTranscription} totalChars=${fullText.length} offset=${start} hasMore=${hasMore}${hasMore ? ` next_offset=${end}` : ''}\n\n${chunk}`;
   };
+  const citations = ctx.citations!;
+  // An explicit ID is authoritative. Never fall back to another selector on a denied ID.
+  if ([storyId, chapterId, artifactId, sourceId].filter(Boolean).length > 1) {
+    return documentNotFound(ctx, 'DOCUMENT');
+  }
 
   // 1. Story full body (strictly from allowed.storiesById)
   if (storyId) {
@@ -1368,15 +1519,16 @@ async function execReadDocument(
         discoveredArtifacts: [],
       };
     }
-    const title = String((ctx.lang === 'en' ? st.titleEn || st.titleNl : st.titleNl || st.title) || st.id);
-    const body = String((ctx.lang === 'en' ? st.bodyEn || st.bodyNl || st.summaryEn : st.bodyNl || st.body || st.summaryNl) || '');
-    const paged = slicePaged(body, `STORY [${st.id}]: ${title} (${st.yearLabel || st.year || ''}) | Place: ${st.place || '-'} | Source: ${st.sourceCitation || '-'}`);
+    const title = localizedTitle(st, ctx.lang);
+    const prose = (ctx.lang === 'en' ? st.bodyEn : st.bodyNl) || st.bodyNl || st.body || st.bodyEn;
+    const body = cleanChronicle(prose || (ctx.lang === 'en' && st.summaryEn) || st.summaryNl || st.summary || st.summaryEn || '');
+    const index = citations.register({ id: st.id, kind: 'story', title, year: st.yearLabel || st.year, summary: body.slice(0, 200) });
     return {
-      resultForLlm: paged.text,
+      resultForLlm: slicePaged(body, `STORY [${st.id}]: ${title} (${st.yearLabel || st.year || ''}) | Place: ${st.place || '-'} | Source: ${cleanChronicle(st.sourceCitation || '-')}`, index, Boolean(prose)),
       count: 1,
       summary: ctx.lang === 'nl' ? `Verhaal “${title}” gelezen` : `Read story “${title}”`,
       previewItems: [{ kind: 'story', id: st.id, title, subtitle: st.yearLabel || (st.year ? String(st.year) : undefined) }],
-      discoveredSources: [{ title, kind: 'story', id: st.id }],
+      discoveredSources: [{ index, title, kind: 'story', id: st.id }],
       discoveredPeople: [],
       discoveredArtifacts: [],
     };
@@ -1396,16 +1548,18 @@ async function execReadDocument(
         discoveredArtifacts: [],
       };
     }
-    const title = String((ctx.lang === 'en' ? ch.titleEn || ch.titleNl : ch.titleNl || ch.title) || ch.id);
-    const paras = (ctx.lang === 'en' ? ch.paragraphsEn || ch.paragraphsNl : ch.paragraphsNl || ch.paragraphs) || [];
-    const body = [ch.epigraphNl || ch.epigraph || '', ...paras].filter(Boolean).join('\n\n');
-    const paged = slicePaged(body, `CHAPTER [${ch.id}]: ${title} (${ch.years || ''})`);
+    const title = localizedTitle(ch, ctx.lang);
+    const paras = [ctx.lang === 'en' ? ch.paragraphsEn : ch.paragraphsNl, ch.paragraphsNl, ch.paragraphs, ch.paragraphsEn]
+      .find(parts => parts?.length) || [];
+    const epigraph = (ctx.lang === 'en' && ch.epigraphEn) || ch.epigraphNl || ch.epigraph || ch.epigraphEn;
+    const body = cleanChronicle([epigraph, ...paras].filter(Boolean).join('\n\n'));
+    const index = citations.register({ id: ch.id, kind: 'document', title, year: ch.years, summary: body.slice(0, 200) });
     return {
-      resultForLlm: paged.text,
+      resultForLlm: slicePaged(body, `CHAPTER [${ch.id}]: ${title} (${ch.years || ''})`, index, Boolean(paras.length)),
       count: 1,
       summary: ctx.lang === 'nl' ? `Kroniekhoofdstuk “${title}” gelezen` : `Read chapter “${title}”`,
       previewItems: [{ kind: 'document', id: ch.id, title, subtitle: ch.years || undefined }],
-      discoveredSources: [{ title, kind: 'story', id: ch.id }],
+      discoveredSources: [{ index, title, kind: 'document', id: ch.id }],
       discoveredPeople: [],
       discoveredArtifacts: [],
     };
@@ -1425,34 +1579,25 @@ async function execReadDocument(
         discoveredArtifacts: [],
       };
     }
-    const title = String((ctx.lang === 'en' ? art.titleEn || art.titleNl : art.titleNl || art.title) || art.id);
-    const fullText = [
-      art.summaryNl || art.summary || '',
-      art.parsedTextNl || art.parsedTextEn || '',
-    ].filter(Boolean).join('\n\n');
-    const paged = slicePaged(fullText || title, `ARTIFACT [${art.id}]: ${title} (${art.date || art.year || ''}, ${art.archiveSource || ''})`);
+    const title = localizedTitle(art, ctx.lang);
+    const fullText = extractArtifactFullTranscription(art, ctx.lang);
+    const index = citations.register(artifactCitation(art, ctx.lang));
     return {
-      resultForLlm: paged.text,
+      resultForLlm: slicePaged(fullText, `ARTIFACT [${art.id}]: ${title} (${art.date || art.year || ''}, ${art.archiveSource || ''})`, index, hasArtifactTranscription(art)),
       count: 1,
       summary: ctx.lang === 'nl' ? `Archiefstuk “${title}” gelezen` : `Read artifact “${title}”`,
       previewItems: [{ kind: 'artifact', id: art.id, title, subtitle: String(art.date || art.year || '') || undefined, url: art.sourceUrl || undefined }],
-      discoveredSources: [],
+      discoveredSources: [{ index, ...artifactCitation(art, ctx.lang) }],
       discoveredPeople: [],
       discoveredArtifacts: [{ id: art.id, title, url: art.sourceUrl || undefined, year: art.date || art.year }],
     };
   }
 
   // 4. Institutional source / archived HTML copy (strictly validated against filtered.sources!)
-  if (sourceId || rawUrl.startsWith('/sources/')) {
-    let matchedSource: ArchiveSource | undefined;
-    if (sourceId) {
-      matchedSource = ctx.sourcesById.get(sourceId);
-    } else if (rawUrl.startsWith('/sources/')) {
-      // STRICT BRANCH ISOLATION: ONLY allow reading a /sources/*.html file referenced by an authorized source!
-      matchedSource = (ctx.filtered.sources || []).find(
-        (s) => s.archivedCopyUrl === rawUrl || s.url === rawUrl,
-      );
-    }
+  if (sourceId || rawUrl) {
+    const matchedSource = sourceId ? ctx.sourcesById.get(sourceId) : ctx.filtered.sources.find(
+      s => s.archivedCopyUrl === rawUrl || s.url === rawUrl,
+    );
     if (!matchedSource) {
       return {
         resultForLlm: `SOURCE_NOT_FOUND("${sourceId || rawUrl}") within authorized branches.`,
@@ -1464,32 +1609,45 @@ async function execReadDocument(
         discoveredArtifacts: [],
       };
     }
-    const title = matchedSource.title || matchedSource.id;
-    const copyUrl = matchedSource.archivedCopyUrl || (matchedSource.url?.startsWith('/sources/') ? matchedSource.url : '');
-    let extracted = `Title: ${title}\nRepository: ${matchedSource.repository || '-'}\nReference: ${matchedSource.reference || '-'}\nYear: ${matchedSource.year || '-'}\nURL: ${matchedSource.url || '-'}`;
-
-    if (copyUrl && copyUrl.startsWith('/sources/') && copyUrl.endsWith('.html')) {
+    const source = sourceCitation(matchedSource);
+    const { title } = source;
+    const index = citations.register(source);
+    const notes = matchedSource.notes?.trim() || '';
+    const sections = notes ? [notes] : [];
+    const linked = linkedSourceArtifacts(ctx, matchedSource);
+    const discoveredSources: ChatSourceChip[] = [{ index, ...source }];
+    const discoveredArtifacts: ChatArtifactChip[] = [];
+    for (const art of linked) {
+      const text = extractArtifactFullTranscription(art, ctx.lang);
+      if (!text) continue;
+      const item = artifactCitation(art, ctx.lang);
+      const ref = citations.register(item);
+      sections.push(`[ref:${ref}] ARTIFACT [${art.id}]: ${item.title}\n${text}`);
+      discoveredSources.push({ index: ref, ...item });
+      discoveredArtifacts.push({ id: art.id, title: item.title, url: item.url, year: item.year });
+    }
+    // Never fetch a model-supplied URL, an external site, or a traversal path.
+    const copyUrl = [matchedSource.archivedCopyUrl, matchedSource.url]
+      .find(url => url && /^\/sources\/[\w.-]+\.html$/.test(url));
+    let plain = '';
+    if (copyUrl) {
       try {
-        const assetRes = await ctx.env.ASSETS.fetch(new Request(`${ctx.origin}${copyUrl}`));
-        if (assetRes.ok) {
-          const html = await assetRes.text();
-          const plain = stripHtmlToPlainText(html);
-          if (plain) extracted += `\n\n--- ARCHIVED COPY (${copyUrl}) ---\n${plain}`;
-        }
+        const assetRes = await ctx.env.ASSETS.fetch(new Request(`${ctx.origin}${copyUrl}`, { redirect: 'manual' }));
+        if (assetRes.ok) plain = stripHtmlToPlainText(await assetRes.text());
       } catch (err) {
         console.error('read_document_content asset fetch warning:', err);
       }
+      if (plain) sections.push(`--- ARCHIVED COPY (${copyUrl}) ---\n${plain}`);
     }
-
-    const paged = slicePaged(extracted, `SOURCE [${matchedSource.id}]: ${title}`);
+    const header = `SOURCE [${matchedSource.id}]: ${title} | Repository: ${matchedSource.repository || '-'} | Reference: ${matchedSource.reference || '-'} | Year: ${matchedSource.year || '-'} | URL: ${matchedSource.url || '-'}`;
     return {
-      resultForLlm: paged.text,
+      resultForLlm: slicePaged(sections.join('\n\n'), header, index, Boolean(notes || plain || linked.some(hasArtifactTranscription))),
       count: 1,
       summary: ctx.lang === 'nl' ? `Brondocument “${title.slice(0, 48)}” gelezen` : `Read source “${title.slice(0, 48)}”`,
       previewItems: [{ kind: 'source', id: matchedSource.id, title, subtitle: matchedSource.repository || undefined, url: copyUrl || matchedSource.url || undefined }],
-      discoveredSources: [{ title, url: copyUrl || matchedSource.url || undefined, kind: 'source', id: matchedSource.id }],
+      discoveredSources,
       discoveredPeople: [],
-      discoveredArtifacts: [],
+      discoveredArtifacts,
     };
   }
 
@@ -1508,44 +1666,73 @@ async function execReadDocument(
       };
     }
     const placeholders = scopes.map(() => '?').join(',');
-    const pageOffset = Math.max(0, Math.floor(offset / MAX_CHARS) * 6);
+    // Select a single scoped document before paging by characters, not by chunk count.
     try {
       const res = await ctx.env.DB.prepare(
-        `SELECT chunk_id, doc_title, tree_scope, doc_url, content
-         FROM archive_chunks
-         WHERE LOWER(doc_title) LIKE ? AND tree_scope IN (${placeholders})
-         ORDER BY id ASC
-         LIMIT 6 OFFSET ?`,
+        `WITH target AS (
+           SELECT doc_title, tree_scope, doc_url FROM archive_chunks
+           WHERE instr(lower(doc_title), lower(?)) > 0 AND tree_scope IN (${placeholders})
+           ORDER BY length(doc_title), id LIMIT 1
+         )
+         SELECT c.chunk_id, c.doc_title, c.tree_scope, c.doc_url, c.content
+         FROM archive_chunks c JOIN target t ON c.doc_title = t.doc_title
+           AND c.tree_scope = t.tree_scope AND c.doc_url IS t.doc_url
+         ORDER BY c.id`,
       )
-        .bind(`%${docTitle.toLowerCase()}%`, ...scopes, pageOffset)
+        .bind(docTitle, ...scopes)
         .all<{ chunk_id: string; doc_title: string; tree_scope: string; doc_url: string; content: string }>();
-      const rows = res.results || [];
-      if (rows.length === 0) {
+      const rows = (res.results || []).filter(r => scopes.some(scope => scope === r.tree_scope));
+      const first = rows[0];
+      if (first) {
+        const combined = rows.map(r => r.content).join('\n\n');
+        const title = first.doc_title;
+        const url = first.doc_url || undefined;
+        const index = citations.register({ id: first.chunk_id, title, url, kind: 'document', summary: combined.slice(0, 200) });
         return {
-          resultForLlm: `TRANSCRIPT_NOT_FOUND("${docTitle}") within authorized branches.`,
-          count: 0,
-          summary: ctx.lang === 'nl' ? 'Transcriptie niet gevonden' : 'Transcript not found',
-          previewItems: [],
-          discoveredSources: [],
+          resultForLlm: slicePaged(combined, `DOCUMENT: ${title}`, index, Boolean(combined.trim())),
+          count: rows.length,
+          summary: ctx.lang === 'nl' ? `${rows.length} fragmenten uit “${title.slice(0, 44)}” gelezen` : `Read ${rows.length} sections of “${title.slice(0, 44)}”`,
+          previewItems: [{ kind: 'document', title, subtitle: first.tree_scope, url }],
+          discoveredSources: [{ index, id: first.chunk_id, title, url, kind: 'document' }],
           discoveredPeople: [],
           discoveredArtifacts: [],
         };
       }
-      const combined = rows.map((r) => `[${r.chunk_id}] ${r.doc_title}\n${r.content}`).join('\n\n---\n\n');
-      const title = rows[0]!.doc_title;
-      const url = rows[0]!.doc_url || undefined;
-      return {
-        resultForLlm: combined.slice(0, MAX_CHARS),
-        count: rows.length,
-        summary: ctx.lang === 'nl' ? `${rows.length} fragmenten uit “${title.slice(0, 44)}” gelezen` : `Read ${rows.length} sections of “${title.slice(0, 44)}”`,
-        previewItems: [{ kind: 'document', title, subtitle: rows[0]!.tree_scope, url }],
-        discoveredSources: [{ title, url, kind: 'document' }],
-        discoveredPeople: [],
-        discoveredArtifacts: [],
-      };
     } catch (err) {
       console.error('read_document_content D1 error:', err);
     }
+
+    // Not all archive documents are chunked. Rank titles before notes, preferring
+    // exact phrases and transcribed records over metadata-only matches.
+    const needle = normalizeText(docTitle);
+    if (!needle) return documentNotFound(ctx, 'TRANSCRIPT');
+    const tokens = tokenizeQuery(docTitle, 10);
+    function match(text?: string): number {
+      if (!text) return 0;
+      const norm = normalizeText(text);
+      if (norm === needle) return 3;
+      if (norm.includes(needle)) return 2;
+      return tokens.length >= 2 && tokens.every(t => norm.includes(t)) ? 1 : 0;
+    }
+    let bestScore = 0;
+    let selector: { artifact_id: string } | { source_id: string } | undefined;
+    for (const art of ctx.filtered.artifacts) {
+      const score = Math.max(match(art.titleNl), match(art.titleEn), match(art.title));
+      const rank = score && score * 10 + Number(hasArtifactTranscription(art));
+      if (rank > bestScore) {
+        bestScore = rank;
+        selector = { artifact_id: art.id };
+      }
+    }
+    for (const src of ctx.filtered.sources) {
+      const score = match(src.title);
+      const rank = score ? score * 10 + Number(Boolean(src.notes?.trim())) : match(src.notes);
+      if (rank > bestScore) {
+        bestScore = rank;
+        selector = { source_id: src.id };
+      }
+    }
+    return selector ? execReadDocument(ctx, { ...selector, offset }) : documentNotFound(ctx, 'TRANSCRIPT');
   }
 
   return {
@@ -1607,13 +1794,15 @@ async function execQueryFamilyTree(
 
   if (qType === 'chapters') {
     const chapters = ctx.filtered.chapters || [];
-    const lines = [
-      `CHRONICLE_CHAPTERS (${chapters.length}):`,
-      ...chapters.map(
-        (ch) =>
-          `- [${ch.id}] ${ch.titleNl || ch.title} (${ch.years || ''}) | ${ch.familyLabelNl || ch.familyLabel || ''} | ${(ch.epigraphNl || ch.epigraph || '').slice(0, 180)}`,
-      ),
-    ];
+    const lines = [`CHRONICLE_CHAPTERS (${chapters.length}):`];
+    const discoveredSources: ChatSourceChip[] = [];
+    for (const ch of chapters) {
+      const title = localizedTitle(ch, ctx.lang);
+      const index = ctx.citations!.register({ id: ch.id, kind: 'document', title, year: ch.years });
+      const epigraph = (ctx.lang === 'en' && ch.epigraphEn) || ch.epigraphNl || ch.epigraph || '';
+      lines.push(`- [ref:${index}] [${ch.id}] ${title} (${ch.years || ''}) | ${ch.familyLabelNl || ch.familyLabel || ''} | ${cleanChronicle(epigraph).slice(0, 180)}`);
+      discoveredSources.push({ index, title, kind: 'document', id: ch.id });
+    }
     return {
       resultForLlm: lines.join('\n'),
       count: chapters.length,
@@ -1624,7 +1813,7 @@ async function execQueryFamilyTree(
         title: String(ch.titleNl || ch.title || ch.id),
         subtitle: ch.years || undefined,
       })),
-      discoveredSources: [],
+      discoveredSources,
       discoveredPeople: [],
       discoveredArtifacts: [],
     };
@@ -1846,6 +2035,10 @@ export async function executeGenealogyTool(
   name: string,
   args: Record<string, unknown>,
 ): Promise<ToolExecutionResult> {
+  if (name !== 'submit_archive_suggestion' && name !== 'trace_lineage') {
+    ctx.citations ??= new CitationRegistry();
+    ctx = scopedDocuments(ctx);
+  }
   switch (name) {
     case 'hybrid_search_archive':
       return execHybridSearch(ctx, args);
@@ -1945,7 +2138,7 @@ export const ANTHROPIC_TOOLS = [
   {
     name: 'read_document_content',
     description:
-      'Read the full text content (up to 8,000 chars per call, with offset pagination) of an archived HTML institutional source (source_id or /sources/*.html url), an artifact transcription (artifact_id), a full story body (story_id), a chronicle chapter (chapter_id), or a multi-chunk D1 transcript (doc_title).',
+      'Read source notes, linked artifacts and archived HTML, artifact transcriptions, stories, chapters or D1 transcripts. Use one ID, title or source URL. Up to 8,000 chars per call; when hasMore=true pass next_offset as offset.',
     input_schema: {
       type: 'object',
       properties: {
@@ -1953,8 +2146,8 @@ export const ANTHROPIC_TOOLS = [
         artifact_id: { type: 'string', description: 'Artifact ID to read full parsedText & summary' },
         story_id: { type: 'string', description: 'Story ID to read full story body' },
         chapter_id: { type: 'string', description: 'Chronicle chapter ID to read full chapter text' },
-        doc_title: { type: 'string', description: 'Title (or substring) of a transcribed PDF/book/audio doc in D1' },
-        url: { type: 'string', description: 'Archived local copy path (e.g. /sources/src-....html)' },
+        doc_title: { type: 'string', description: 'Title or substring of a D1 transcript, artifact, source or source notes' },
+        url: { type: 'string', description: 'Known source URL or archived copy path (/sources/*.html)' },
         offset: { type: 'integer', description: 'Character offset for reading further pages (default 0)' },
       },
     },
@@ -2097,8 +2290,8 @@ export const GEMINI_TOOL_DECLARATIONS = [
             artifact_id: { type: 'STRING', description: 'Artifact ID' },
             story_id: { type: 'STRING', description: 'Story ID' },
             chapter_id: { type: 'STRING', description: 'Chronicle chapter ID' },
-            doc_title: { type: 'STRING', description: 'Transcribed D1 document title' },
-            url: { type: 'STRING', description: 'Archived local copy path (/sources/*.html)' },
+            doc_title: { type: 'STRING', description: 'Title or substring of a D1 transcript, artifact, source or source notes' },
+            url: { type: 'STRING', description: 'Known source URL or archived copy path (/sources/*.html)' },
             offset: { type: 'INTEGER', description: 'Character offset for pagination (default 0)' },
           },
         },

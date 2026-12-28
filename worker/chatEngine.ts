@@ -28,6 +28,7 @@ import type {
   ArchiveSource,
   ChatArtifactChip,
   ChatBlock,
+  ChatCitationItem,
   ChatDonePayload,
   ChatLang,
   ChatPersonChip,
@@ -195,6 +196,7 @@ interface EngineParams {
   conversationId: string;
   messageId: string;
   emit: SseEmitter;
+  onProgress?: (blocks: ChatBlock[]) => void;
 }
 
 function buildSystemPrompt(
@@ -225,13 +227,13 @@ function buildSystemPrompt(
 ${viewerLine}
 
 WERKWIJZE (BELANGRIJK):
-1. Gebruik je archieftools (\`hybrid_search_archive\`, \`get_person_dossier\`, \`trace_lineage\`, \`search_sources_and_documents\`, \`read_document_content\`, \`query_family_tree\`, \`get_place_history\`) om elk feit, jaartal, aantal, verwantschap en archiefstuk te verifiëren. Gebruik \`read_document_content\` wanneer je een origineel archiefstuk, verhaal, kroniekhoofdstuk of transcriptie diep wilt lezen, en \`query_family_tree\` voor tel- of filtervragen.
+1. Gebruik je archieftools (\`hybrid_search_archive\`, \`get_person_dossier\`, \`trace_lineage\`, \`search_sources_and_documents\`, \`read_document_content\`, \`query_family_tree\`, \`get_place_history\`) om elk feit, jaartal, aantal, verwantschap en archiefstuk te verifiëren. Roep ALTIJD \`read_document_content\` aan bij vragen over de bewoordingen of inhoud van een archiefscan, akte, register, brief of andere bron. Gebruik deze tool ook om verhalen, kroniekhoofdstukken en transcripties te lezen, en \`query_family_tree\` voor tel- of filtervragen.
 2. Schrijf op een natuurlijke manier eerst één korte, warme introductiezin VOORDAT je een tool aanroept (bijv. "Ik duik even de archieven in om dit voor je na te zoeken." of "Laat me het persoonsdossier en de archiefstukken erbij pakken."), zodat de gebruiker je stap voor stap ziet meedenken. Doe dit kort en natuurlijk (1 zin), niet overdreven.
 3. Wees doelgericht met je tools: meestal zijn 1 tot 3 gerichte aanroepen genoeg (bijv. \`hybrid_search_archive\` -> \`get_person_dossier\` of \`read_document_content\`). Zodra je de benodigde feiten hebt, schrijf direct je complete, warme, inhoudelijke antwoord.
 4. Baseer ELK feit, jaartal, adres, naam en citaat UITSLUITEND op de resultaten uit je tools. Verzin NOOIT een persoon, datum of familierelatie! Als iets niet in de stukken staat, zeg dat eerlijk en kort.
 5. Respecteer privacy van levende familieleden: deel geen gevoelige privé-details.
 6. Antwoord altijd in de taal van de vraag van de gebruiker en gebruik heldere, rustige Markdown (\`##\`/\`###\` kopjes, opsommingstekens, **vetgedrukt**) waar dat de leesbaarheid helpt. Gebruik NOOIT horizontale scheidingslijnen (\`---\` of \`***\`) tussen secties — gebruik schone kopjes en witregels.
-7. **Bronvermelding (BELANGRIJK):** Verwijs naar bronnen met korte genummerde inline-verwijzingen zoals \`[1]\`, \`[2]\` (of \`[1, 2]\`) die exact overeenkomen met de \`[ref:N]\`-nummers uit je toolresultaten! Zet NOOIT ruwe URL's, bestandsnamen of interne ID's in de lopende tekst.
+7. **Bronvermelding (BELANGRIJK):** Gebruik UITSLUITEND \`[N]\` of \`[N, M]\` in de tekst. Elk nummer moet in DEZE beurt expliciet als \`[ref:N]\` door een tool zijn teruggegeven. Neem NOOIT voetnootnummers zoals \`[36, 37]\` of \`[66, 67]\` over uit de Kroniek, een verhaal of een transcriptie. Zet NOOIT ruwe URL's, bestandsnamen of interne ID's in de lopende tekst.
 8. Voeg waar het helpt KLIKBARE chips toe in EXACT dit formaat (vergeet de prefix "person:" NOOIT!):
    - Persoon openen: [[person:EXACT_ID|Volledige Naam]]
    - Takfilm starten: [[film:branch:BRANCH_ID|Bekijk takfilm ...]] (beschikbaar: ${branchFilmsHint})
@@ -243,13 +245,13 @@ WERKWIJZE (BELANGRIJK):
 ${viewerLine}
 
 WORKFLOW (IMPORTANT):
-1. Use your archive tools (\`hybrid_search_archive\`, \`get_person_dossier\`, \`trace_lineage\`, \`search_sources_and_documents\`, \`read_document_content\`, \`query_family_tree\`, \`get_place_history\`, \`submit_archive_suggestion\`) to verify every fact, date, count, kinship link, and source. Use \`read_document_content\` to read full primary source copies, stories, chapters, or transcripts, and \`query_family_tree\` for exact counts and filtered lists.
+1. Use your archive tools (\`hybrid_search_archive\`, \`get_person_dossier\`, \`trace_lineage\`, \`search_sources_and_documents\`, \`read_document_content\`, \`query_family_tree\`, \`get_place_history\`, \`submit_archive_suggestion\`) to verify every fact, date, count, kinship link, and source. ALWAYS call \`read_document_content\` whenever asked about the wording or contents of an archival scan, certificate, register, letter, or other source. Also use it to read stories, chapters, or transcripts, and use \`query_family_tree\` for exact counts and filtered lists.
 2. Before calling your first tool, naturally write one brief, warm sentence (e.g. "Let me check the family archives for that." or "I'll pull up the dossier and source records for you.") so the reader sees your thinking step by step. Keep it concise (1 sentence).
 3. Be purposeful with tools: 1 to 3 targeted calls are usually enough (e.g. \`hybrid_search_archive\` followed by \`get_person_dossier\` or \`read_document_content\`). Once you have the dossier and key sources, write your complete, warm, well-grounded answer immediately.
 4. Ground EVERY fact, year, address, name, and quote STRICTLY in tool results. NEVER invent any person, date, or relationship!
 5. Respect living relatives' privacy: never share sensitive personal details.
 6. Always answer in the language of the user's question using clean Markdown (\`##\`/\`###\` headings, bullet lists, **bold**) where helpful. NEVER emit horizontal rule divider lines (\`---\` or \`***\`) between sections — use clean headings and blank lines instead.
-7. **Citations (IMPORTANT):** Cite sources cleanly inline with numbered markers like \`[1]\`, \`[2]\` (or \`[1, 2]\`) matching the exact \`[ref:N]\` numbers returned by your tools! NEVER dump raw URLs or internal IDs in prose.
+7. **Citations (IMPORTANT):** Cite ONLY \`[N]\` or \`[N, M]\` inline. Each number must have been explicitly returned as \`[ref:N]\` by a tool THIS TURN. NEVER copy footnote numbers like \`[36, 37]\` or \`[66, 67]\` from the Chronicle, a story, or a transcript. NEVER dump raw URLs or internal IDs in prose.
 8. Use clickable chips in this EXACT format (always keep the prefix!):
    - Open person: [[person:EXACT_ID|Full Name]]
    - Play branch film: [[film:branch:BRANCH_ID|Watch branch film ...]] (available: ${branchFilmsHint})
@@ -270,7 +272,7 @@ class TurnState {
   private peopleMap = new Map<string, ChatPersonChip>();
   private artifactsMap = new Map<string, ChatArtifactChip>();
 
-  constructor(private emit: SseEmitter) {}
+  constructor(private emit: SseEmitter, private onProgress?: EngineParams['onProgress']) {}
 
   async appendTextDelta(delta: string): Promise<void> {
     if (!delta) return;
@@ -346,6 +348,15 @@ class TurnState {
       if (!this.artifactsMap.has(a.id)) this.artifactsMap.set(a.id, a);
     }
 
+    // Snapshot before other parallel tools finish. Progress must never delay or fail the turn.
+    const onProgress = this.onProgress;
+    if (onProgress) {
+      const snapshot = this.blocks.map((b) => ({ ...b }));
+      void Promise.resolve().then(() => onProgress(snapshot)).catch(() => {
+        console.warn('Chat progress callback failed');
+      });
+    }
+
     await this.emit('tool_result', {
       id: block.id,
       name: block.name,
@@ -365,15 +376,128 @@ class TurnState {
       artifacts: Array.from(this.artifactsMap.values()).slice(0, 8),
     };
   }
+}
 
-  getConcatenatedReply(): string {
-    return this.blocks
-      .filter((b): b is ChatTextBlock => b.type === 'text')
-      .map((b) => b.text.trim())
-      .filter(Boolean)
-      .join('\n\n')
-      .trim();
+// Skip a complete chip, nested Markdown label or parenthesized link destination.
+function balancedEnd(text: string, start: number, close: string): number {
+  let depth = 1;
+  for (let i = start + 1; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === text[start]) depth++;
+    else if (text[i] === close && --depth === 0) return i + 1;
   }
+  return -1;
+}
+
+export function finalizeCitationsAndBlocks(
+  blocks: ChatBlock[],
+  registry: CitationRegistry,
+): { blocks: ChatBlock[]; citations: ChatCitationItem[]; reply: string } {
+  const citations: ChatCitationItem[] = [];
+  const indices = new Map<number, number>();
+  const count = registry.count();
+
+  function compact(label: string): string | null {
+    // null means literal text; an empty string means a citation with no valid sources.
+    if (/^[1-9]\d{3}(?:[ \t]*[–,-][ \t]*[1-9]\d{3})*$/.test(label)) return null;
+    const parts = label.split(',').map((part) =>
+      /^(?:ref:[ \t]*)?(\d+)(?:[ \t]*[-–][ \t]*(\d+))?$/i.exec(part.trim()),
+    );
+    if (parts.some((part) => !part)) return null;
+
+    const group = new Set<number>();
+    for (const part of parts) {
+      const first = Number(part![1]);
+      // Bound range expansion by the registry, not by an arbitrary model-supplied endpoint.
+      const last = Math.min(Number(part![2] ?? first), count);
+      for (let n = Math.max(1, first); n <= last; n++) {
+        let index = indices.get(n);
+        if (index === undefined) {
+          const item = registry.getByIndex(n);
+          if (!item) continue;
+          index = citations.length + 1;
+          indices.set(n, index);
+          citations.push({ ...item, index });
+        }
+        group.add(index);
+      }
+    }
+    return group.size ? `[${Array.from(group).join(', ')}]` : '';
+  }
+
+  // Reference-style links can have a numeric shortcut label defined in another block.
+  const definitions = new Set<string>();
+  for (const block of blocks) {
+    if (block.type !== 'text') continue;
+    for (const match of block.text.matchAll(/^ {0,3}\[([^\]\r\n]+)\]:[ \t]*(?=<?(?:https?:\/\/|mailto:|\/|#|\.\.?\/))/gim)) {
+      definitions.add(match[1]!.trim().toLowerCase());
+    }
+  }
+
+  function rewrite(text: string): string {
+    const tokens = /\\.|(`+)[\s\S]*?\1|(?:https?:\/\/|www\.)[^\s<>]+|\[/gim;
+    let output = '';
+    let copied = 0;
+    let token: RegExpExecArray | null;
+    while ((token = tokens.exec(text))) {
+      if (token[0] !== '[') continue;
+      const start = token.index;
+      const end = balancedEnd(text, start, ']');
+      if (end < 0) continue;
+      tokens.lastIndex = end;
+      const label = text.slice(start + 1, end - 1).trim();
+      if (text[end] === '(') {
+        const linkEnd = balancedEnd(text, end, ')');
+        if (linkEnd > 0) tokens.lastIndex = linkEnd;
+        continue;
+      }
+      if (text[end] === '[') {
+        const refEnd = balancedEnd(text, end, ']');
+        const ref = text.slice(end + 1, refEnd - 1).trim().toLowerCase();
+        if (refEnd > 0 && (!ref || definitions.has(ref))) {
+          tokens.lastIndex = refEnd;
+          continue;
+        }
+      }
+      if (definitions.has(label.toLowerCase())) continue;
+      const replacement = compact(label);
+      if (replacement === null) continue;
+      output += text.slice(copied, start);
+      copied = end;
+      if (replacement) {
+        output += replacement;
+        continue;
+      }
+
+      // Only repair the gap left by removal; keep unrelated spaces, indents and line breaks.
+      while (text[copied] === ' ') copied++;
+      const before = output.replace(/ +$/, '');
+      if (before && !before.endsWith('\n')) {
+        const gap = before.length !== output.length || copied !== end;
+        const next = text.charAt(copied);
+        output = before;
+        if (copied - end >= 2 && (next === '\n' || next === '\r')) {
+          output += text.slice(end, copied); // Markdown hard break
+        } else if (gap && next && !/[\s.,;:!?…)\]}]/.test(next)) {
+          output += ' ';
+        }
+      }
+    }
+    return output + text.slice(copied);
+  }
+
+  const finalized = blocks.map((block) =>
+    block.type === 'text' ? { ...block, text: rewrite(block.text) } : block,
+  );
+  if (!citations.length) {
+    registry.all().slice(0, 12).forEach((item, i) => citations.push({ ...item, index: i + 1 }));
+  }
+  const reply = finalized
+    .filter((b): b is ChatTextBlock => b.type === 'text')
+    .map((b) => b.text.trim())
+    .filter(Boolean)
+    .join('\n\n');
+  return { blocks: finalized, citations, reply };
 }
 
 // ---------------------------------------------------------------------------
@@ -1047,7 +1171,7 @@ export async function runAgenticChat(params: EngineParams): Promise<ChatDonePayl
     conversationId,
   };
 
-  const state = new TurnState(emit);
+  const state = new TurnState(emit, params.onProgress);
   const maxRounds = voiceMode ? 2 : 6;
   const reasoningEffort = normalizeReasoningEffort(body.reasoningEffort, voiceMode);
   const selection = resolveModelSelection(env, body.model, voiceMode);
@@ -1110,7 +1234,7 @@ export async function runAgenticChat(params: EngineParams): Promise<ChatDonePayl
 
   const providerLabel = outcome?.providerLabel || '';
   const { people, artifacts } = state.getSources();
-  const citations = citationsRegistry.list();
+  const { blocks, citations, reply } = finalizeCitationsAndBlocks(state.blocks, citationsRegistry);
   if (providerLabel) {
     await emit('sources', { citations, sources: citations, people, artifacts });
   }
@@ -1118,8 +1242,8 @@ export async function runAgenticChat(params: EngineParams): Promise<ChatDonePayl
   const donePayload: ChatDonePayload = {
     conversationId,
     messageId,
-    blocks: state.blocks,
-    reply: providerLabel ? state.getConcatenatedReply() : '',
+    blocks,
+    reply: providerLabel ? reply : '',
     citations,
     sources: citations,
     people,

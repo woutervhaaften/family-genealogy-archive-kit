@@ -237,10 +237,17 @@ export interface ArchiveArtifact {
   imageUrl?: string;
   archiveSource?: string;
   sourceUrl?: string;
+  sourceId?: string;
+  sourceIds?: string[];
   branch?: string;
   linkedPersonIds?: string[];
   parsedTextNl?: string;
   parsedTextEn?: string;
+  parsedText?: string;
+  ocrText?: string;
+  transcription?: string;
+  descriptionNl?: string;
+  descriptionEn?: string;
 }
 
 export interface ArchiveSource {
@@ -248,6 +255,9 @@ export interface ArchiveSource {
   title?: string;
   repository?: string;
   reference?: string;
+  notes?: string;
+  artifactId?: string;
+  artifactIds?: string[];
   url?: string;
   type?: string;
   year?: number | string;

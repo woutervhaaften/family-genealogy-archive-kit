@@ -6,7 +6,7 @@ This handbook documents the empirically validated methodology for turning raw hi
 
 ## 1. Why Single-Model Paleography Fails (Empirical Benchmark)
 
-Across **66 crown-jewel historical scans** (**198** independent blind reads across 3 frontier model families + **38** targeted 3× full-resolution micro-crop tie-breaks), strict 3/3 blind agreement broke down as follows:
+Across **90 high-value handwritten acts** (**270** independent blind reads across 3 frontier model families + **55** targeted 3× full-resolution micro-crop tie-breaks), strict 3/3 blind agreement broke down as follows:
 
 | Field Class | 3/3 Blind Agreement | Practical Implication |
 |---|---:|---|
@@ -80,7 +80,7 @@ Vision Paleography flags `faint` / `wrong_crop`
            `webservices.memorix.nl/genealogy/deed/{uuid}` (respecting robots.txt; 0 WAF/CAPTCHA bypass)
         │
         ▼  Fetch high-res IIIF scan (`full/2400,/0/default.jpg` → 2400–5000 px crisp originals)
-           (~66% recovery rate in < 60 s per batch!)
+           (`151` crisp IIIF rescues across the marathon; ~66% recovery rate in < 60 s per batch!)
         │
         ▼  Contact-Sheet Visual QA Gate (reject register cover pages BEFORE spending LLM tokens!)
         │

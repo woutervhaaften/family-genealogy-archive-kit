@@ -1,8 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   AudioLines,
-  FilePlus2,
   FileText,
   Maximize2,
   Minimize2,
@@ -27,6 +26,7 @@ import {
   ArchiveLookupContext,
   ChatNavigationHandlers,
   DEFAULT_MODELS_FALLBACK,
+  findRunAnswer,
   getMessageCombinedText,
   MessageBlock,
   ReasoningEffort,
@@ -40,6 +40,7 @@ import {
   ArchivistMessage,
   ArchivistModelsResponse,
   ArchivistPersonChip,
+  ArchivistSessionResponse,
   ArchivistSourceChip,
   ArchivistToolStep,
 } from './chat/types';
@@ -48,7 +49,10 @@ import { VoiceModeView } from './chat/VoiceModeView';
 
 interface ArchivistWidgetProps {
   viewerName?: string;
+  /** Immutable authenticated account email (preferred cache namespace over displayName). */
   viewerEmail?: string;
+  /** Optional immutable authenticated user ID (highest-priority cache namespace). */
+  viewerId?: string;
   allowedTrees?: string[];
   activePersonId?: string | null;
   activePersonName?: string | null;
@@ -82,6 +86,108 @@ const LOCAL_CACHE_PREFIX = 'archivist_history_v3';
 const MODEL_PREFS_KEY = 'archivist_model_prefs_v2';
 const LEGACY_MODEL_PREFS_KEY = 'archivist_model_prefs_v1';
 
+const POLL_INTERVAL_MS = 1500;
+const POLL_TIMEOUT_MS = 120_000;
+/** After this, an unfinished run is history: do not reopen it, and do not wait for it. */
+const RUN_MAX_AGE_MS = 2 * 60 * 60_000;
+const RUN_STALE_MS = 5 * 60_000;
+
+/** The question that is being answered right now, kept in localStorage so it survives a closed app. */
+interface ActiveRun {
+  sessionId: string;
+  runId?: string;
+  assistantId: string;
+  question: string;
+  title: string;
+  startedAt: number;
+  /** Message ids and run ids of the answers that already existed when the question was sent. */
+  knownAnswers: string[];
+  /** The user moved on to another chat: resume only when they open this one again. */
+  detached?: boolean;
+}
+
+/** One open answer stream. `endedBy` explains why we aborted it ourselves. */
+interface LiveStream {
+  ctrl: AbortController;
+  endedBy?: 'user' | 'switch' | 'background';
+  lastChunkAt: number;
+  wasHidden: boolean;
+}
+
+/** The archive itself answered with an error, as opposed to a connection that dropped. */
+class ArchiveError extends Error {}
+
+function readActiveRun(key: string): ActiveRun | null {
+  try {
+    const run = JSON.parse(localStorage.getItem(key) || 'null') as ActiveRun | null;
+    if (!run || typeof run.sessionId !== 'string' || typeof run.assistantId !== 'string') return null;
+    return Date.now() - run.startedAt < RUN_MAX_AGE_MS ? run : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeActiveRun(key: string, run: ActiveRun | null): void {
+  try {
+    if (run) localStorage.setItem(key, JSON.stringify(run));
+    else localStorage.removeItem(key);
+  } catch {
+    // storage full or blocked: resuming then only works while this page stays open
+  }
+}
+
+/** Loads a session; older workers only know it as a conversation. Throws on a network error. */
+async function fetchSession(
+  id: string,
+): Promise<{ status: number; data?: ArchivistSessionResponse }> {
+  let status = 404;
+  for (const kind of ['sessions', 'conversations']) {
+    const res = await fetch(`/api/archivist/${kind}/${encodeURIComponent(id)}`, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal: AbortSignal.timeout?.(15_000),
+    });
+    status = res.status;
+    if (res.ok) {
+      const data = (await res.json().catch(() => null)) as ArchivistSessionResponse | null;
+      if (data && Array.isArray(data.messages)) return { status, data };
+    } else if (status !== 404) {
+      break;
+    }
+  }
+  return { status };
+}
+
+/** Ends an answer that will not get any longer. Without prose it says so, so Retry shows. */
+function settleMessage(m: ArchivistMessage, emptyText?: string): ArchivistMessage {
+  const settled: ArchivistMessage = {
+    ...m,
+    blocks: settleBlocks(m.blocks),
+    status: undefined,
+    streaming: false,
+    background: false,
+  };
+  if (!emptyText || getMessageCombinedText(m)) return settled;
+  return {
+    ...settled,
+    text: emptyText,
+    blocks: [...(settled.blocks ?? []), { id: `${m.id}-txt`, type: 'text', text: emptyText }],
+  };
+}
+
+/** Marks tool steps that never reported back as done, so nothing keeps spinning. */
+function settleBlocks(blocks: MessageBlock[] | undefined): MessageBlock[] {
+  return (blocks ?? []).map((b) =>
+    b.type === 'tool' && b.status === 'running' ? { ...b, status: 'done' } : b,
+  );
+}
+
+function unfinishedAnswerText(lang: 'nl' | 'en'): string {
+  return lang === 'nl'
+    ? 'Dit antwoord is niet afgekomen. Tik op Opnieuw om het nog eens te proberen.'
+    : 'This answer was not finished. Tap Retry to try again.';
+}
+
 function makeConvId(): string {
   return `archivist_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -90,9 +196,13 @@ function makeConvId(): string {
  * Derives a clean sidebar conversation title from the user's first message,
  * stripping leading filler greetings (e.g. "Goedemorgen, archivaris, kan je...").
  */
-function makeCleanChatTitle(rawText: string, lang: 'nl' | 'en'): string {
+function makeCleanChatTitle(rawText: string, lang: 'nl' | 'en', archivistName?: string): string {
   const collapsed = String(rawText || '').replace(/\s+/g, ' ').trim();
-  if (!collapsed) return lang === 'nl' ? 'Gesprek met de archivaris' : 'Chat with the archivist';
+  if (!collapsed) {
+    return lang === 'nl'
+      ? (archivistName ? `Gesprek met ${archivistName}` : 'Gesprek met de archivaris')
+      : (archivistName ? `Chat with ${archivistName}` : 'Chat with the archivist');
+  }
 
   const greetingRe =
     /^(?:(?:good\s+(?:morning|afternoon|evening|day)|goedemorgen|goedemiddag|goedenavond|goedendag|goededag|hallo|hello|hey|hoi|hi|h[eé]|dag|beste|dear)(?:\s+(?:archivaris|archivist))?\s*[,!.:;—–-]*\s*)+/i;
@@ -146,6 +256,7 @@ function createSpeechRecognition(): BrowserSpeechRecognition | null {
 export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
   viewerName,
   viewerEmail,
+  viewerId,
   allowedTrees,
   activePersonId,
   activePersonName,
@@ -247,10 +358,19 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const mediaRecRef = useRef<MediaRecorder | null>(null);
-  const mediaChunksRef = useRef<Blob[]>([]);
   const voiceLoopActiveRef = useRef(false);
   const voiceCancelledRef = useRef(false);
-  const abortCtrlRef = useRef<AbortController | null>(null);
+  const liveStreamRef = useRef<LiveStream | null>(null);
+  // Every send starts a new generation; late microphone results from an older one are ignored.
+  const submitGenerationRef = useRef(0);
+  // Background polling: a new token cancels the running loop.
+  const pollTokenRef = useRef(0);
+  const pollingRef = useRef(false);
+  // An answer that arrived while the panel was closed; reopening shows it.
+  const unseenAnswerRef = useRef<string | null>(null);
+  const mountedRef = useRef(false);
+  const openRef = useRef(open);
+  openRef.current = open;
   const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
   const ttsAbortRef = useRef<AbortController | null>(null);
   const ttsCacheRef = useRef<Map<string, string>>(new Map());
@@ -290,21 +410,61 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
     };
   }, [peopleById, artifactsById, sourcesById, pdfDossiers]);
 
-  // Namespace localStorage cache per viewer + allowedTrees so switching accounts
-  // on a shared family device never leaks another member's cached chats.
-  const localCacheKey = useMemo(() => {
-    const email = viewerEmail?.trim().toLowerCase();
-    if (!email) return null;
-    const scopes = [...safeAllowedTrees].sort();
-    return LOCAL_CACHE_PREFIX + '_' + encodeURIComponent(JSON.stringify([email, scopes]));
-  }, [viewerEmail, safeAllowedTrees]);
-
-  // Ignore late history responses after logout, unmount or a viewer change.
-  const activeCacheKey = useRef(localCacheKey);
+  // Resolve immutable authenticated account identifier (viewerId / viewerEmail prop,
+  // or /api/auth/me fallback when caller did not pass email directly) so localStorage
+  // cache & active-run keys never collide on mutable display names.
+  const [authAccountId, setAuthAccountId] = useState<string>(() =>
+    (viewerId || viewerEmail || '').trim(),
+  );
   useEffect(() => {
-    activeCacheKey.current = localCacheKey;
-    return () => { activeCacheKey.current = null; };
-  }, [localCacheKey]);
+    const direct = (viewerId || viewerEmail || '').trim();
+    if (direct) {
+      setAuthAccountId(direct);
+      return;
+    }
+    let cancelled = false;
+    fetch('/api/auth/me', { credentials: 'same-origin', cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((me: { id?: string; email?: string; scopeFingerprint?: string } | null) => {
+        if (cancelled) return;
+        const immutable = (me?.id || me?.email || me?.scopeFingerprint || '').trim();
+        setAuthAccountId(immutable);
+      })
+      .catch(() => {
+        // Offline / local dev fallback: keep safe displayName fallback below.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [viewerId, viewerEmail, viewerName, safeAllowedTrees]);
+
+  // Namespace localStorage cache per immutable viewer account + allowedTrees so
+  // switching accounts on a shared family device never leaks another member's chats.
+  const localCacheKey = useMemo(() => {
+    const scope = [...safeAllowedTrees].sort().join(',');
+    const rawId = (viewerId || viewerEmail || authAccountId || viewerName || 'anon')
+      .trim()
+      .toLowerCase();
+    const who = rawId.replace(/[^a-z0-9@._-]+/g, '_');
+    return `${LOCAL_CACHE_PREFIX}_${who}_${scope}`;
+  }, [viewerId, viewerEmail, authAccountId, viewerName, safeAllowedTrees]);
+
+  const viewerGenRef = useRef(0);
+  const prevActiveRunKeyRef = useRef<string | null>(null);
+
+  const activeRunKey = `${localCacheKey}_active_run`;
+  const activeRunRef = useRef<ActiveRun | null>(null);
+  const setActiveRun = useCallback(
+    (run: ActiveRun | null) => {
+      activeRunRef.current = run;
+      writeActiveRun(activeRunKey, run);
+    },
+    [activeRunKey],
+  );
+  const getActiveRun = useCallback(
+    () => activeRunRef.current ?? readActiveRun(activeRunKey),
+    [activeRunKey],
+  );
 
   const firstName = useMemo(() => {
     const clean = (viewerName || '').trim().split(/\s+/)[0];
@@ -396,9 +556,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
         if (Array.isArray(data.conversations)) {
           setConversations(data.conversations);
           try {
-            if (localCacheKey && activeCacheKey.current === localCacheKey) {
-              localStorage.setItem(localCacheKey, JSON.stringify(data.conversations.slice(0, 30)));
-            }
+            localStorage.setItem(localCacheKey, JSON.stringify(data.conversations.slice(0, 30)));
           } catch {
             // ignore storage quota
           }
@@ -412,7 +570,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
       // Genuine network error: fall through to viewer-namespaced local cache
     }
     try {
-      const cached = localCacheKey && localStorage.getItem(localCacheKey);
+      const cached = localStorage.getItem(localCacheKey);
       if (cached) {
         const parsed = JSON.parse(cached);
         if (Array.isArray(parsed)) setConversations(parsed);
@@ -432,6 +590,45 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
       }
     }
   }, [open, panelView, refreshConversations, fetchModels]);
+
+  // Phones: pin the full-screen panel to the visible area, so the on-screen keyboard
+  // shrinks the message list instead of pushing the header off the top.
+  const [visibleArea, setVisibleArea] = useState<{ top: number; height: number } | null>(null);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!open || !vv) return;
+    const phone = window.matchMedia('(max-width: 639px)');
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      if (!phone.matches) return setVisibleArea(null);
+      if (vv.scale > 1.01) return; // pinch-zoomed: keep the last layout
+      const top = Math.round(vv.offsetTop);
+      const height = Math.round(vv.height);
+      setVisibleArea((cur) => (cur?.top === top && cur.height === height ? cur : { top, height }));
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+    update();
+    vv.addEventListener('resize', schedule);
+    vv.addEventListener('scroll', schedule);
+    phone.addEventListener('change', schedule);
+    return () => {
+      cancelAnimationFrame(frame);
+      vv.removeEventListener('resize', schedule);
+      vv.removeEventListener('scroll', schedule);
+      phone.removeEventListener('change', schedule);
+    };
+  }, [open]);
+
+  // Keep the latest message in view while the keyboard slides in
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el && visibleArea && messagesRef.current.length > 0 && !userScrolledUpRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [visibleArea]);
 
   // Smart auto-scroll: follow live tokens unless the user manually scrolled up
   useEffect(() => {
@@ -490,6 +687,9 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
         // ignore
       }
     }
+    // Forget the recorder too, so a transcript still in progress is dropped
+    mediaRecRef.current = null;
+    setVoicePhase((p) => (p === 'listening' || p === 'transcribing' ? 'idle' : p));
   }, []);
 
   const closePanel = useCallback(() => {
@@ -503,11 +703,19 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
 
   useEffect(() => {
     const cache = ttsCacheRef.current;
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       voiceLoopActiveRef.current = false;
       stopListening();
       stopSpeaking();
-      abortCtrlRef.current?.abort();
+      // The server finishes the answer; the stored run lets the next mount pick it up.
+      if (liveStreamRef.current) {
+        liveStreamRef.current.endedBy = 'background';
+        liveStreamRef.current.ctrl.abort();
+      }
+      pollTokenRef.current += 1;
+      pollingRef.current = false;
       for (const objUrl of cache.values()) {
         URL.revokeObjectURL(objUrl);
       }
@@ -537,12 +745,12 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
       if (!safeMsgs.length) return;
       const firstUser =
         safeMsgs.find((m) => m.role === 'user')?.text ||
-        (lang === 'nl' ? 'Gesprek met de archivaris' : 'Chat with the archivist');
+        (lang === 'nl' ? `Gesprek met ${archivistName}` : `Chat with ${archivistName}`);
       const title = explicitTitle
         ? explicitTitle.replace(/\s+/g, ' ').trim().slice(0, 72)
         : conversationTitle
           ? conversationTitle.replace(/\s+/g, ' ').trim().slice(0, 72)
-          : makeCleanChatTitle(firstUser, lang);
+          : makeCleanChatTitle(firstUser, lang, archivistName);
 
       const compact = safeMsgs.map((m) => ({
         id: m.id,
@@ -556,12 +764,13 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
         artifacts: m.artifacts,
         toolSteps: m.toolSteps,
         providerLabel: m.providerLabel,
+        status: m.status,
+        runId: m.runId,
+        error: m.error || undefined,
         createdAt: m.createdAt,
       }));
       try {
-        if (localCacheKey && activeCacheKey.current === localCacheKey) {
-          localStorage.setItem(`${localCacheKey}_msg_${convId}`, JSON.stringify(compact));
-        }
+        localStorage.setItem(`${localCacheKey}_msg_${convId}`, JSON.stringify(compact));
       } catch {
         // ignore
       }
@@ -582,40 +791,329 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
     },
     [conversationTitle, lang, localCacheKey, refreshConversations],
   );
+  const persistConversationRef = useRef(persistConversation);
+  persistConversationRef.current = persistConversation;
+
+  // Asks the server for the answer until it is finished. Pauses while the app is hidden.
+  const pollForAnswer = useCallback(
+    (run: ActiveRun) => {
+      const token = ++pollTokenRef.current;
+      const runViewerGen = viewerGenRef.current;
+      pollingRef.current = true;
+      setLoading(true);
+      const deadline = Date.now() + POLL_TIMEOUT_MS;
+      const isCurrent = () =>
+        viewerGenRef.current === runViewerGen &&
+        pollTokenRef.current === token &&
+        activeConvIdRef.current === run.sessionId;
+
+      const patchAnswer = (patch: (m: ArchivistMessage) => ArchivistMessage) =>
+        setMessages((prev) =>
+          (prev ?? []).map((m) => (m.id === run.assistantId ? patch(m) : m)),
+        );
+
+      const finish = (answer: ArchivistMessage) => {
+        pollingRef.current = false;
+        setActiveRun(null);
+        setLoading(false);
+        setVoicePhase('idle');
+        const list = [
+          ...(messagesRef.current ?? []).filter((m) => m.id !== run.assistantId),
+          answer,
+        ];
+        setMessages(list);
+        if (!openRef.current) unseenAnswerRef.current = run.sessionId;
+        if (!answer.error) void persistConversationRef.current(run.sessionId, list, run.title);
+      };
+
+      const giveUp = () => {
+        pollingRef.current = false;
+        setActiveRun(null);
+        setLoading(false);
+        setVoicePhase('idle');
+        patchAnswer((m) => settleMessage(m, unfinishedAnswerText(lang)));
+      };
+
+      const tick = async () => {
+        if (!isCurrent()) return;
+        if (document.hidden) {
+          pollingRef.current = false; // the visibility listener starts a fresh loop
+          return;
+        }
+        try {
+          const { status, data } = await fetchSession(run.sessionId);
+          if (!isCurrent()) return;
+          if (status === 401 || status === 403) return giveUp();
+          const found = data
+            ? findRunAnswer(sanitizeMessages(data.messages), run)
+            : undefined;
+          const state =
+            found && (found.status ?? data?.status ?? (found.text ? 'completed' : 'running'));
+          if (found && state !== 'running') {
+            return finish({
+              ...found,
+              blocks: settleBlocks(found.blocks),
+              status: state,
+              error: state === 'error',
+              streaming: false,
+            });
+          }
+          if (found?.blocks?.length) {
+            // Show the progress the server saved, but never less than what is on screen.
+            patchAnswer((m) =>
+              getMessageCombinedText(found).length >= getMessageCombinedText(m).length &&
+              found.blocks!.length >= (m.blocks ?? []).length
+                ? { ...m, blocks: found.blocks }
+                : m,
+            );
+          }
+        } catch {
+          // still offline: keep trying until the deadline
+        }
+        if (!isCurrent()) return;
+        if (Date.now() >= deadline) return giveUp();
+        window.setTimeout(() => void tick(), POLL_INTERVAL_MS);
+      };
+      void tick();
+    },
+    [lang, setActiveRun],
+  );
+
+  const cancelPolling = useCallback(() => {
+    pollTokenRef.current += 1;
+    pollingRef.current = false;
+  }, []);
+
+  /** Shows the running question with its background pulse, then waits for the answer. */
+  const resumeRun = useCallback(
+    (run: ActiveRun, history?: ArchivistMessage[]) => {
+      let base = history ?? [];
+      if (!history && activeConvIdRef.current === run.sessionId) base = messagesRef.current ?? [];
+      if (base.length === 0) {
+        try {
+          base = sanitizeMessages(
+            JSON.parse(localStorage.getItem(`${localCacheKey}_msg_${run.sessionId}`) || '[]'),
+          );
+        } catch {
+          // no usable cache
+        }
+      }
+      if (base.length === 0) {
+        base = [{ id: `u-${run.startedAt}`, role: 'user', text: run.question }];
+      }
+      const partial = base.find((m) => m.id === run.assistantId);
+      const next: ArchivistMessage[] = [
+        ...base.filter((m) => m.id !== run.assistantId),
+        {
+          blocks: [],
+          ...partial,
+          id: run.assistantId,
+          role: 'assistant',
+          text: partial?.text ?? '',
+          streaming: true,
+          background: true,
+          error: false,
+        },
+      ];
+      activeConvIdRef.current = run.sessionId;
+      messagesRef.current = next;
+      userScrolledUpRef.current = false;
+      setConversationId(run.sessionId);
+      setConversationTitle(run.title);
+      setMessages(next);
+      setPanelView('chat');
+      setActiveRun({ ...run, detached: false });
+      pollForAnswer(run);
+    },
+    [localCacheKey, pollForAnswer, setActiveRun],
+  );
+
+  /** Leaves the current chat. Its answer keeps running and is picked up when it is reopened. */
+  const leaveCurrentRun = useCallback(() => {
+    const run = activeRunRef.current;
+    if (run && !run.detached) setActiveRun({ ...run, detached: true });
+    if (liveStreamRef.current) {
+      liveStreamRef.current.endedBy = 'switch';
+      liveStreamRef.current.ctrl.abort();
+      liveStreamRef.current = null;
+    }
+    cancelPolling();
+    setLoading(false);
+  }, [cancelPolling, setActiveRun]);
+
+  const stopGeneration = () => {
+    setActiveRun(null);
+    if (liveStreamRef.current) {
+      liveStreamRef.current.endedBy = 'user';
+      liveStreamRef.current.ctrl.abort();
+      return;
+    }
+    cancelPolling();
+    setLoading(false);
+    setMessages((prev) => (prev ?? []).map((m) => (m.streaming ? settleMessage(m) : m)));
+  };
+
+  // Pick up an answer that was still running when the app was closed or this view unmounted.
+  // When the authenticated viewer identity changes (account switch / logout), immediately
+  // abort any live SSE stream, bump generation tokens, clear all conversation & active-run
+  // refs/state, and only then restore the new account's own state.
+  useEffect(() => {
+    const prevKey = prevActiveRunKeyRef.current;
+    prevActiveRunKeyRef.current = activeRunKey;
+    if (prevKey !== null && prevKey !== activeRunKey) {
+      viewerGenRef.current += 1;
+      if (liveStreamRef.current) {
+        liveStreamRef.current.endedBy = 'switch';
+        liveStreamRef.current.ctrl.abort();
+        liveStreamRef.current = null;
+      }
+      cancelPolling();
+      stopSpeaking();
+      stopListening();
+      realtimeVoiceStopRef.current();
+      voiceLoopActiveRef.current = false;
+      activeRunRef.current = null;
+      unseenAnswerRef.current = null;
+      const freshId = makeConvId();
+      activeConvIdRef.current = freshId;
+      deletedConvIdsRef.current.clear();
+      setConversationId(freshId);
+      setConversationTitle('');
+      setMessages([]);
+      setConversations([]);
+      setLoading(false);
+      setLoadingHistory(false);
+      setVoicePhase('idle');
+    }
+
+    const run = readActiveRun(activeRunKey);
+    if (run && !run.detached && !liveStreamRef.current) resumeRun(run);
+    return cancelPolling;
+    // Only on mount and when the viewer account key changes, not when callback identities change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeRunKey]);
+
+  // Back in the foreground: continue polling, or check whether a silent stream is still alive.
+  useEffect(() => {
+    let probe: number | undefined;
+    const onHidden = () => {
+      window.clearTimeout(probe);
+      if (liveStreamRef.current) liveStreamRef.current.wasHidden = true;
+    };
+    const onReturn = () => {
+      if (document.hidden) return onHidden();
+      const run = getActiveRun();
+      if (!run || run.detached || run.sessionId !== activeConvIdRef.current) return;
+      const stream = liveStreamRef.current;
+      if (!stream) {
+        if (!pollingRef.current) resumeRun(run);
+        return;
+      }
+      if (!stream.wasHidden) return;
+      // Phones can freeze a stream without ever ending it. Switch to polling only when no
+      // data arrives and the server confirms that it knows this run.
+      const returnedAt = Date.now();
+      const check = async () => {
+        if (liveStreamRef.current !== stream || stream.lastChunkAt > returnedAt) return;
+        const { data } = await fetchSession(run.sessionId).catch(() => ({ data: undefined }));
+        if (liveStreamRef.current !== stream || stream.lastChunkAt > returnedAt) return;
+        const latest = activeRunRef.current ?? run;
+        if (data && findRunAnswer(sanitizeMessages(data.messages), latest)?.status) {
+          stream.endedBy = 'background';
+          stream.ctrl.abort();
+        } else if (!document.hidden) {
+          probe = window.setTimeout(() => void check(), POLL_INTERVAL_MS);
+        }
+      };
+      window.clearTimeout(probe);
+      probe = window.setTimeout(() => void check(), 4000);
+    };
+    document.addEventListener('visibilitychange', onReturn);
+    window.addEventListener('focus', onReturn);
+    window.addEventListener('online', onReturn);
+    window.addEventListener('pagehide', onHidden);
+    return () => {
+      window.clearTimeout(probe);
+      document.removeEventListener('visibilitychange', onReturn);
+      window.removeEventListener('focus', onReturn);
+      window.removeEventListener('online', onReturn);
+      window.removeEventListener('pagehide', onHidden);
+    };
+  }, [getActiveRun, resumeRun]);
 
   const loadConversation = async (id: string) => {
+    // Already open and still being answered: leave it alone.
+    if (id === activeConvIdRef.current && (liveStreamRef.current || pollingRef.current)) {
+      setPanelView('chat');
+      return;
+    }
     stopSpeaking();
     stopListening();
     realtimeVoiceStopRef.current();
-    abortCtrlRef.current?.abort();
+    leaveCurrentRun();
     voiceLoopActiveRef.current = false;
-    setLoading(false);
     setLoadingHistory(true);
+    const storedRun = getActiveRun();
+    const ownRun = storedRun?.sessionId === id ? storedRun : null;
     try {
-      const res = await fetch(`/api/archivist/conversations/${encodeURIComponent(id)}`, {
-        credentials: 'same-origin',
-      });
-      if (res.status === 401 || res.status === 403) {
-        setLoadingHistory(false);
-        return;
-      }
-      if (res.ok) {
-        const data = (await res.json()) as { title?: string; messages?: unknown };
+      const { status, data } = await fetchSession(id);
+      if (data) {
         const cleanMsgs = sanitizeMessages(data.messages);
-        setConversationId(id);
-        setConversationTitle(data.title || '');
-        setMessages(cleanMsgs);
-        setPanelView('chat');
+        const last = cleanMsgs[cleanMsgs.length - 1];
+        const answer = ownRun
+          ? findRunAnswer(cleanMsgs, ownRun)
+          : last?.role === 'assistant'
+            ? last
+            : undefined;
+        const lastSignOfLife = Date.parse(answer?.updatedAt || answer?.createdAt || '');
+        const running =
+          (answer?.status ?? (answer ? data.status : undefined)) === 'running' &&
+          !(Date.now() - lastSignOfLife > RUN_STALE_MS);
+        const title = data.title || '';
         setLoadingHistory(false);
+        if (running || (ownRun && !answer)) {
+          const lastUser = [...cleanMsgs].reverse().find((m) => m.role === 'user');
+          resumeRun(
+            ownRun && !answer
+              ? ownRun
+              : {
+                  sessionId: id,
+                  runId: answer!.runId,
+                  assistantId: answer!.id,
+                  question: lastUser?.text || '',
+                  title,
+                  startedAt: Date.now(),
+                  knownAnswers: [],
+                },
+            ownRun && !answer ? undefined : cleanMsgs,
+          );
+          return;
+        }
+        if (ownRun) setActiveRun(null);
+        setConversationId(id);
+        setConversationTitle(title);
+        setMessages(
+          cleanMsgs.map((m) =>
+            m.status === 'running' ? settleMessage(m, unfinishedAnswerText(lang)) : m,
+          ),
+        );
+        setPanelView('chat');
         return;
       }
       setLoadingHistory(false);
+      if (ownRun && status === 404) resumeRun(ownRun);
+      else if (storedRun?.sessionId === activeConvIdRef.current) resumeRun(storedRun);
       return;
     } catch {
+      if (ownRun) {
+        setLoadingHistory(false);
+        resumeRun(ownRun);
+        return;
+      }
       // Genuine network error: fallback to viewer-namespaced localStorage
     }
     try {
-      const raw = localCacheKey && localStorage.getItem(`${localCacheKey}_msg_${id}`);
+      const raw = localStorage.getItem(`${localCacheKey}_msg_${id}`);
       if (raw) {
         const cleanMsgs = sanitizeMessages(JSON.parse(raw));
         const found = conversations.find((c) => c.id === id);
@@ -623,6 +1121,8 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
         setConversationTitle(found?.title || '');
         setMessages(cleanMsgs);
         setPanelView('chat');
+      } else if (storedRun?.sessionId === activeConvIdRef.current) {
+        resumeRun(storedRun);
       }
     } catch {
       // ignore
@@ -678,16 +1178,16 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
     deletedConvIdsRef.current.add(id);
     setConversations((prev) => (prev ?? []).filter((c) => c.id !== id));
     try {
-      if (localCacheKey) localStorage.removeItem(`${localCacheKey}_msg_${id}`);
+      localStorage.removeItem(`${localCacheKey}_msg_${id}`);
     } catch {
       // ignore
     }
+    if (getActiveRun()?.sessionId === id) setActiveRun(null);
     if (activeConvIdRef.current === id) {
-      abortCtrlRef.current?.abort();
+      leaveCurrentRun();
       stopSpeaking();
       stopListening();
       realtimeVoiceStopRef.current();
-      setLoading(false);
       const nextId = makeConvId();
       setConversationId(nextId);
       setConversationTitle('');
@@ -707,9 +1207,9 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
     stopSpeaking();
     stopListening();
     realtimeVoiceStopRef.current();
-    abortCtrlRef.current?.abort();
+    leaveCurrentRun();
+    unseenAnswerRef.current = null;
     voiceLoopActiveRef.current = false;
-    setLoading(false);
     setVoicePhase('idle');
     setConversationId(makeConvId());
     setConversationTitle('');
@@ -719,13 +1219,20 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
     setAttachmentError(null);
     setPanelView('chat');
     window.setTimeout(() => inputRef.current?.focus(), 100);
-  }, [stopListening, stopSpeaking]);
+  }, [leaveCurrentRun, stopListening, stopSpeaking]);
 
-  // Always start a fresh empty chat when reopening via the floating Archivist launcher
-  const openFreshChat = useCallback(() => {
-    startNewChat();
+  // The launcher opens a fresh chat, unless an answer is still coming or arrived unseen
+  const openFromLauncher = useCallback(() => {
+    const run = getActiveRun();
+    const unseen = unseenAnswerRef.current === activeConvIdRef.current;
+    unseenAnswerRef.current = null;
+    if (run && !run.detached) {
+      if (!liveStreamRef.current && !pollingRef.current) resumeRun(run);
+    } else if (!unseen) {
+      startNewChat();
+    }
     setOpen(true);
-  }, [startNewChat]);
+  }, [getActiveRun, resumeRun, startNewChat]);
 
   const speakText = useCallback(
     async (msgId: string, rawText: string, onComplete?: () => void) => {
@@ -913,6 +1420,10 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
           : '');
       if (!question || loading) return;
 
+      // Retire the microphone first: whatever it still reports belongs to this message.
+      submitGenerationRef.current += 1;
+      stopListening();
+      setLiveTranscript('');
       stopSpeaking();
       setVoiceError(null);
       setAttachmentError(null);
@@ -980,7 +1491,35 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
       });
 
       const ctrl = new AbortController();
-      abortCtrlRef.current = ctrl;
+      const stream: LiveStream = { ctrl, lastChunkAt: Date.now(), wasHidden: document.hidden };
+      liveStreamRef.current = stream;
+      cancelPolling();
+      unseenAnswerRef.current = null;
+      setActiveRun({
+        sessionId: startedConvId,
+        assistantId: asstId,
+        question,
+        title: sidebarTitle,
+        startedAt: Date.now(),
+        knownAnswers: messages
+          .filter((m) => m.role === 'assistant')
+          .flatMap((m) => (m.runId ? [m.id, m.runId] : [m.id])),
+      });
+      try {
+        localStorage.setItem(
+          `${localCacheKey}_msg_${startedConvId}`,
+          JSON.stringify(
+            nextHistory.map((m) => ({
+              ...m,
+              attachments: m.attachments?.map((a) => ({ ...a, previewUrl: undefined })),
+            })),
+          ),
+        );
+      } catch {
+        // storage full: a resumed run then starts from the question alone
+      }
+      let responseStarted = false;
+      let handedToPolling = false;
 
       try {
         const res = await fetch('/api/archivist/chat', {
@@ -1017,15 +1556,23 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
 
         if (!res.ok) {
           const errData = (await res.json().catch(() => ({}))) as { error?: string };
-          throw new Error(
+          throw new ArchiveError(
             errData.error ||
               (lang === 'nl'
-                ? 'De archivaris kon het archief even niet bereiken.'
-                : 'The archivist could not reach the archive right now.'),
+                ? `${archivistName} kon het archief even niet bereiken.`
+                : `${archivistName} could not reach the archive right now.`),
           );
         }
 
+        responseStarted = true;
         const ctype = res.headers.get('content-type') || '';
+        let runId: string | undefined;
+        const noteRun = (payload: { runId?: unknown; conversationId?: unknown }) => {
+          if (typeof payload.runId !== 'string' || !payload.runId || payload.runId === runId) return;
+          runId = payload.runId;
+          const run = activeRunRef.current;
+          if (run?.assistantId === asstId) setActiveRun({ ...run, runId });
+        };
         let finalBlocks: MessageBlock[] = [];
         let finalReply = '';
         let finalThinking = '';
@@ -1112,6 +1659,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
           while (true) {
             const { done, value } = await reader.read();
             if (done) break;
+            stream.lastChunkAt = Date.now();
             buf += dec.decode(value, { stream: true });
             let idx: number;
             while ((idx = buf.indexOf('\n')) >= 0) {
@@ -1130,6 +1678,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
               if (!rawPayload) continue;
               try {
                 const payload = JSON.parse(rawPayload) as Record<string, unknown>;
+                noteRun(payload);
 
                 if (curEvent === 'status') {
                   const phase = payload.phase;
@@ -1278,10 +1827,10 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                     finalTools = payload.toolSteps as ArchivistToolStep[];
                   }
                 } else if (curEvent === 'error') {
-                  throw new Error(String(payload.error || 'Archive error'));
+                  throw new ArchiveError(String(payload.error || 'Archive error'));
                 }
               } catch (parseErr) {
-                if (parseErr instanceof Error && curEvent === 'error') throw parseErr;
+                if (parseErr instanceof ArchiveError) throw parseErr;
               }
             }
           }
@@ -1297,7 +1846,9 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
             artifacts?: ArchivistArtifactChip[];
             providerLabel?: string;
             toolSteps?: ArchivistToolStep[];
+            runId?: string;
           };
+          noteRun(data);
           if (data.conversationId) resolvedConvId = data.conversationId;
           finalBlocks = Array.isArray(data.blocks) ? data.blocks : [];
           finalReply = data.reply || '';
@@ -1309,13 +1860,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
           finalTools = Array.isArray(data.toolSteps) ? data.toolSteps : [];
         }
 
-        if (isSseStream && !sawDoneEvent) {
-          throw new Error(
-            lang === 'nl'
-              ? 'De verbinding met het archief werd onderbroken voordat het antwoord compleet was. Probeer het opnieuw.'
-              : 'The archive connection was interrupted before the answer completed. Please try again.',
-          );
-        }
+        if (isSseStream && !sawDoneEvent) throw new Error('stream interrupted');
 
         if (
           deletedConvIdsRef.current.has(startedConvId) ||
@@ -1331,17 +1876,14 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
         syncTextFromBlocks();
 
         if (!finalReply.trim() && finalBlocks.length === 0) {
-          throw new Error(
+          throw new ArchiveError(
             lang === 'nl'
-              ? 'De archivaris gaf geen antwoord terug. Probeer het opnieuw.'
-              : 'The archivist returned an empty answer. Please try again.',
+              ? `${archivistName} gaf geen antwoord terug. Probeer het opnieuw.`
+              : `${archivistName} returned an empty answer. Please try again.`,
           );
         }
 
-        // Ensure any still-running tool block is marked done
-        const settledBlocks: MessageBlock[] = finalBlocks.map((b) =>
-          b.type === 'tool' && b.status === 'running' ? { ...b, status: 'done' } : b,
-        );
+        const settledBlocks = settleBlocks(finalBlocks);
 
         const completedAsst: ArchivistMessage = {
           id: asstId,
@@ -1356,10 +1898,15 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
           toolSteps: finalTools,
           providerLabel: finalProvider,
           streaming: false,
+          status: 'completed',
+          runId,
           createdAt: new Date().toISOString(),
         };
         const completedList = [...nextHistory, completedAsst];
+        setActiveRun(null);
+        if (!openRef.current) unseenAnswerRef.current = resolvedConvId;
         if (resolvedConvId !== startedConvId) {
+          activeConvIdRef.current = resolvedConvId;
           setConversationId(resolvedConvId);
         }
         setMessages(completedList);
@@ -1379,32 +1926,42 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
           setVoicePhase('idle');
         }
       } catch (err: unknown) {
-        if (err instanceof Error && err.name === 'AbortError') {
-          // Settle partial output cleanly when user stops generation
+        // The user opened another chat; that one owns the screen now.
+        if (stream.endedBy === 'switch' || activeConvIdRef.current !== startedConvId) return;
+
+        if (stream.endedBy === 'user') {
           setMessages((prev) =>
-            (prev ?? []).map((m) =>
-              m.id === asstId
-                ? {
-                    ...m,
-                    streaming: false,
-                    blocks: (m.blocks ?? []).map((b) =>
-                      b.type === 'tool' && b.status === 'running' ? { ...b, status: 'done' } : b,
-                    ),
-                  }
-                : m,
-            ),
+            (prev ?? []).map((m) => (m.id === asstId ? settleMessage(m) : m)),
           );
           return;
         }
+
+        // Backgrounded, closed or briefly offline: the server keeps working on the answer.
+        const dropped = !(err instanceof ArchiveError);
+        const run = activeRunRef.current;
+        if (stream.endedBy === 'background' && !run) return;
+        if (dropped && run && (responseStarted || stream.wasHidden || document.hidden)) {
+          handedToPolling = true;
+          liveStreamRef.current = null;
+          setMessages((prev) =>
+            (prev ?? []).map((m) => (m.id === asstId ? { ...m, background: true } : m)),
+          );
+          if (mountedRef.current) pollForAnswer(run);
+          return;
+        }
+
+        setActiveRun(null);
         const msg =
-          err instanceof Error
+          err instanceof ArchiveError
             ? err.message
             : lang === 'nl'
-              ? 'Er ging iets mis bij het doorzoeken van het archief.'
-              : 'Something went wrong while searching the archive.';
+              ? `${archivistName} kon het archief niet bereiken. Controleer je verbinding en probeer het opnieuw.`
+              : `${archivistName} could not reach the archive. Check your connection and try again.`;
         setMessages((prev) =>
           (prev ?? []).map((m) =>
-            m.id === asstId ? { ...m, text: msg, error: true, streaming: false } : m,
+            m.id === asstId
+              ? { ...m, text: msg, error: true, status: 'error', streaming: false }
+              : m,
           ),
         );
         if (isVoice) {
@@ -1412,25 +1969,35 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
           setVoiceError(msg);
         }
       } finally {
-        setLoading(false);
-        abortCtrlRef.current = null;
+        // A newer question may already be streaming; only clean up after ourselves.
+        if (liveStreamRef.current === stream) {
+          liveStreamRef.current = null;
+          setLoading(false);
+        }
+        if (isVoice && handedToPolling) setVoicePhase('idle');
       }
     },
     [
       activePersonId,
+      archivistName,
+      cancelPolling,
       conversationId,
       conversationTitle,
       emitTelemetry,
       lang,
       loading,
+      localCacheKey,
       messages,
       modelsConfig.defaultVoiceModel,
       panelView,
       pendingAttachments,
       persistConversation,
+      pollForAnswer,
       reasoningEffort,
       selectedModelId,
+      setActiveRun,
       speakText,
+      stopListening,
       stopSpeaking,
       voiceMuted,
     ],
@@ -1460,9 +2027,13 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
       voiceCancelledRef.current = false;
       setVoiceError(null);
       setLiveTranscript('');
+      const generation = submitGenerationRef.current;
 
       const recog = createSpeechRecognition();
       if (recog) {
+        // False once the message was sent or another recording took over.
+        const isCurrent = () =>
+          recognitionRef.current === recog && submitGenerationRef.current === generation;
         recognitionRef.current = recog;
         recog.lang = lang === 'nl' ? 'nl-NL' : 'en-US';
         recog.continuous = false;
@@ -1470,7 +2041,9 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
         let finalBuf = '';
 
         recog.onresult = (ev) => {
+          if (!isCurrent()) return;
           let interim = '';
+          finalBuf = ''; // every event lists all results again
           for (let i = 0; i < ev.results.length; i++) {
             const res = ev.results[i];
             const txt = res[0]?.transcript || '';
@@ -1483,6 +2056,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
         };
 
         recog.onerror = (ev) => {
+          if (!isCurrent()) return;
           const code = ev.error || '';
           if (code === 'not-allowed' || code === 'service-not-allowed') {
             setVoiceError(
@@ -1502,6 +2076,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
         };
 
         recog.onend = () => {
+          if (!isCurrent()) return;
           recognitionRef.current = null;
           if (voiceCancelledRef.current) {
             setVoicePhase('idle');
@@ -1535,6 +2110,10 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
       }
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (submitGenerationRef.current !== generation) {
+          stream.getTracks().forEach((tr) => tr.stop());
+          return;
+        }
         const mime = MediaRecorder.isTypeSupported('audio/webm')
           ? 'audio/webm'
           : MediaRecorder.isTypeSupported('audio/mp4')
@@ -1542,18 +2121,20 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
             : '';
         const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
         mediaRecRef.current = rec;
-        mediaChunksRef.current = [];
+        const chunks: Blob[] = [];
+        const isCurrent = () =>
+          mediaRecRef.current === rec && submitGenerationRef.current === generation;
         rec.ondataavailable = (ev) => {
-          if (ev.data.size > 0) mediaChunksRef.current.push(ev.data);
+          if (ev.data.size > 0) chunks.push(ev.data);
         };
         rec.onstop = async () => {
           stream.getTracks().forEach((tr) => tr.stop());
+          if (!isCurrent()) return;
           if (voiceCancelledRef.current) {
-            mediaChunksRef.current = [];
             setVoicePhase('idle');
             return;
           }
-          const blob = new Blob(mediaChunksRef.current, { type: rec.mimeType || 'audio/webm' });
+          const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
           if (blob.size < 400) {
             setVoicePhase('idle');
             return;
@@ -1571,6 +2152,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
               body: JSON.stringify({ audioBase64, mimeType: blob.type, lang }),
             });
             const data = (await r.json().catch(() => ({}))) as { transcript?: string; error?: string };
+            if (!isCurrent()) return;
             if (voiceCancelledRef.current) {
               setVoicePhase('idle');
               return;
@@ -1585,6 +2167,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
               setVoicePhase('idle');
             }
           } catch (err) {
+            if (!isCurrent()) return;
             setVoiceError(err instanceof Error ? err.message : 'Spraaktranscriptie mislukt.');
             setVoicePhase('idle');
           }
@@ -1594,8 +2177,8 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
       } catch {
         setVoiceError(
           lang === 'nl'
-            ? 'Microfoontoegang is vereist om te praten met de archivaris.'
-            : 'Microphone permission is required to talk with the archivist.',
+            ? `Microfoontoegang is vereist om te praten met ${archivistName}.`
+            : `Microphone permission is required to talk with ${archivistName}.`,
         );
         setVoicePhase('idle');
       }
@@ -1644,7 +2227,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
       const firstPrompt =
         turn.userTranscript ||
         updated.find((m) => m.role === 'user')?.text ||
-        (lang === 'nl' ? 'Spraakgesprek met de archivaris' : 'Voice chat with the archivist');
+        (lang === 'nl' ? `Spraakgesprek met ${archivistName}` : `Voice chat with ${archivistName}`);
       const title = conversationTitle || makeCleanChatTitle(firstPrompt, lang);
       if (!conversationTitle) setConversationTitle(title);
 
@@ -1705,6 +2288,20 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
     }
   };
 
+  const startCorrection = () => {
+    const opening =
+      lang === 'nl'
+        ? 'Ik wil graag een correctie, herinnering of document doorgeven voor het archief: '
+        : "I'd like to share a correction, memory, or document for the archive: ";
+    // Keep a draft the user already typed
+    setInput((prev) => (prev.startsWith(opening) ? prev : opening + prev));
+    window.setTimeout(() => {
+      const el = inputRef.current;
+      el?.focus();
+      el?.setSelectionRange(el.value.length, el.value.length);
+    }, 40);
+  };
+
   const copyMessage = (m: ArchivistMessage) => {
     const plain = toSpokenPlainText(getMessageCombinedText(m));
     navigator.clipboard?.writeText(plain).catch(() => {});
@@ -1717,7 +2314,8 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
       onOpenPerson,
       onOpenArtifact: onOpenArtifact
         ? (artifactId) => {
-            closePanel();
+            // App.tsx hides the chat wrapper while ArtifactLightbox is open and
+            // restores it on × close when lightboxOrigin === 'chat'.
             onOpenArtifact(artifactId);
           }
         : undefined,
@@ -1741,7 +2339,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
   const safeMessages = messages ?? [];
 
   // Launcher placement: never on top of drawer text, tree controls or map controls.
-  // On phones (<640px), hide the floating launcher while a full-screen drawer/reader is open.
+  // On phones (<640px), hide the floating launcher while a full-screen drawer/reader is open (M-P1-6).
   const drawerOpen = !compactBottom && (rightDrawerOpen || Boolean(activePersonId));
   const launcherPosition = compactBottom
     ? 'max-sm:hidden right-3 bottom-4 sm:right-5 sm:bottom-5'
@@ -1768,9 +2366,14 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label={`${archivistName} — ${archivistRole}`}
-          className={`fixed z-[60] flex overflow-hidden bg-[#FAF9F5] text-[#1C1A17] transition-all duration-200 ${
+          style={
+            visibleArea
+              ? { top: visibleArea.top, height: visibleArea.height, bottom: 'auto' }
+              : undefined
+          }
+          className={`fixed z-[60] flex overflow-hidden bg-[#FAF9F5] text-[#1C1A17] sm:transition-all sm:duration-200 ${
             expanded
-              ? 'inset-0 sm:inset-4 sm:rounded-3xl sm:border sm:border-[#DFD9CE] sm:shadow-[0_28px_80px_rgba(20,18,15,0.28)]'
+              ? 'inset-0 h-[100dvh] sm:h-auto sm:inset-4 sm:rounded-3xl sm:border sm:border-[#DFD9CE] sm:shadow-[0_28px_80px_rgba(20,18,15,0.28)]'
               : 'inset-0 h-[100dvh] sm:inset-auto sm:bottom-5 sm:right-5 sm:w-[min(900px,calc(100vw-40px))] sm:h-[min(760px,calc(100dvh-56px))] sm:rounded-3xl sm:border sm:border-[#DFD9CE] sm:shadow-[0_24px_70px_rgba(20,18,15,0.24)]'
           }`}
         >
@@ -1791,7 +2394,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
           />
 
           {/* Main Right Column */}
-          <div className="flex-1 flex flex-col min-w-0 h-full bg-[#FAF9F5]">
+          <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden bg-[#FAF9F5]">
             {/* Calm Editorial Header */}
             <header className="h-14 flex items-center justify-between gap-2 px-3.5 sm:px-5 bg-[#FAF9F5] border-b border-[#EAE6DC] shrink-0">
               <div className="flex items-center gap-2 min-w-0">
@@ -1869,7 +2472,11 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                 <button
                   type="button"
                   onClick={toggleVoiceConversation}
-                  title={lang === 'nl' ? `Spraakgesprek met ${archivistName}` : `Voice conversation with ${archivistName}`}
+                  title={
+                    lang === 'nl'
+                      ? `Spraakgesprek met ${archivistName}`
+                      : `Voice conversation with ${archivistName}`
+                  }
                   aria-label={lang === 'nl' ? 'Spraakgesprek' : 'Voice mode'}
                   className={`h-10 w-10 sm:h-auto sm:w-auto sm:p-2 flex items-center justify-center rounded-xl transition-colors ${
                     panelView === 'voice'
@@ -1928,6 +2535,8 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
             {panelView === 'voice' ? (
               <VoiceModeView
                 lang={lang}
+                archivistName={archivistName}
+                archivistAvatar={archivistAvatar}
                 phase={realtimeVoice.phase}
                 micMuted={realtimeVoice.micMuted}
                 speakerMuted={realtimeVoice.speakerMuted}
@@ -1953,7 +2562,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                 <div
                   ref={scrollRef}
                   onScroll={handleMessagesScroll}
-                  className="flex-1 overflow-y-auto px-4 sm:px-6 py-5"
+                  className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-5"
                 >
                   <div className="max-w-[680px] mx-auto">
                     {safeMessages.length === 0 ? (
@@ -1992,27 +2601,6 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                             );
                           })}
                         </div>
-
-                        {/* Quick discovery pill for sharing corrections, memories, or documents */}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setInput(
-                              lang === 'nl'
-                                ? 'Ik wil graag een correctie, herinnering of document doorgeven voor het archief: '
-                                : "I'd like to share a correction, memory, or document for the archive: ",
-                            );
-                            window.setTimeout(() => inputRef.current?.focus(), 40);
-                          }}
-                          className="mt-4 inline-flex max-sm:min-h-10 items-center gap-1.5 px-3.5 py-2 rounded-full bg-[#F3F1EB] hover:bg-[#EAE6DC] border border-[#E3DDD1] text-[12px] font-medium text-[#3A352E] transition-colors"
-                        >
-                          <FilePlus2 className="w-3.5 h-3.5 text-[#1F514C] shrink-0" />
-                          <span>
-                            {lang === 'nl'
-                              ? 'Correctie of document doorgeven'
-                              : 'Share a correction or document'}
-                          </span>
-                        </button>
                       </div>
                     ) : (
                       /* Message Stream */
@@ -2052,6 +2640,8 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                               key={m.id}
                               message={m}
                               lang={lang}
+                              archivistName={archivistName}
+                              archivistAvatar={archivistAvatar}
                               nav={navHandlers}
                               archive={archiveLookup}
                               isSpeaking={speakingMsgId === m.id}
@@ -2078,7 +2668,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                   value={input}
                   onChange={setInput}
                   onSend={() => void sendQuestion(input)}
-                  onStop={() => abortCtrlRef.current?.abort()}
+                  onStop={stopGeneration}
                   loading={loading}
                   lang={lang}
                   archivistName={archivistName}
@@ -2100,6 +2690,7 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
                   onClearAttachmentError={() => setAttachmentError(null)}
                   onPickFiles={(files) => void handlePickFiles(files)}
                   onRemoveAttachment={handleRemoveAttachment}
+                  onSubmitCorrection={startCorrection}
                 />
               </>
             )}
@@ -2107,15 +2698,15 @@ export const ArchivistWidget: React.FC<ArchivistWidgetProps> = ({
         </div>
       )}
 
-      {/* Floating launcher: 44px portrait circle on phones, labelled pill from sm up (always opens a fresh new chat) */}
+      {/* Floating launcher: 44px portrait circle on phones, labelled pill from sm up (opens a fresh chat, or the answer in progress) */}
       {!open && (
         <button
           type="button"
-          onClick={openFreshChat}
+          onClick={openFromLauncher}
           aria-expanded={open}
           aria-label={lang === 'nl' ? `Vraag ${archivistName}` : `Ask ${archivistName}`}
           title={lang === 'nl' ? `Vraag ${archivistName}` : `Ask ${archivistName}`}
-          className={`fixed z-40 ${launcherPosition} group flex h-11 w-11 items-center justify-center gap-2.5 sm:h-auto sm:w-auto sm:min-w-[196px] sm:justify-start sm:pl-1.5 sm:pr-4 sm:py-1.5 rounded-full bg-[#1B1917] text-[#FAF8F3] shadow-[0_10px_28px_rgba(27,25,23,0.34)] hover:bg-[#272421] hover:shadow-[0_14px_34px_rgba(27,25,23,0.42)] active:scale-[0.98] transition-all duration-200 border border-white/10`}
+          className={`fixed z-40 ${launcherPosition} group flex h-11 w-11 items-center justify-center gap-2.5 sm:h-auto sm:w-auto sm:min-w-[150px] sm:justify-start sm:pl-1.5 sm:pr-4 sm:py-1.5 rounded-full bg-[#1B1917] text-[#FAF8F3] shadow-[0_10px_28px_rgba(27,25,23,0.34)] hover:bg-[#272421] hover:shadow-[0_14px_34px_rgba(27,25,23,0.42)] active:scale-[0.98] transition-all duration-200 border border-white/10`}
         >
           <span className="relative flex shrink-0">
             <img

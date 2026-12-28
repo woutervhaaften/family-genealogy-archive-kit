@@ -243,6 +243,77 @@ function isLocalhostHostname(hostname: string): boolean {
   );
 }
 
+let activeRegistration: ServiceWorkerRegistration | undefined;
+let hadControllerAtBoot: boolean | undefined;
+let updateReady = false;
+let appBusy = false;
+const updateListeners = new Set<() => void>();
+const RELOAD_KEY = 'family_archive_sw_reload_at';
+let lastReloadAt: number | undefined;
+
+/** Marks long-running UI work (e.g. a streaming Archivist answer) so an update never reloads mid-task. */
+export function setAppReloadBusy(busy: boolean) {
+  appBusy = busy;
+}
+
+export function isUserBusyForReload(busy = appBusy): boolean {
+  if (busy) return true;
+  if (typeof document === 'undefined') return false;
+  const active = document.activeElement as HTMLElement | null;
+  return Boolean(
+    active?.isContentEditable ||
+      /^(INPUT|TEXTAREA|SELECT)$/.test(active?.tagName ?? '') ||
+      document.querySelector('[role="dialog"][aria-modal="true"], dialog[open]'),
+  );
+}
+
+export function subscribeSwUpdate(listener: () => void) {
+  updateListeners.add(listener);
+  return () => {
+    updateListeners.delete(listener);
+  };
+}
+
+export function getSwUpdateReady() {
+  return updateReady;
+}
+
+/** Reloads into a freshly activated build, at most once per 20 seconds, unless the user is busy. */
+export function applyAppUpdateReload(force = false): boolean {
+  if (typeof window === 'undefined' || (!force && isUserBusyForReload())) return false;
+  const now = Date.now();
+  if (!force && lastReloadAt !== undefined && now - lastReloadAt < 20_000) return false;
+  try {
+    const stored = window.sessionStorage.getItem(RELOAD_KEY);
+    if (!force && stored && now - Number(stored) < 20_000) return false;
+    window.sessionStorage.setItem(RELOAD_KEY, String(now));
+  } catch {
+    // If we can't guard across page loads, only allow an explicit refresh.
+    if (!force) return false;
+  }
+  lastReloadAt = now;
+  window.location.reload();
+  return true;
+}
+
+function onControllerChange() {
+  // Don't discard a draft if a second build arrives while a refresh is pending.
+  if (!window.navigator.serviceWorker.controller || updateReady || applyAppUpdateReload()) return;
+  updateReady = true;
+  updateListeners.forEach((listener) => listener());
+}
+
+/** Asks the browser to check for a newer service worker (called on resume / visibility change). */
+export async function checkForAppUpdate(): Promise<void> {
+  if (typeof window === 'undefined' || !window.navigator.serviceWorker) return;
+  try {
+    const registration = activeRegistration ?? (await window.navigator.serviceWorker.getRegistration());
+    await registration?.update();
+  } catch {
+    /* Offline or SW unavailable: retry on the next resume. */
+  }
+}
+
 /**
  * Registers the security-safe Service Worker (/sw.js) in production HTTPS origins only.
  * Skipped on localhost/dev so Vite HMR and local previews never hit stale caches.
@@ -255,11 +326,18 @@ export async function registerServiceWorker(): Promise<ServiceWorkerRegistration
   if (!window.isSecureContext) return null;
   if (isLocalhostHostname(window.location.hostname)) return null;
 
+  const workers = window.navigator.serviceWorker;
+  if (hadControllerAtBoot === undefined) {
+    hadControllerAtBoot = Boolean(workers.controller);
+    // Only an already-controlled page reloads on a new build; a first install stays put.
+    if (hadControllerAtBoot) workers.addEventListener('controllerchange', onControllerChange);
+  }
   try {
-    const registration = await window.navigator.serviceWorker.register('/sw.js', {
+    const registration = await workers.register('/sw.js', {
       scope: '/',
       updateViaCache: 'none',
     });
+    activeRegistration = registration;
     return registration;
   } catch {
     return null;

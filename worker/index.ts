@@ -1922,9 +1922,9 @@ async function handleAdmin(env: Env, req: Request, url: URL): Promise<Response> 
 // Main Worker Entrypoint
 // ---------------------------------------------------------------------------
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     try {
-      const response = await handleRequest(request, env);
+      const response = await handleRequest(request, env, ctx);
       if (response.status !== 101 && response.headers.has('X-Robots-Tag')) {
         response.headers.set('X-Content-Type-Options', 'nosniff');
         if (!response.headers.has('Referrer-Policy')) response.headers.set('Referrer-Policy', 'no-referrer');
@@ -1986,7 +1986,7 @@ function archiveResponse(json: string | null, etag: string | null, version: stri
   });
 }
 
-async function handleRequest(request: Request, env: Env): Promise<Response> {
+async function handleRequest(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
   const { pathname } = url;
 
@@ -2507,37 +2507,153 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     }
   }
 
-  if (pathname.startsWith('/api/archivist/conversations/')) {
-    const convId = decodeURIComponent(pathname.slice('/api/archivist/conversations/'.length)).trim();
+  // Chat history is shared by the streaming run, autosaves and session polling.
+  type Message = Record<string, unknown> & {
+    id?: string; role?: string; text?: string; blocks?: import('./chatTypes').ChatBlock[];
+    status?: string; runId?: string | null; createdAt?: string; updatedAt?: string;
+  };
+  type Conversation = {
+    id: string; title: string; messages_json: string; message_count: number;
+    preview: string; updated_at: string; created_at: string;
+  };
+  const owner = auth.member.email;
+  const notFound = () => jsonResponse({ error: 'Not found' }, 404);
+  const loadConversation = (id: string) => env.DB.prepare(
+    'SELECT id, title, messages_json, message_count, preview, updated_at, created_at FROM archivist_conversations WHERE id = ? AND user_email = ?',
+  ).bind(id, owner).first<Conversation>();
+  const parseMessages = (raw: string): Message[] => {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) throw new Error('Invalid conversation history');
+    return parsed.filter(m => m && typeof m === 'object');
+  };
+
+  // Compare the exact snapshot, not a millisecond timestamp. Retry on races with
+  // PUT, another turn, or a progress write; never recreate a deleted run.
+  const saveConversation = async (
+    id: string,
+    change: (messages: Message[]) => Message[] | null,
+    options?: { initialTitle: string; rename?: boolean },
+  ) => {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const row = await loadConversation(id);
+      if (!row) {
+        if (!options) return null;
+        const existing = await env.DB.prepare('SELECT user_email FROM archivist_conversations WHERE id = ?')
+          .bind(id).first<{ user_email: string }>();
+        if (existing && existing.user_email !== owner) return null;
+        if (existing) continue;
+      }
+      const messages = change(row ? parseMessages(row.messages_json) : []);
+      if (!messages) return null;
+      const raw = JSON.stringify(messages);
+      const last = messages[messages.length - 1];
+      const text = last?.text || (Array.isArray(last?.blocks)
+        ? last.blocks.filter(b => b?.type === 'text').map(b => b.text).join(' ') : '');
+      const preview = String(text || (last?.status === 'running' && messages.at(-2)?.text) || '')
+        .replace(/\[\[[^\]]+\]\]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+      const now = new Date().toISOString();
+      const result = row
+        ? await env.DB.prepare(
+            `UPDATE archivist_conversations SET title = COALESCE(?, title), messages_json = ?, message_count = ?, preview = ?, updated_at = ?
+             WHERE id = ? AND user_email = ? AND messages_json = ?`,
+          ).bind(options?.rename ? options.initialTitle : null, raw, messages.length, preview, now, id, owner, row.messages_json).run()
+        : await env.DB.prepare(
+            `INSERT INTO archivist_conversations (id, user_email, title, messages_json, message_count, preview, updated_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`,
+          ).bind(id, owner, options!.initialTitle, raw, messages.length, preview, now, now).run();
+      if (result.meta.changes) return now;
+    }
+    throw new Error('Concurrent conversation updates');
+  };
+
+  const STALE_RUN_TIMEOUT_MS = 50_000;
+  const RUN_HEARTBEAT_INTERVAL_MS = 10_000;
+  const STALE_RUN_ERROR =
+    'Het antwoord werd onderbroken voordat het klaar was. Probeer het gerust opnieuw.';
+
+  const isStaleRunningMessage = (m: Message, fallbackUpdatedAt: string, nowMs: number): boolean => {
+    if (m.role !== 'assistant' || m.status !== 'running') return false;
+    const ts = Date.parse(String(m.updatedAt || m.createdAt || fallbackUpdatedAt || ''));
+    return !Number.isFinite(ts) || nowMs - ts > STALE_RUN_TIMEOUT_MS;
+  };
+
+  const expireStaleRunsInList = (messages: Message[], fallbackUpdatedAt: string, nowMs: number): boolean => {
+    let changed = false;
+    const nowIso = new Date(nowMs).toISOString();
+    for (const m of messages) {
+      if (isStaleRunningMessage(m, fallbackUpdatedAt, nowMs)) {
+        m.status = 'error';
+        m.streaming = false;
+        m.error = true;
+        if (!String(m.text || '').trim()) m.text = STALE_RUN_ERROR;
+        m.updatedAt = nowIso;
+        changed = true;
+      }
+    }
+    return changed;
+  };
+
+  const loadConversationWithStaleExpiry = async (convId: string): Promise<{ row: Conversation; messages: Message[] } | null> => {
+    const row = await loadConversation(convId);
+    if (!row) return null;
+    const messages = parseMessages(row.messages_json);
+    const nowMs = Date.now();
+    if (messages.some(m => isStaleRunningMessage(m, row.updated_at, nowMs))) {
+      try {
+        const updatedAt = await saveConversation(convId, stored => {
+          const mutated = expireStaleRunsInList(stored, row.updated_at, Date.now());
+          return mutated ? stored : null;
+        });
+        if (updatedAt) {
+          const fresh = await loadConversation(convId);
+          if (fresh) {
+            return { row: fresh, messages: parseMessages(fresh.messages_json) };
+          }
+        }
+      } catch (err) {
+        console.warn('Stale chat run expiry CAS failed:', err);
+        expireStaleRunsInList(messages, row.updated_at, nowMs);
+      }
+    }
+    return { row, messages };
+  };
+
+  const sessionPath = pathname.match(/^\/api\/archivist\/(conversations|sessions)\/([^/]+)(\/status)?$/);
+  if (sessionPath) {
+    const convId = sessionPath[2];
+    const statusOnly = Boolean(sessionPath[3]);
+    if ((statusOnly || sessionPath[1] === 'sessions') && request.method !== 'GET') {
+      return jsonResponse({ error: 'Method not allowed' }, 405);
+    }
     if (!convId || convId.length > 80 || !/^[a-zA-Z0-9_-]+$/.test(convId)) {
       return jsonResponse({ error: 'Invalid conversation id' }, 400);
     }
     if (request.method === 'GET') {
       try {
-        const row = await env.DB.prepare(
-          'SELECT id, title, messages_json, message_count, preview, updated_at, created_at FROM archivist_conversations WHERE id = ? AND user_email = ?',
-        )
-          .bind(convId, auth.member.email)
-          .first<{
-            id: string;
-            title: string;
-            messages_json: string;
-            message_count: number;
-            preview: string;
-            updated_at: string;
-            created_at: string;
-          }>();
-        if (!row) return jsonResponse({ error: 'Not found' }, 404);
-        let messages: unknown[] = [];
-        try {
-          messages = JSON.parse(row.messages_json);
-        } catch {
-          messages = [];
+        const loaded = await loadConversationWithStaleExpiry(convId);
+        if (!loaded) return notFound();
+        const { row } = loaded;
+        const messages = loaded.messages.map(m => ({
+          ...m,
+          status: m.status === 'running' || m.status === 'error' || m.status === 'completed'
+            ? m.status : m.error ? 'error' : 'completed',
+          runId: m.runId || null,
+        }));
+        let activeRun = null;
+        let latestRun = null;
+        for (const m of messages) {
+          if (m.role !== 'assistant') continue;
+          const run = { runId: m.runId, messageId: m.id, status: m.status, updatedAt: m.updatedAt || m.createdAt || row.updated_at };
+          if (m.runId) latestRun = run;
+          if (m.status === 'running') activeRun = run;
         }
+        if (statusOnly) return jsonResponse({
+          id: row.id, activeRun, lastMessageStatus: messages.at(-1)?.status ?? null, updated_at: row.updated_at,
+        });
         return jsonResponse({
           id: row.id,
           title: row.title,
-          messages,
+          messages, activeRun, latestRun,
           message_count: row.message_count,
           preview: row.preview,
           updated_at: row.updated_at,
@@ -2555,39 +2671,44 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         messages?: unknown[];
       };
       const title = String(body.title || 'Gesprek met de archivaris').trim().slice(0, 120) || 'Gesprek met de archivaris';
-      const messages = Array.isArray(body.messages) ? body.messages.slice(-60) : [];
-      const messagesJson = JSON.stringify(messages);
-      if (messagesJson.length > 512_000) {
-        return jsonResponse({ error: 'Conversation too large' }, 413);
-      }
-      const lastMsg = messages.length > 0 ? (messages[messages.length - 1] as { text?: string; blocks?: Array<{ type?: string; text?: string }> }) : null;
-      const rawPreview =
-        lastMsg?.text ||
-        (Array.isArray(lastMsg?.blocks)
-          ? lastMsg.blocks
-              .filter((b) => b?.type === 'text' && typeof b.text === 'string')
-              .map((b) => b.text)
-              .join(' ')
-          : '');
-      const preview = String(rawPreview || '').replace(/\[\[[^\]]+\]\]/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
-      const now = new Date().toISOString();
+      const incoming = Array.isArray(body.messages) ? body.messages.slice(-60) as Message[] : [];
+      if (JSON.stringify(incoming).length > 512_000) return jsonResponse({ error: 'Conversation too large' }, 413);
       try {
-        const saveRes = await env.DB.prepare(
-          `INSERT INTO archivist_conversations (id, user_email, title, messages_json, message_count, preview, updated_at, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET
-             title = excluded.title,
-             messages_json = excluded.messages_json,
-             message_count = excluded.message_count,
-             preview = excluded.preview,
-             updated_at = excluded.updated_at
-           WHERE archivist_conversations.user_email = excluded.user_email`,
-        )
-          .bind(convId, auth.member.email, title, messagesJson, messages.length, preview, now, now)
-          .run();
-        if ((saveRes.meta?.changes ?? 0) === 0) {
-          return jsonResponse({ error: 'Forbidden' }, 403);
-        }
+        const now = await saveConversation(convId, stored => {
+          expireStaleRunsInList(stored, '', Date.now());
+          const messages = incoming.filter(m => m && typeof m === 'object');
+          // Legacy widgets generate their own user/assistant ids and omit runId.
+          // Match those turns by the preceding question, in conversation order.
+          let cursor = 0;
+          for (const [i, saved] of stored.entries()) {
+            if (saved.role !== 'assistant' || !saved.runId) continue;
+            const question = stored[i - 1]?.role === 'user' ? stored[i - 1] : null;
+            let index = messages.findIndex(m => m.role === 'assistant' &&
+              ((saved.id && m.id === saved.id) || m.runId === saved.runId));
+            if (index < 0 && question) {
+              const user = messages.findIndex((m, j) => j >= cursor && m.role === 'user' &&
+                ((question.id && m.id === question.id) || String(m.text ?? '').trim().slice(0, 1200) === question.text));
+              if (user >= 0) {
+                index = user + 1;
+                const next = messages[index];
+                if (next?.role !== 'assistant' || next.runId) messages.splice(index, 0, saved);
+              }
+            }
+            if (index < 0) {
+              // Restore an omitted pair at the question's position, not between
+              // the following question and its answer.
+              index = Math.min(question ? i - 1 : i, messages.length);
+              if (question) messages.splice(index++, 0, question);
+              messages.splice(index, 0, saved);
+            } else {
+              if (question && messages[index - 1]?.role !== 'user') messages.splice(index++, 0, question);
+              messages[index] = saved;
+            }
+            cursor = index + 1;
+          }
+          return messages;
+        }, { initialTitle: title, rename: Boolean(body.title) });
+        if (!now) return notFound();
         return jsonResponse({ ok: true, id: convId, updated_at: now });
       } catch (err) {
         console.error('/api/archivist/conversations save error:', err);
@@ -2618,9 +2739,10 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     if (request.method === 'DELETE') {
       if (!isSameOriginMutation(request, url)) return jsonResponse({ error: 'Forbidden' }, 403);
       try {
-        await env.DB.prepare('DELETE FROM archivist_conversations WHERE id = ? AND user_email = ?')
+        const deleted = await env.DB.prepare('DELETE FROM archivist_conversations WHERE id = ? AND user_email = ?')
           .bind(convId, auth.member.email)
           .run();
+        if (!deleted.meta.changes) return notFound();
         return jsonResponse({ ok: true });
       } catch (err) {
         console.error('/api/archivist/conversations delete error:', err);
@@ -2729,29 +2851,64 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         : `archivist_${Date.now().toString(36)}_${randomB64Url(4)}`;
     const messageId = `msg_${Date.now().toString(36)}_${randomB64Url(4)}`;
 
-    await logActivity(env.DB, {
-      userEmail: auth.member.email,
-      userName: auth.member.name,
-      userRole: auth.member.role,
-      eventType: voiceMode ? 'archivist_voice' : 'archivist_chat',
-      targetType: body.activePersonId ? 'person' : 'chat',
-      targetId: body.activePersonId || conversationId,
-      targetLabel: question.slice(0, 140),
-      metadata: {
-        question: question.slice(0, 220),
-        model: body.model || 'default',
-        reasoningEffort: body.reasoningEffort || 'default',
-        attachmentCount: Array.isArray(body.attachments) ? body.attachments.length : 0,
-      },
-      country: request.headers.get('cf-ipcountry') ?? '',
-      userAgent: request.headers.get('user-agent') ?? '',
+    const runId = `run_${Date.now().toString(36)}_${randomB64Url(4)}`;
+    const userMessageId = `msg_${Date.now().toString(36)}_${randomB64Url(4)}`;
+    const now = new Date().toISOString();
+    try {
+      const started = await saveConversation(conversationId, messages => {
+        const last = messages.at(-1);
+        if (last?.role !== 'user' || last.text !== question) {
+          messages.push({ id: userMessageId, role: 'user', text: question, createdAt: now, attachments: body.attachments });
+        }
+        messages.push({
+          id: messageId, role: 'assistant', text: '', blocks: [], status: 'running',
+          runId, streaming: true, updatedAt: now, createdAt: now,
+        });
+        return messages;
+      }, { initialTitle: question.replace(/\s+/g, ' ').slice(0, 120) });
+      if (!started) return notFound();
+    } catch (err) {
+      console.error('Could not start chat run:', err);
+      return jsonResponse({ error: 'Could not save conversation' }, 500);
+    }
+
+    const updateRun = (patch: Message) => saveConversation(conversationId, messages => {
+      const target = messages.find(m => m.id === messageId && m.runId === runId && m.status === 'running');
+      if (!target) return null;
+      Object.assign(target, patch, { updatedAt: new Date().toISOString() });
+      return messages;
     });
+    // Queue snapshots off the tool path. Drain the queue before the terminal
+    // write, so even slow progress saves can never rewind the final answer.
+    let progress = Promise.resolve();
+    const onProgress = (blocks: import('./chatTypes').ChatBlock[]) => {
+      progress = progress.then(async () => { await updateRun({ blocks }); })
+        .catch(err => console.warn('Chat progress save failed:', err));
+    };
+    type Emit = (eventName: string, data: Record<string, unknown>) => Promise<void>;
+    const runEngine = async (emit: Emit) => {
+      await logActivity(env.DB, {
+        userEmail: auth.member.email,
+        userName: auth.member.name,
+        userRole: auth.member.role,
+        eventType: voiceMode ? 'archivist_voice' : 'archivist_chat',
+        targetType: body.activePersonId ? 'person' : 'chat',
+        targetId: body.activePersonId || conversationId,
+        targetLabel: question.slice(0, 140),
+        metadata: {
+          question: question.slice(0, 220),
+          model: body.model || 'default',
+          reasoningEffort: body.reasoningEffort || 'default',
+          attachmentCount: Array.isArray(body.attachments) ? body.attachments.length : 0,
+        },
+        country: request.headers.get('cf-ipcountry') ?? '',
+        userAgent: request.headers.get('user-agent') ?? '',
+      });
 
-    // Strictly load the D1 archive scoped to the signed-in viewer's allowedTrees ONCE before any tool runs
-    const { dataset: filtered } = await loadArchiveDataset();
+      // Strictly load the D1 archive scoped to the signed-in viewer's allowedTrees ONCE before any tool runs
+      const { dataset: filtered } = await loadArchiveDataset();
 
-    const runEngine = (emit: (eventName: string, data: Record<string, unknown>) => Promise<void>) =>
-      runAgenticChat({
+      return runAgenticChat({
         env,
         origin: url.origin,
         viewer: {
@@ -2770,45 +2927,81 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
         conversationId,
         messageId,
         emit,
+        onProgress,
       });
+    };
+
+    const runInfo = { conversationId, messageId, runId };
+    const execute = async (emit: Emit) => {
+      let error = reqLang === 'nl'
+        ? 'De archivaris kon even geen volledig antwoord genereren. Probeer het zo opnieuw.'
+        : 'Archivist could not complete the answer right now. Please try again.';
+      const heartbeat = setInterval(() => {
+        progress = progress
+          .then(async () => {
+            await updateRun({});
+          })
+          .catch(err => console.warn('Chat heartbeat save failed:', err));
+      }, RUN_HEARTBEAT_INTERVAL_MS);
+      try {
+        const result = await runEngine(emit);
+        clearInterval(heartbeat);
+        await progress;
+        if (result.providerLabel && result.reply) {
+          const saved = await updateRun({
+            status: 'completed', streaming: false, error: false, text: result.reply,
+            blocks: result.blocks, citations: result.citations, sources: result.sources,
+            people: result.people, artifacts: result.artifacts, providerLabel: result.providerLabel,
+          });
+          if (!saved) throw new Error('Chat run no longer exists');
+          const done = { ...result, runId, status: 'completed' };
+          await emit('done', done);
+          return done;
+        }
+      } catch (err) {
+        console.error('/api/archivist/chat run failed:', err);
+        error = reqLang === 'nl' ? 'Er ging iets mis bij het doorzoeken van het archief.'
+          : 'Something went wrong while searching the archive.';
+      } finally {
+        clearInterval(heartbeat);
+      }
+      await progress;
+      try {
+        await updateRun({ status: 'error', streaming: false, error: true, text: error });
+      } catch (err) {
+        console.error('Could not save failed chat run:', err);
+      }
+      const failed = { ...runInfo, status: 'error', error };
+      await emit('error', failed);
+      return failed;
+    };
 
     if (wantStream) {
       const { readable, writable } = new TransformStream();
       const writer = writable.getWriter();
       const sseEnc = new TextEncoder();
-      const sendSse = async (eventName: string, data: Record<string, unknown>) => {
+      let clientDisconnected = false;
+      const disconnect = () => { clientDisconnected = true; };
+      writer.closed.catch(disconnect);
+      const sendSse: Emit = async (eventName, data) => {
+        if (clientDisconnected) return;
         try {
-          await writer.write(sseEnc.encode(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`));
+          // The writer serializes events. A backgrounded (not yet cancelled)
+          // reader must not apply backpressure to the engine or D1 saves.
+          void writer.write(sseEnc.encode(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`)).catch(disconnect);
         } catch {
-          // client closed stream
+          disconnect();
         }
       };
-
-      (async () => {
+      const backgroundPromise = (async () => {
         try {
-          const result = await runEngine(sendSse);
-          if (!result.providerLabel || !result.reply) {
-            await sendSse('error', {
-              error:
-                reqLang === 'nl'
-                  ? 'De archivaris kon even geen volledig antwoord genereren. Probeer het zo opnieuw.'
-                  : 'Archivist could not complete the answer right now. Please try again.',
-            });
-          } else {
-            await sendSse('done', result as unknown as Record<string, unknown>);
-          }
-        } catch (err) {
-          console.error('/api/archivist/chat stream error:', err);
-          await sendSse('error', {
-            error:
-              reqLang === 'nl'
-                ? 'Er ging iets mis bij het doorzoeken van het archief.'
-                : 'Something went wrong while searching the archive.',
-          });
+          await sendSse('run_started', { ...runInfo, status: 'running', updatedAt: now });
+          await execute(sendSse);
         } finally {
-          await writer.close().catch(() => {});
+          if (!clientDisconnected) await writer.close().catch(disconnect);
         }
       })();
+      ctx?.waitUntil(backgroundPromise);
 
       return new Response(readable, {
         status: 200,
@@ -2820,19 +3013,8 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
       });
     }
 
-    const result = await runEngine(async () => {});
-    if (!result.providerLabel || !result.reply) {
-      return jsonResponse(
-        {
-          error:
-            reqLang === 'nl'
-              ? 'De archivaris heeft nog geen actieve AI-sleutel of kon even geen volledig antwoord genereren.'
-              : 'Archivist has no active AI key or could not complete the answer right now.',
-        },
-        503,
-      );
-    }
-    return jsonResponse(result);
+    const result = await execute(async () => {});
+    return jsonResponse(result, result.status === 'completed' ? 200 : 503);
   }
 
   // 9. Fail-closed D1 tree-scope check on private branch assets (/documents/*, /portraits/*, /photos/*, /artifacts/*, /places/*, /sources/*, /audio/*)

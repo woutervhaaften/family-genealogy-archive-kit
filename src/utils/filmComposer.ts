@@ -859,13 +859,22 @@ export function composePersonFilm(
   const children = resolve(person.childrenIds, peopleById).sort(byBirth);
   const sources = getLinkedSources(person, sourcesById);
 
-  const events: LifeEvent[] = uniqueBy(
+  const rawEvents: LifeEvent[] = uniqueBy(
     [
       ...((person.events ?? []) as (LifeEvent | string)[]).filter((e): e is LifeEvent => typeof e === 'object'),
       ...archive.events.filter((e) => e.personIds?.includes(person.id)),
     ],
     (e) => e.id
   ).sort((a, b) => (a.year ?? 9999) - (b.year ?? 9999));
+
+  // Deduplicate semantically identical events (e.g. duplicate Birth/Death/Marriage rows with different IDs)
+  const events: LifeEvent[] = uniqueBy(rawEvents, (e) => {
+    if (e.year && (e.type === 'Birth' || e.type === 'Death' || e.type === 'Marriage')) {
+      const pids = [...(e.personIds ?? [person.id])].sort().join(',');
+      return `${e.type}|${e.year}|${pids}`;
+    }
+    return e.id;
+  });
   const stories = archive.stories.filter((s) => s.linkedPersonIds?.includes(person.id));
   const artifacts = uniqueBy(
     [
@@ -874,10 +883,23 @@ export function composePersonFilm(
     ].filter((a): a is Artifact => !!a?.imageUrl),
     (a) => a.id
   );
-  const linkedPlaces = archive.places.filter((pl) => pl.personIds.includes(person.id));
+  const rawLinkedPlaces = archive.places.filter((pl) => pl.personIds.includes(person.id));
+  const personPlaceHaystack = normalise(
+    [person.birthPlace, person.deathPlace, person.bioNl, person.bioEn, person.bio, ...events.map((e) => e.place)]
+      .filter(Boolean)
+      .join(' ')
+  );
+  // Privacy-filtered places: for living people, exclude uncorroborated undated place links
+  // uniformly across maps, galleries, and scene backgrounds.
+  const safeLinkedPlaces = person.isLiving
+    ? rawLinkedPlaces.filter((pl) => {
+        const keys = [pl.name, pl.nameNl, pl.nameEn].filter((n): n is string => !!n).flatMap(placeKeys);
+        return keys.some((k) => personPlaceHaystack.includes(k));
+      })
+    : rawLinkedPlaces;
   const birthPlace = findPlace(person.birthPlace, archive.places);
   const deathPlace = findPlace(person.deathPlace, archive.places);
-  const homePlace = [birthPlace, ...linkedPlaces, deathPlace].find((p) => p?.heroImageUrl);
+  const homePlace = [birthPlace, ...safeLinkedPlaces, deathPlace].find((p) => p?.heroImageUrl);
 
   const birthWhere = localPlace(person.birthPlace, archive.places, lang);
   const deathWhere = localPlace(person.deathPlace, archive.places, lang);
@@ -977,29 +999,33 @@ export function composePersonFilm(
     label: clip(label, 90),
     imageUrl: pl.heroImageUrl,
   });
-  const dated: { at: number; stop: FilmMapStop }[] = [];
-  if (birthPlace) dated.push({ at: person.birthYear ?? -1, stop: stopFrom(birthPlace, person.birthYear ? String(person.birthYear) : undefined, t('Geboorteplaats', 'Place of birth')) });
+  const dated: { at: number; key: string; stop: FilmMapStop }[] = [];
+  if (birthPlace) dated.push({ at: person.birthYear ?? -1, key: birthPlace.id, stop: stopFrom(birthPlace, person.birthYear ? String(person.birthYear) : undefined, t('Geboorteplaats', 'Place of birth')) });
   for (const e of events) {
     if (isOwnBirthOrDeath(e) || typeof e.lat !== 'number' || typeof e.lng !== 'number') continue;
     const pl = findPlace(e.place, archive.places);
+    const stop: FilmMapStop = {
+      name: clip(localPlace(e.place, archive.places, lang), 40),
+      lat: e.lat,
+      lng: e.lng,
+      year: e.year ? String(e.year) : undefined,
+      label: clip(eventLabel(e), 90),
+      imageUrl: pl?.heroImageUrl,
+    };
     dated.push({
       at: e.year ?? 5000,
-      stop: {
-        name: clip(localPlace(e.place, archive.places, lang), 40),
-        lat: e.lat,
-        lng: e.lng,
-        year: e.year ? String(e.year) : undefined,
-        label: clip(eventLabel(e), 90),
-        imageUrl: pl?.heroImageUrl,
-      },
+      key: pl?.id ?? `${normalise(stop.name)}|${e.lat.toFixed(2)}/${e.lng.toFixed(2)}`,
+      stop,
     });
   }
-  for (const pl of linkedPlaces) dated.push({ at: 6000, stop: stopFrom(pl, undefined, t('Plaats in het dossier', 'Place in the record')) });
-  if (deathPlace) dated.push({ at: 7000, stop: stopFrom(deathPlace, person.deathYear ? String(person.deathYear) : undefined, t('Plaats van overlijden', 'Place of death')) });
+  for (const pl of safeLinkedPlaces) {
+    dated.push({ at: 6000, key: pl.id, stop: stopFrom(pl, undefined, t('Plaats in het dossier', 'Place in the record')) });
+  }
+  if (deathPlace) dated.push({ at: 7000, key: deathPlace.id, stop: stopFrom(deathPlace, person.deathYear ? String(person.deathYear) : undefined, t('Plaats van overlijden', 'Place of death')) });
   let stops = uniqueBy(
-    dated.sort((a, b) => a.at - b.at).map((d) => d.stop).filter((s) => s.name),
-    (s) => `${s.lat.toFixed(1)}/${s.lng.toFixed(1)}`
-  );
+    dated.sort((a, b) => a.at - b.at).filter((d) => d.stop.name),
+    (d) => d.key
+  ).map((d) => d.stop);
   if (stops.length > 5) stops = [...stops.slice(0, 4), stops[stops.length - 1]];
   let mapHeadline = t('Een leven op de kaart', 'A life on the map');
   let mapLine =
@@ -1056,11 +1082,31 @@ export function composePersonFilm(
     if (year && label) own.push({ year, yearLabel: String(year), label: clip(label, 62) });
   };
   addYear(person.birthYear, birthWhere ? t(`Geboren in ${birthWhere}`, `Born in ${birthWhere}`) : t('Geboren', 'Born'));
+  const coveredChildBirthIds = new Set<string>();
   for (const e of events) {
     if (own.length >= 5) break;
-    if (!isOwnBirthOrDeath(e)) addYear(e.year, eventLabel(e));
+    if (isOwnBirthOrDeath(e)) continue;
+    const lbl = eventLabel(e);
+    addYear(e.year, lbl);
+    // Track children whose birth is already represented by an event so we never synthesize a duplicate.
+    const normLbl = normalise(lbl);
+    for (const c of children) {
+      if (
+        e.year &&
+        c.birthYear &&
+        e.year === c.birthYear &&
+        (e.personIds?.includes(c.id) || normLbl.includes(normalise(c.firstName.split(' ')[0])))
+      ) {
+        coveredChildBirthIds.add(c.id);
+      }
+    }
   }
-  if (own.length < 4) for (const c of children.slice(0, 2)) addYear(c.birthYear, t(`Geboorte van ${personName(c)}`, `Birth of ${personName(c)}`));
+  if (own.length < 4) {
+    for (const c of children.slice(0, 2)) {
+      if (coveredChildBirthIds.has(c.id)) continue;
+      addYear(c.birthYear, t(`Geboorte van ${personName(c)}`, `Birth of ${personName(c)}`));
+    }
+  }
   addYear(person.deathYear, deathWhere ? t(`Overleden in ${deathWhere}`, `Died in ${deathWhere}`) : t('Overleden', 'Died'));
   if (own.length === 0)
     for (const p of [...parents, ...partners, ...grandparents]) addYear(p.birthYear, t(`Geboorte van ${personName(p)}`, `Birth of ${personName(p)}`));
@@ -1069,7 +1115,17 @@ export function composePersonFilm(
   if (!ownDates)
     for (const s of archive.stories.filter((x) => x.branch === person.branch).sort((a, b) => a.year - b.year).slice(0, 3))
       addYear(s.year, storyTitle(s, lang));
-  const milestones = uniqueBy(own, (m) => `${m.year}${m.label}`).sort((a, b) => a.year - b.year);
+  const milestoneDedupKey = (m: FilmMilestone) => {
+    const core = normalise(m.label ?? '')
+      .replace(/\b(geboorte|geboren|birth|born)\b/g, 'birth')
+      .replace(/\b(overleden|overlijden|died|death)\b/g, 'death')
+      .replace(/\b(huwelijk|getrouwd|trouwt|marriage|married)\b/g, 'marriage')
+      .replace(/\b(van|of|de|het|the|zoon|dochter|kind|son|daughter|child|is|in|met|to)\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return `${m.year}|${core}`;
+  };
+  const milestones = uniqueBy(own, milestoneDedupKey).sort((a, b) => a.year - b.year);
   const flags = worldFlags(milestones, lang);
   const timeline: SceneDraft | null = milestones.length
     ? {
@@ -1207,7 +1263,7 @@ export function composePersonFilm(
       ...(person.gallery ?? []).map((g) => ({ imageUrl: g.url, caption: clip(pickLang(lang, g.captionNl, g.captionEn, g.caption), 90) })),
       ...relatives.filter((p) => p.portrait).map((p) => ({ imageUrl: p.portrait!, caption: `${personName(p)}${lifespan(p, lang) ? ` · ${lifespan(p, lang)}` : ''}` })),
       ...artifacts.slice(1).map((a) => ({ imageUrl: a.imageUrl, caption: clip(artifactTitle(a, lang), 90) })),
-      ...uniqueBy([birthPlace, ...linkedPlaces, deathPlace, ...stops.map((s) => findPlace(s.name, archive.places)), ...relatives.map((p) => findPlace(p.birthPlace, archive.places))].filter((p): p is PlaceNode => !!p?.heroImageUrl), (p) => p.id).map((pl) => ({
+      ...uniqueBy([birthPlace, ...safeLinkedPlaces, deathPlace, ...stops.map((s) => findPlace(s.name, archive.places)), ...relatives.map((p) => findPlace(p.birthPlace, archive.places))].filter((p): p is PlaceNode => !!p?.heroImageUrl), (p) => p.id).map((pl) => ({
         imageUrl: pl.heroImageUrl!,
         caption: `${placeName(pl, lang)} · ${placeCaption(pl, lang)}`,
       })),
@@ -1269,7 +1325,7 @@ export function composePersonFilm(
       chapterLabel: t('Levensloop', 'Life'),
       eyebrow: t('Wat het archief vertelt', 'What the archive tells us'),
       headline: shortRole(occupation, 70) || (birthWhere ? t(`Sporen in ${birthWhere}`, `Traces in ${birthWhere}`) : t('Sporen in de akten', 'Traces in the records')),
-      imageUrl: linkedPlaces[1]?.heroImageUrl ?? deathPlace?.heroImageUrl ?? homePlace?.heroImageUrl,
+      imageUrl: safeLinkedPlaces[1]?.heroImageUrl ?? deathPlace?.heroImageUrl ?? homePlace?.heroImageUrl,
       yearStart: person.deathYear ? person.birthYear ?? person.deathYear - 40 : undefined,
       yearEnd: person.deathYear,
       say: [

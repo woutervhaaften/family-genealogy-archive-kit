@@ -42,6 +42,7 @@ import { getBranchStyle, useLanguage } from '../utils/i18n';
 
 const INK = '#1C1A17';
 const TEAL = '#265D5A';
+const HIGHLIGHT = '#1F514C';
 const GOLD_RING = '#C39B5A';
 const SANS = "'Inter', sans-serif";
 const SERIF = "'Newsreader', Georgia, serif";
@@ -61,6 +62,9 @@ interface FanChartViewProps {
   viewMode: 'fan' | 'pedigree' | 'descendants';
   orientation: TreeOrientation;
   selectedPersonId: string | null;
+  highlightedPersonId?: string | null;
+  rightDrawerOpen?: boolean;
+  onBackgroundClick?: () => void;
   onSelectPerson: (personId: string) => void;
   onPlayPersonFilm?: (personId: string) => void;
   /** Re-root the current view without leaving it. */
@@ -69,6 +73,31 @@ interface FanChartViewProps {
   /** Zoom-button clicks; a new object per click. */
   zoomCommand: { factor: number } | null;
   focusTrigger: { personId: string; ts: number } | null;
+}
+
+type TreeNavigation = Pick<FanChartViewProps, 'rootId' | 'viewMode' | 'maxGenerations'> & {
+  pedigreeGenerations: number;
+};
+
+/** Choose the nearest view that contains the target without changing unrelated depth settings. */
+export function planShowInTreeNavigation({
+  targetId, rootId, viewMode, maxGenerations, pedigreeGenerations, peopleById,
+}: TreeNavigation & { targetId: string; peopleById: Map<string, Person> }): TreeNavigation {
+  const current = { rootId, viewMode, maxGenerations, pedigreeGenerations };
+  if (targetId === rootId) return current;
+
+  const paths = findAllAncestralPaths(rootId, targetId, peopleById);
+  if (paths.length) {
+    const minDepth = Math.min(...paths.map((path) => path.length - 1));
+    return viewMode === 'pedigree'
+      ? { ...current, pedigreeGenerations: Math.min(17, Math.max(pedigreeGenerations, minDepth)) }
+      : { ...current, viewMode: 'fan', maxGenerations: Math.min(17, Math.max(maxGenerations, minDepth)) };
+  }
+  const path = findDescendantPath(rootId, targetId, peopleById);
+  if (path.length) {
+    return { ...current, viewMode: 'descendants', maxGenerations: Math.min(17, Math.max(maxGenerations, path.length)) };
+  }
+  return { ...current, rootId: targetId, viewMode: 'pedigree', pedigreeGenerations: Math.max(3, pedigreeGenerations) };
 }
 
 /** Inner and outer radius per generation; outer rings are deep enough for a full radial name. */
@@ -210,6 +239,7 @@ const FanLayer = memo<LayerProps & { nodes: FanNode[]; labelScale: number }>(
               key={node.ahnentafel}
               data-wedge={node.ahnentafel}
               data-person={person.id}
+              data-selected={isSel ? 'true' : undefined}
               className="fan-node cursor-pointer"
               style={{ opacity: dimOthers && !onPath ? 0.38 : 1 }}
               onClick={(e) => {
@@ -225,7 +255,7 @@ const FanLayer = memo<LayerProps & { nodes: FanNode[]; labelScale: number }>(
                 fill={
                   isBridge ? '#EFECE4' : getQuadrantColor(node.quadrant, node.generation, onPath, isSel, person.branch, branches)
                 }
-                stroke={isBridge ? '#A47D5B' : '#F9F8F4'}
+                stroke={isSel ? HIGHLIGHT : isBridge ? '#A47D5B' : '#F9F8F4'}
                 strokeDasharray={isBridge ? '4 2.5' : undefined}
                 strokeWidth={0.9}
               />
@@ -273,7 +303,7 @@ const FanLayer = memo<LayerProps & { nodes: FanNode[]; labelScale: number }>(
                   key={node.ahnentafel}
                   data-lineage={node.person.id}
                   d={d}
-                  stroke={node.person.id === selectedPersonId ? TEAL : INK}
+                  stroke={node.person.id === selectedPersonId ? HIGHLIGHT : INK}
                   strokeWidth={node.person.id === selectedPersonId ? 2.6 : 1.5}
                   vectorEffect="non-scaling-stroke"
                 />
@@ -337,6 +367,7 @@ const RootMedallion: React.FC<
   return (
     <g
       data-person={person.id}
+      data-selected={emphasis === 'selected' ? 'true' : undefined}
       className="cursor-pointer"
       onClick={(e) => {
         e.stopPropagation();
@@ -349,7 +380,7 @@ const RootMedallion: React.FC<
         data-anchor
         r={R}
         fill="#FFFFFF"
-        stroke={emphasis === 'selected' ? TEAL : emphasis === 'path' ? INK : '#E2DDD2'}
+        stroke={emphasis === 'selected' ? HIGHLIGHT : emphasis === 'path' ? INK : '#E2DDD2'}
         strokeWidth={emphasis === 'selected' ? 2.6 : emphasis === 'path' ? 1.8 : 1}
       />
       <SvgAvatar person={person} cx={0} cy={avatarCy} r={avatarR} fontSize={15} />
@@ -669,7 +700,7 @@ const TreeLayer = memo<
 
       const pal = getBranchStyle(p.branch, branches);
       const cardStroke = isSel
-        ? TEAL
+        ? HIGHLIGHT
         : onPath
         ? INK
         : isCoParentOnPath
@@ -1523,6 +1554,31 @@ const FanLegend: React.FC<{ rootId: string; peopleById: Map<string, Person>; dra
 /* View                                                                */
 /* ------------------------------------------------------------------ */
 
+function focusTarget(personId: string, layout: TreeLayoutResult | null, nodes: FanNode[]) {
+  if (layout) {
+    for (const unit of layout.units) {
+      const cell = unit.cells.find((c) => c.person.id === personId);
+      if (cell) return { x: cell.x + layout.cellW / 2, y: cell.y + layout.cellH / 2, k: 0.95 };
+    }
+    return null;
+  }
+  // A collapsed pedigree can show the same ancestor at several depths.
+  const node = nodes.reduce<FanNode | undefined>(
+    (best, n) => n.person.id === personId && (!best || n.generation < best.generation) ? n : best,
+    undefined
+  );
+  if (!node) return null;
+  const ring = RING_RADII[node.generation];
+  const r = node.generation === 0 ? 0 : (ring.inner + ring.outer) / 2;
+  const mid = (node.startAngle + node.endAngle) / 2;
+  const thickness = Math.max(1, r * (node.endAngle - node.startAngle));
+  return {
+    x: Math.sin(mid) * r,
+    y: -Math.cos(mid) * r,
+    k: node.generation === 0 ? 1 : Math.max(0.9, Math.min(3.2, 27 / thickness)),
+  };
+}
+
 export const FanChartView: React.FC<FanChartViewProps> = ({
   rootId,
   peopleById,
@@ -1532,6 +1588,9 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
   viewMode,
   orientation,
   selectedPersonId,
+  highlightedPersonId,
+  rightDrawerOpen,
+  onBackgroundClick,
   onSelectPerson,
   onPlayPersonFilm,
   onViewFrom,
@@ -1548,13 +1607,20 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
 
   const rootPerson = peopleById.get(rootId);
 
-  const fanNodes = useMemo(
-    () => (viewMode === 'fan' ? buildFanNodes(rootId, peopleById, maxGenerations, lang) : []),
-    [viewMode, rootId, peopleById, maxGenerations, lang]
-  );
+  const activeHighlightId = highlightedPersonId ?? selectedPersonId;
   const lineage = useMemo(
-    () => computeLineageIds(rootId, selectedPersonId, peopleById),
-    [rootId, selectedPersonId, peopleById]
+    () => computeLineageIds(rootId, activeHighlightId, peopleById),
+    [rootId, activeHighlightId, peopleById]
+  );
+  // The generation control stops at 17, but the path finder and fan support two deeper rings.
+  const fanDepth = useMemo(() => {
+    if (viewMode !== 'fan' || !activeHighlightId || maxGenerations < 17) return maxGenerations;
+    const paths = findAllAncestralPaths(rootId, activeHighlightId, peopleById);
+    return paths.length ? Math.max(maxGenerations, Math.min(...paths.map((p) => p.length - 1))) : maxGenerations;
+  }, [viewMode, rootId, peopleById, maxGenerations, activeHighlightId]);
+  const fanNodes = useMemo(
+    () => (viewMode === 'fan' ? buildFanNodes(rootId, peopleById, fanDepth, lang) : []),
+    [viewMode, rootId, peopleById, fanDepth, lang]
   );
   // A selected bloodline that runs past the generation limit is revealed in full. It stays
   // revealed until a longer one replaces it, so clicking along the line never moves the camera.
@@ -1575,6 +1641,20 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
     added: string[];
   }>({ all: false, flipped: new Set(), frame: null, added: [] });
   const glide = sides.frame === frame;
+  // Descent is found via parent IDs, but the layout walks children. Supply any missing
+  // reverse links on the highlighted line without mutating the source records.
+  const layoutPeople = useMemo(() => {
+    if (viewMode !== 'descendants' || !activeHighlightId) return peopleById;
+    const path = findDescendantPath(rootId, activeHighlightId, peopleById);
+    let result = peopleById;
+    for (let i = 1; i < path.length; i++) {
+      const parent = result.get(path[i - 1]);
+      if (!parent || parent.childrenIds.includes(path[i])) continue;
+      if (result === peopleById) result = new Map(peopleById);
+      result.set(parent.id, { ...parent, childrenIds: [...parent.childrenIds, path[i]] });
+    }
+    return result;
+  }, [viewMode, activeHighlightId, rootId, peopleById]);
   const treeLayout = useMemo(
     () =>
       viewMode === 'fan'
@@ -1582,7 +1662,7 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
         : buildTreeLayout(
             viewMode,
             rootId,
-            peopleById,
+            layoutPeople,
             maxGenerations,
             orientation,
             revealed?.rootId === rootId ? revealed.ids : undefined,
@@ -1592,7 +1672,7 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
             },
             lang
           ),
-    [viewMode, rootId, peopleById, maxGenerations, orientation, revealed, sides, frame, lang]
+    [viewMode, rootId, layoutPeople, maxGenerations, orientation, revealed, sides, frame, lang]
   );
   const pinTo = (u: TreeUnit) => ({
     unitKey: u.key,
@@ -1634,16 +1714,18 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
   );
   const allSidesShown =
     collateralKeys.size > 0 && [...collateralKeys].every((k) => sides.all !== sides.flipped.has(k));
-  useLayoutEffect(() => {
-    if (!treeLayout || lineage.size === 0) return;
+  const needsReveal = useMemo(() => {
+    if (!treeLayout || !activeHighlightId || !lineage.size || revealed?.ids === lineage) return false;
     const shown = new Set(treeLayout.units.flatMap((u) => u.cells.map((c) => c.person.id)));
+    if ([...lineage].every((id) => shown.has(id))) return false;
     // Only relatives in this view's direction can be revealed.
-    const reachable =
-      viewMode === 'pedigree'
-        ? findAllAncestralPaths(rootId, selectedPersonId!, peopleById).length > 0
-        : findDescendantPath(rootId, selectedPersonId!, peopleById).length > 0;
-    if (reachable && [...lineage].some((id) => !shown.has(id))) setRevealed({ rootId, ids: lineage });
-  }, [treeLayout, lineage, viewMode, rootId, selectedPersonId, peopleById]);
+    return viewMode === 'pedigree'
+      ? findAllAncestralPaths(rootId, activeHighlightId, peopleById).length > 0
+      : findDescendantPath(rootId, activeHighlightId, peopleById).length > 0;
+  }, [treeLayout, activeHighlightId, lineage, revealed, viewMode, rootId, peopleById]);
+  useLayoutEffect(() => {
+    if (needsReveal) setRevealed({ rootId, ids: lineage });
+  }, [needsReveal, rootId, lineage]);
   // Only dim when the highlighted line actually shows up in this view beyond the root itself.
   const dimOthers = useMemo(() => {
     const visible = treeLayout
@@ -1658,7 +1740,8 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
   );
   const [helperDismissedFor, setHelperDismissedFor] = useState<string | null>(null);
   const showHelper =
-    viewMode === 'descendants' && !!rootPerson && descendantCount <= 2 && helperDismissedFor !== rootId;
+    viewMode === 'descendants' && !!rootPerson && descendantCount <= 2 && helperDismissedFor !== rootId &&
+    activeHighlightId !== focusTrigger?.personId;
 
   /* ---- Hover card ---- */
   const [hovered, setHovered] = useState<{
@@ -1695,9 +1778,14 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
   useEffect(endHover, [endHover, fanNodes, treeLayout]);
 
   /* ---- Zoom & pan ---- */
+  const panned = useRef(false);
+  const handledFocusTs = useRef<number | null>(null);
+  const framed = useRef<object | null>(null);
+  const lastZoomCommand = useRef(zoomCommand);
+  const [measurement, setMeasurement] = useState(0);
   const onZoomChangeRef = useRef(onZoomChange);
   onZoomChangeRef.current = onZoomChange;
-  const drawerOpen = !!selectedPersonId;
+  const drawerOpen = rightDrawerOpen ?? !!selectedPersonId;
   const drawerOpenRef = useRef(drawerOpen);
   drawerOpenRef.current = drawerOpen;
 
@@ -1727,6 +1815,8 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
           !(e.type === 'dblclick' && (e.target as Element).closest('[data-pill]'))
       )
       .on('zoom', (event: d3.D3ZoomEvent<SVGSVGElement, unknown>) => {
+        const source = event.sourceEvent?.type;
+        if (source === 'mousemove' || source === 'touchmove') panned.current = true;
         // Immediate SVG DOM transform keeps pan/zoom at native 60fps while batching React commits via rAF.
         g.attr('transform', event.transform.toString());
         pendingTransform = event.transform;
@@ -1751,13 +1841,66 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       svg.interrupt();
       svg.on('.zoom', null);
+      framed.current = null;
+      handledFocusTs.current = null;
     };
   }, [endHover]);
 
-  // Fit to view whenever the chart itself changes (root, mode, orientation, generations).
+  // One camera decision per frame/command. Wait for the final layout and a measurable canvas
+  // before consuming focus; subsequent renders must not undo the user's pan or zoom.
   useLayoutEffect(() => {
-    if (!svgRef.current || !zoomRef.current || !containerRef.current) return;
+    if (needsReveal || !svgRef.current || !zoomRef.current || !containerRef.current) return;
+    const freshFocus =
+      focusTrigger && focusTrigger.ts !== handledFocusTs.current && Date.now() - focusTrigger.ts <= 3000
+        ? focusTrigger
+        : null;
+    const frameChanged = framed.current !== frame;
+    if (!frameChanged && !freshFocus) return;
+    if (freshFocus && viewMode === 'pedigree' && freshFocus.personId === rootId && treeLayout) {
+      // A collateral jump makes this person the root. Show their immediate family around them.
+      const closed = treeLayout.units[0].pills.filter((pill) => !pill.open);
+      if (closed.length) {
+        const flipped = new Set(sides.flipped);
+        for (const key of closed.flatMap((pill) => pill.keys)) {
+          if (sides.all) flipped.delete(key);
+          else flipped.add(key);
+        }
+        setSides({ all: sides.all, flipped, frame: null, added: [] });
+        return;
+      }
+    }
     const { width, height } = usableSize();
+    if (width <= 0 || height <= 0) {
+      const observer = new ResizeObserver(([entry]) => {
+        if (entry.contentRect.width > 0 && entry.contentRect.height > 0) {
+          observer.disconnect();
+          setMeasurement((n) => n + 1);
+        }
+      });
+      observer.observe(containerRef.current);
+      return () => observer.disconnect();
+    }
+    if (freshFocus) {
+      const target = focusTarget(freshFocus.personId, treeLayout, fanNodes);
+      if (target) {
+        const transform = d3.zoomIdentity
+          .translate(width / 2 - target.x * target.k, height / 2 - target.y * target.k)
+          .scale(target.k);
+        const svg = d3.select(svgRef.current).interrupt();
+        handledFocusTs.current = freshFocus.ts;
+        lastZoomCommand.current = zoomCommand;
+        framed.current = frame;
+        if (frameChanged) {
+          svg.call(zoomRef.current.transform, transform);
+          setView(transform);
+        } else {
+          svg.transition().duration(550).call(zoomRef.current.transform, transform);
+        }
+        return;
+      }
+    }
+    if (!frameChanged) return;
+    framed.current = frame;
     const small = width < 640;
 
     let b: TreeLayoutResult['bounds'];
@@ -1858,9 +2001,8 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
     const fitted = d3.zoomIdentity.translate(x, y).scale(k);
     svg.call(zoomRef.current.transform, fitted);
     setView(fitted);
-    // showHelper only matters for the initial framing; dismissing it must not move the camera.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [frame]);
+  }, [frame, needsReveal, measurement, focusTrigger, treeLayout, fanNodes, viewMode, rootId, sides,
+    orientation, showHelper, zoomCommand]);
 
   // Opening a side branch keeps the camera still, unless the new cards would land off screen.
   useEffect(() => {
@@ -1919,7 +2061,8 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
   // Zoom buttons
   const pendingK = useRef<number | null>(null);
   useEffect(() => {
-    if (!zoomCommand || !svgRef.current || !zoomRef.current) return;
+    if (!zoomCommand || zoomCommand === lastZoomCommand.current || !svgRef.current || !zoomRef.current) return;
+    lastZoomCommand.current = zoomCommand;
     const from = pendingK.current ?? d3.zoomTransform(svgRef.current).k;
     const target = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, from * zoomCommand.factor));
     pendingK.current = target;
@@ -1933,51 +2076,11 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
       });
   }, [zoomCommand]);
 
-  // "Show in tree": fly to a person. Ignores stale triggers when the view is reopened later.
-  useEffect(() => {
-    if (!focusTrigger || Date.now() - focusTrigger.ts > 1500) return;
-    if (!svgRef.current || !zoomRef.current || !containerRef.current) return;
-    let target: { x: number; y: number; k: number } | null = null;
-    if (treeLayout) {
-      const cell = treeLayout.units
-        .flatMap((u) => u.cells)
-        .find((c) => c.person.id === focusTrigger.personId);
-      if (cell) {
-        target = { x: cell.x + treeLayout.cellW / 2, y: cell.y + treeLayout.cellH / 2, k: 0.95 };
-      }
-    } else {
-      const node = fanNodes.find((n) => n.person.id === focusTrigger.personId);
-      if (node) {
-        const ring = RING_RADII[node.generation];
-        const r = node.generation === 0 ? 0 : (ring.inner + ring.outer) / 2;
-        const mid = (node.startAngle + node.endAngle) / 2;
-        const thickness = Math.max(1, r * (node.endAngle - node.startAngle));
-        target = {
-          x: Math.sin(mid) * r,
-          y: -Math.cos(mid) * r,
-          // Close enough for name and years to be legible in this particular wedge.
-          k: node.generation === 0 ? 1 : Math.max(0.9, Math.min(3.2, 27 / thickness)),
-        };
-      }
-    }
-    if (!target) return;
-    const { width, height } = usableSize();
-    d3.select(svgRef.current)
-      .transition()
-      .duration(550)
-      .call(
-        zoomRef.current.transform,
-        d3.zoomIdentity
-          .translate(width / 2 - target.x * target.k, height / 2 - target.y * target.k)
-          .scale(target.k)
-      );
-  }, [focusTrigger, fanNodes, treeLayout]);
-
   // Labels are re-fitted per ~12% zoom step rather than on every wheel tick.
   const labelScale = Math.pow(1.12, Math.floor(Math.log(view.k) / Math.log(1.12) + 1e-6));
 
   const layerProps: LayerProps = {
-    selectedPersonId,
+    selectedPersonId: activeHighlightId,
     lineage,
     dimOthers,
     onSelectPerson,
@@ -1995,6 +2098,7 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
     >
       <style>{`
         .fan-node { transition: opacity 220ms ease; }
+        .portrait-card[data-selected="true"] .portrait-card-border { stroke: ${HIGHLIGHT}; stroke-width: 2.4; }
         .fan-label { animation: fan-label-in 260ms ease both; }
         @keyframes fan-label-in { from { opacity: 0; } }
         .tree-glide .tree-unit { transition: transform 320ms ease; }
@@ -2008,7 +2112,16 @@ export const FanChartView: React.FC<FanChartViewProps> = ({
           .fan-label, .tree-reveal { animation: none; }
         }
       `}</style>
-      <svg ref={svgRef} className="h-full w-full cursor-grab active:cursor-grabbing">
+      <svg
+        ref={svgRef}
+        className="h-full w-full cursor-grab active:cursor-grabbing"
+        onPointerDownCapture={() => { panned.current = false; }}
+        onClick={(event) => {
+          if (!panned.current && !event.defaultPrevented && !(event.target as Element).closest('[data-person], [data-pill]')) {
+            onBackgroundClick?.();
+          }
+        }}
+      >
         <defs>
           <clipPath id="clip-avatar" clipPathUnits="objectBoundingBox">
             <circle cx={0.5} cy={0.5} r={0.5} />

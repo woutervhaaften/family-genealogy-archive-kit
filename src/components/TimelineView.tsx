@@ -4,7 +4,15 @@ import { Artifact, Lang, LifeEvent, LineageBranch, Person, PlaceNode, TimelineSt
 import { useStoryBody } from '../utils/archiveHydrate';
 import { useArchiveConfig } from '../utils/archiveConfig';
 import { formatRecordDate, PersonAvatar, personName } from './PersonDrawer';
-import { FilterActiveChip, FilterDropdown } from './FilterDropdown';
+import {
+  FilterActiveChip,
+  FilterDropdown,
+  MobileActiveChipsBar,
+  MobileFilterSearch,
+  MobileFilterSheet,
+  MobileFilterTrigger,
+  useLoadMoreSentinel,
+} from './FilterDropdown';
 import { RichStoryText, storyBranch } from './RichStoryText';
 import { TREE_SCOPES, pickLang, translateEventType, useLanguage } from '../utils/i18n';
 
@@ -46,13 +54,44 @@ function storyMatchesSelectedBranches(
   return selected.includes(branch);
 }
 
-function matchesSelectedPeriods(year: number | undefined, selected: PeriodKey[]): boolean {
-  if (selected.length === 0) return true;
-  if (!year) return false;
-  return selected.some((period) => {
-    const [minY, maxY] = period.split('-').map(Number);
-    return year >= minY && year <= maxY;
+const PERIOD_RANGES = PERIOD_OPTIONS.map(({ key }) => {
+  const [start, end] = key.split('-').map(Number);
+  return { key, start, end };
+});
+
+function periodForYear(year?: number) {
+  if (!year) return undefined;
+  return PERIOD_RANGES.find(({ start, end }) => year >= start && year <= end)?.key;
+}
+
+interface TimelineRow<T> {
+  item: T;
+  branches: BranchKey[];
+  period: PeriodKey | undefined;
+}
+
+// Count each facet under the search and the opposite facet, not its own selections.
+function filterTimeline<T>(
+  rows: TimelineRow<T>[],
+  selectedBranches: BranchKey[],
+  selectedPeriods: PeriodKey[],
+  query: string,
+  searchIndex: string[] | null,
+) {
+  const branchCounts = new Map<BranchKey, number>();
+  const periodCounts = new Map<PeriodKey, number>();
+  const visible: T[] = [];
+  rows.forEach(({ item, branches, period }, index) => {
+    if (searchIndex && !searchIndex[index].includes(query)) return;
+    const matchesBranch = !selectedBranches.length || branches.some((key) => selectedBranches.includes(key));
+    const matchesPeriod = !selectedPeriods.length || (period && selectedPeriods.includes(period));
+    if (matchesPeriod) {
+      for (const key of branches) branchCounts.set(key, (branchCounts.get(key) ?? 0) + 1);
+    }
+    if (matchesBranch && period) periodCounts.set(period, (periodCounts.get(period) ?? 0) + 1);
+    if (matchesBranch && matchesPeriod) visible.push(item);
   });
+  return { visible, branchCounts, periodCounts };
 }
 
 function localizeTimelineDate(raw: string, lang: Lang): string {
@@ -63,13 +102,12 @@ function localizeTimelineDate(raw: string, lang: Lang): string {
   return formatted;
 }
 
+function normalizeSearch(s: string): string {
+  return s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
+}
+
 function normToken(s: string): string {
-  return s
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
+  return normalizeSearch(s).replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
 interface ResolvedVisual {
@@ -99,8 +137,13 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
   const { getBranchMeta } = useArchiveConfig();
   const [mode, setMode] = useState<'stories' | 'events'>('stories');
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [storyQuery, setStoryQuery] = useState('');
   const [eventQuery, setEventQuery] = useState('');
-  const deferredEventQuery = useDeferredValue(eventQuery);
+  const query = mode === 'stories' ? storyQuery : eventQuery;
+  const setQuery = mode === 'stories' ? setStoryQuery : setEventQuery;
+  const deferredStoryQuery = normalizeSearch(useDeferredValue(storyQuery));
+  const deferredEventQuery = normalizeSearch(useDeferredValue(eventQuery));
   const [selectedBranches, setSelectedBranches] = useState<BranchKey[]>([]);
   const [selectedPeriods, setSelectedPeriods] = useState<PeriodKey[]>([]);
   const [storyLimit, setStoryLimit] = useState(STORY_PAGE_SIZE);
@@ -223,85 +266,63 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
     [stories]
   );
 
-  // Only show branch options that actually have visible content in this viewer's scoped archive
+  const sortedEvents = useMemo(
+    () => [...(allEvents ?? [])].sort((a, b) => (a.year || 9999) - (b.year || 9999)),
+    [allEvents],
+  );
+
+  const storyRows = useMemo(() => sortedStories.map((item) => ({
+    item,
+    branches: TREE_SCOPES.filter((key) => storyMatchesSelectedBranches(item, [key], peopleById)),
+    period: periodForYear(item.year),
+  })), [sortedStories, peopleById]);
+
+  const eventRows = useMemo(() => sortedEvents.map((item) => {
+    const lineages = (item.personIds ?? []).map((id) => peopleById.get(id)?.branch);
+    return {
+      item,
+      branches: TREE_SCOPES.filter((key) => lineages.includes(key)),
+      period: periodForYear(item.year),
+    };
+  }), [sortedEvents, peopleById]);
+
+  // Only offer branches represented in this viewer's scoped archive, independent of filters.
   const availableBranches = useMemo(() => {
-    return TREE_SCOPES.map((key) => ({ key, ...getBranchMeta(key, lang) })).filter(
-      (opt) =>
-        sortedStories.some((s) => storyMatchesSelectedBranches(s, [opt.key], peopleById)) ||
-        (allEvents ?? []).some((e) =>
-          (e.personIds ?? []).some((pid) => {
-            const p = peopleById.get(pid);
-            return !!p && p.branch === opt.key;
-          })
-        )
-    );
-  }, [sortedStories, allEvents, peopleById, getBranchMeta, lang]);
+    return TREE_SCOPES.filter((key) =>
+      storyRows.some((row) => row.branches.includes(key)) || eventRows.some((row) => row.branches.includes(key))
+    ).map((key) => ({ key, ...getBranchMeta(key, lang) }));
+  }, [storyRows, eventRows, getBranchMeta, lang]);
 
-  // Per-branch story counts (under current period filter) for the dropdown checklist
-  const branchStoryCounts = useMemo(() => {
-    const counts = new Map<BranchKey, number>();
-    for (const opt of availableBranches) {
-      counts.set(
-        opt.key,
-        sortedStories.filter(
-          (s) =>
-            matchesSelectedPeriods(s.year, selectedPeriods) &&
-            storyMatchesSelectedBranches(s, [opt.key], peopleById)
-        ).length
-      );
-    }
-    return counts;
-  }, [availableBranches, sortedStories, selectedPeriods, peopleById]);
+  // Build searchable text only while searching, and reuse it between keystrokes.
+  const searchingStories = Boolean(deferredStoryQuery);
+  const searchingEvents = Boolean(deferredEventQuery);
+  const storyIndex = useMemo(() => searchingStories ? sortedStories.map((s) => normalizeSearch([
+    s.title, s.titleNl, s.titleEn, s.subtitle, s.subtitleNl, s.subtitleEn,
+    s.summary, s.summaryNl, s.summaryEn, s.place, s.year, s.yearLabel, s.date,
+    ...(s.linkedPersonIds ?? []).map((id) => peopleById.get(id)?.displayName),
+  ].join(' '))) : null, [searchingStories, sortedStories, peopleById]);
 
-  const periodStoryCounts = useMemo(() => {
-    const counts = new Map<PeriodKey, number>();
-    for (const opt of PERIOD_OPTIONS) {
-      counts.set(
-        opt.key,
-        sortedStories.filter(
-          (s) =>
-            storyMatchesSelectedBranches(s, selectedBranches, peopleById) &&
-            matchesSelectedPeriods(s.year, [opt.key])
-        ).length
-      );
-    }
-    return counts;
-  }, [sortedStories, selectedBranches, peopleById]);
+  const eventIndex = useMemo(() => searchingEvents ? sortedEvents.map((e) => normalizeSearch([
+    e.title, e.titleNl, e.titleEn, e.description, e.descriptionNl, e.descriptionEn,
+    e.place, e.year, e.date, e.type, translateEventType(e.type, lang),
+    ...(e.personIds ?? []).map((id) => peopleById.get(id)?.displayName),
+  ].join(' '))) : null, [searchingEvents, sortedEvents, peopleById, lang]);
 
-  // A story matches both selectedBranches (strictly excluding `core` overview leaks) AND selectedPeriods
-  const visibleStories = useMemo(() => {
-    return sortedStories.filter((s) => {
-      if (!matchesSelectedPeriods(s.year, selectedPeriods)) return false;
-      return storyMatchesSelectedBranches(s, selectedBranches, peopleById);
-    });
-  }, [sortedStories, selectedBranches, selectedPeriods, peopleById]);
-
-  const sortedEvents = useMemo(() => {
-    const allowedLineages = new Set<LineageBranch>(selectedBranches);
-    const list = [...(allEvents ?? [])]
-      .filter((e) => {
-        if (!matchesSelectedPeriods(e.year, selectedPeriods)) return false;
-        if (selectedBranches.length === 0) return true;
-        return (e.personIds ?? []).some((id) => {
-          const p = peopleById.get(id);
-          return !!p && allowedLineages.has(p.branch);
-        });
-      })
-      .sort((a, b) => (a.year || 9999) - (b.year || 9999));
-
-    if (!deferredEventQuery.trim()) return list;
-    const q = deferredEventQuery.toLowerCase();
-    return list.filter((e) => {
-      const pNames = (e.personIds ?? []).map((id) => peopleById.get(id)?.displayName || '').join(' ');
-      return `${e.title} ${e.titleNl || ''} ${e.description} ${e.descriptionNl || ''} ${e.place || ''} ${e.date || ''} ${e.type} ${pNames}`
-        .toLowerCase()
-        .includes(q);
-    });
-  }, [allEvents, deferredEventQuery, selectedBranches, selectedPeriods, peopleById]);
+  const storyResults = useMemo(
+    () => filterTimeline(storyRows, selectedBranches, selectedPeriods, deferredStoryQuery, storyIndex),
+    [storyRows, selectedBranches, selectedPeriods, deferredStoryQuery, storyIndex],
+  );
+  const eventResults = useMemo(
+    () => filterTimeline(eventRows, selectedBranches, selectedPeriods, deferredEventQuery, eventIndex),
+    [eventRows, selectedBranches, selectedPeriods, deferredEventQuery, eventIndex],
+  );
+  const visibleStories = storyResults.visible;
+  const visibleEvents = eventResults.visible;
+  const { branchCounts, periodCounts, visible } = mode === 'stories' ? storyResults : eventResults;
 
   useEffect(() => {
     setStoryLimit(STORY_PAGE_SIZE);
-  }, [selectedBranches, selectedPeriods, lang]);
+  }, [selectedBranches, selectedPeriods, deferredStoryQuery, lang]);
 
   useEffect(() => {
     setEventLimit(EVENT_PAGE_SIZE);
@@ -317,9 +338,15 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
     onEnsureStoryLoaded,
   );
   const displayedEvents = useMemo(
-    () => sortedEvents.slice(0, eventLimit),
-    [sortedEvents, eventLimit],
+    () => visibleEvents.slice(0, eventLimit),
+    [visibleEvents, eventLimit],
   );
+  const hasMoreStories = displayedStories.length < visibleStories.length;
+  const hasMoreEvents = displayedEvents.length < visibleEvents.length;
+  const loadMoreStories = () => setStoryLimit((n) => n + STORY_PAGE_SIZE);
+  const loadMoreEvents = () => setEventLimit((n) => n + EVENT_PAGE_SIZE);
+  const storySentinel = useLoadMoreSentinel(mode === 'stories' && hasMoreStories, loadMoreStories);
+  const eventSentinel = useLoadMoreSentinel(mode === 'events' && hasMoreEvents, loadMoreEvents);
 
   const toggleBranch = (key: BranchKey) => {
     setSelectedBranches((prev) =>
@@ -333,8 +360,18 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
     );
   };
 
-  const hasFilters = selectedBranches.length > 0 || selectedPeriods.length > 0;
+  const activeCount = selectedBranches.length + selectedPeriods.length;
+  const hasFilters = activeCount > 0 || Boolean(query.trim());
   const removeLabel = t('Verwijder filter', 'Remove filter');
+  const resetLabel = t('Wissen', 'Clear');
+  const resetFilters = () => {
+    setSelectedBranches([]);
+    setSelectedPeriods([]);
+    setQuery('');
+  };
+  const resultNoun = mode === 'stories'
+    ? (visible.length === 1 ? t('verhaal', 'story') : t('verhalen', 'stories'))
+    : (visible.length === 1 ? t('gebeurtenis', 'event') : t('gebeurtenissen', 'events'));
 
   const branchDropdownOptions = useMemo(
     () =>
@@ -342,9 +379,9 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
         value: opt.key,
         label: opt.shortLabel,
         dotColor: opt.color,
-        count: mode === 'stories' ? (branchStoryCounts.get(opt.key) ?? 0) : undefined,
+        count: branchCounts.get(opt.key) ?? 0,
       })),
-    [availableBranches, lang, mode, branchStoryCounts]
+    [availableBranches, branchCounts]
   );
 
   const periodDropdownOptions = useMemo(
@@ -352,47 +389,71 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
       PERIOD_OPTIONS.map((opt) => ({
         value: opt.key,
         label: lang === 'nl' ? opt.labelNl : opt.labelEn,
-        count: mode === 'stories' ? (periodStoryCounts.get(opt.key) ?? 0) : undefined,
+        count: periodCounts.get(opt.key) ?? 0,
       })),
-    [lang, mode, periodStoryCounts]
+    [lang, periodCounts]
   );
 
-  const filterBar = (
-    <div className="mb-8 flex flex-wrap items-center justify-between gap-2.5 md:mb-11">
-      {/* Active Removable Filter Chips (left side when filters are active) */}
+  const branchFilter = {
+    label: t('Familietakken', 'Branches'),
+    options: branchDropdownOptions,
+    values: selectedBranches,
+    onChangeValues: (vals: string[]) => setSelectedBranches(vals as BranchKey[]),
+  };
+  const periodFilter = {
+    label: t('Periodes', 'Eras'),
+    options: periodDropdownOptions,
+    values: selectedPeriods,
+    onChangeValues: (vals: string[]) => setSelectedPeriods(vals as PeriodKey[]),
+  };
+  const searchChip = query.trim() && (
+    <FilterActiveChip
+      label={t(`Zoeken: ${query.trim()}`, `Search: ${query.trim()}`)}
+      removeLabel={removeLabel}
+      onRemove={() => setQuery('')}
+    />
+  );
+  const branchChips = selectedBranches.map((bk) => {
+    const opt = getBranchMeta(bk, lang);
+    return (
+      <FilterActiveChip
+        key={bk}
+        label={opt.shortLabel}
+        dotColor={opt.color}
+        removeLabel={removeLabel}
+        onRemove={() => toggleBranch(bk)}
+      />
+    );
+  });
+  const periodChips = selectedPeriods.map((pk) => {
+    const opt = PERIOD_BY_KEY.get(pk);
+    if (!opt) return null;
+    return (
+      <FilterActiveChip
+        key={pk}
+        label={lang === 'nl' ? opt.labelNl : opt.labelEn}
+        removeLabel={removeLabel}
+        onRemove={() => togglePeriod(pk)}
+      />
+    );
+  });
+
+  const desktopFilters = (
+    <div className="mb-11 hidden flex-wrap items-center justify-between gap-2.5 md:flex">
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-        {selectedBranches.map((bk) => {
-          const opt = getBranchMeta(bk, lang);
-          return (
-            <FilterActiveChip
-              key={bk}
-              label={opt.shortLabel}
-              dotColor={opt.color}
-              removeLabel={removeLabel}
-              onRemove={() => toggleBranch(bk)}
-            />
-          );
-        })}
-        {selectedPeriods.map((pk) => {
-          const opt = PERIOD_BY_KEY.get(pk);
-          if (!opt) return null;
-          return (
-            <FilterActiveChip
-              key={pk}
-              label={lang === 'nl' ? opt.labelNl : opt.labelEn}
-              removeLabel={removeLabel}
-              onRemove={() => togglePeriod(pk)}
-            />
-          );
-        })}
-        {hasFilters && (
+        {/* A mobile story search stays visible and removable after resizing. */}
+        {mode === 'stories' && searchChip}
+        {branchChips}
+        {periodChips}
+        {(activeCount > 0 || (mode === 'stories' && hasFilters)) && (
           <button
             type="button"
             onClick={() => {
               setSelectedBranches([]);
               setSelectedPeriods([]);
+              if (mode === 'stories') setStoryQuery('');
             }}
-            className="inline-flex max-sm:min-h-10 items-center gap-1 px-1.5 py-1 text-[11px] font-medium text-[#1F514C] hover:underline"
+            className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium text-[#1F514C] hover:underline"
           >
             <RotateCcw className="h-3 w-3" />
             {t('Wis', 'Reset')}
@@ -406,13 +467,10 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
           <FilterDropdown
             multiple
             variant="pill"
-            label={t('Familietakken', 'Branches')}
+            {...branchFilter}
             panelTitle={t('Selecteer familietakken', 'Select branches')}
             clearLabel={t('Alle', 'All')}
             icon={<GitBranch className="h-3.5 w-3.5" />}
-            options={branchDropdownOptions}
-            values={selectedBranches}
-            onChangeValues={(vals) => setSelectedBranches(vals as BranchKey[])}
             align="right"
             panelClassName="w-64"
           />
@@ -421,18 +479,56 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
         <FilterDropdown
           multiple
           variant="pill"
-          label={t('Periodes', 'Eras')}
+          {...periodFilter}
           panelTitle={t('Selecteer periodes', 'Select eras')}
           clearLabel={t('Alle', 'All')}
           icon={<Calendar className="h-3.5 w-3.5" />}
-          options={periodDropdownOptions}
-          values={selectedPeriods}
-          onChangeValues={(vals) => setSelectedPeriods(vals as PeriodKey[])}
           align="right"
           panelClassName="w-56"
         />
       </div>
     </div>
+  );
+
+  const filterBar = (
+    <>
+      <div className="mb-4 flex h-12 items-center gap-2 rounded-2xl border border-[#E6E2D8] bg-white/95 p-1 shadow-[0_2px_14px_rgba(28,25,20,0.04)] md:hidden">
+        <MobileFilterSearch
+          value={query}
+          onChange={setQuery}
+          placeholder={mode === 'stories'
+            ? t('Zoek in verhalen…', 'Search stories…')
+            : t('Zoek in gebeurtenissen…', 'Search events…')}
+          isDutch={lang === 'nl'}
+        />
+        <MobileFilterTrigger activeCount={activeCount} onClick={() => setFiltersOpen(true)} />
+      </div>
+      {hasFilters && (
+        <div className="-mt-2 mb-4 md:hidden">
+          <MobileActiveChipsBar onReset={resetFilters} resetLabel={resetLabel}>
+            {searchChip}
+            {branchChips}
+            {periodChips}
+          </MobileActiveChipsBar>
+        </div>
+      )}
+      <MobileFilterSheet
+        open={filtersOpen}
+        onClose={() => setFiltersOpen(false)}
+        activeCount={activeCount}
+        hasActiveFilters={hasFilters}
+        onReset={resetFilters}
+        resultCount={visible.length}
+        resultNoun={resultNoun}
+        isDutch={lang === 'nl'}
+        resetLabel={resetLabel}
+        sections={[
+          ...(availableBranches.length ? [{ type: 'multiple' as const, ...branchFilter }] : []),
+          { type: 'multiple', ...periodFilter },
+        ]}
+      />
+      {desktopFilters}
+    </>
   );
 
   return (
@@ -460,7 +556,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
               mode === 'events' ? 'bg-[#1C1A17] text-[#FAF9F5]' : 'text-[#6B665D] hover:text-[#1C1A17]'
             }`}
           >
-            {t('Alle gebeurtenissen', 'All events')} ({sortedEvents.length.toLocaleString(lang === 'nl' ? 'nl-NL' : 'en-GB')})
+            {t('Alle gebeurtenissen', 'All events')} ({visibleEvents.length.toLocaleString(lang === 'nl' ? 'nl-NL' : 'en-GB')})
           </button>
         </div>
       </div>
@@ -558,7 +654,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                     ) : (
                       <div className="flex aspect-[4/3] w-44 flex-col items-center justify-center rounded-xl border border-[#EAE5DA] bg-[#F4F2EC] px-4 text-center">
                         <FileText className="h-6 w-6 text-[#A39E93]" />
-                        <span className="mt-1.5 text-[10px] tracking-wider text-[#8C867B] uppercase">
+                        <span className="mt-1.5 text-[11px] tracking-wider text-[#8C867B] uppercase">
                           {getBranchMeta(canonicalBranch, lang).shortLabel}
                         </span>
                       </div>
@@ -597,7 +693,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                       <button
                         onClick={() => setExpandedId(isExpanded ? null : story.id)}
                         aria-expanded={isExpanded}
-                        className="mt-2 text-xs font-medium text-[#3B7A82] hover:underline max-sm:min-h-10"
+                        className="mt-2 text-[12px] font-medium text-[#3B7A82] hover:underline max-sm:min-h-10"
                       >
                         {isExpanded ? t('Minder tonen', 'Show less') : t('Lees het hele verhaal', 'Read full note')}
                       </button>
@@ -625,7 +721,7 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
                             ))}
                           </div>
                           <div
-                            className="flex min-w-0 gap-1 text-xs whitespace-nowrap text-[#7B756A]"
+                            className="flex min-w-0 gap-1 text-[12px] whitespace-nowrap text-[#7B756A]"
                             title={people.map((p) => personName(p, lang)).join(', ')}
                           >
                             <span className="truncate">
@@ -655,12 +751,12 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
               );
             })}
           </div>
-          {displayedStories.length < visibleStories.length && (
-            <div className="mt-10 flex justify-center">
+          {hasMoreStories && (
+            <div ref={storySentinel} className="mt-10 flex justify-center">
               <button
                 type="button"
-                onClick={() => setStoryLimit((n) => n + STORY_PAGE_SIZE)}
-                className="pill-shadow rounded-full bg-white px-5 py-2.5 text-xs font-medium text-[#1B433B] transition hover:bg-[#FAF9F5]"
+                onClick={loadMoreStories}
+                className="pill-shadow rounded-full bg-white px-5 py-2.5 text-[12px] font-medium text-[#1B433B] transition hover:bg-[#FAF9F5]"
               >
                 {t(
                   `Toon meer verhalen (${displayedStories.length} van ${visibleStories.length})`,
@@ -674,19 +770,20 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
         /* Complete Chronological Events Index */
         <div className="mx-auto max-w-4xl px-4 sm:px-6">
           {filterBar}
-          <div className="mb-6">
+          <div className="mb-6 hidden md:block">
             <input
               type="text"
+              aria-label={t('Zoek in gebeurtenissen', 'Search events')}
               value={eventQuery}
               onChange={(e) => setEventQuery(e.target.value)}
               placeholder={t(
                 'Zoek op persoon, jaar, plaats of type…',
                 'Search by person, year, place or type…'
               )}
-              className="w-full rounded-xl border border-[#E5E1D7] bg-white px-4 py-2.5 text-xs text-[#1C1A17] placeholder:text-[#9A958A] focus:border-[#1C1A17] focus:outline-none"
+              className="w-full rounded-xl border border-[#E5E1D7] bg-white px-4 py-2.5 text-[12px] text-[#1C1A17] placeholder:text-[#9A958A] focus:border-[#1C1A17] focus:outline-none"
             />
           </div>
-          {sortedEvents.length === 0 ? (
+          {visibleEvents.length === 0 ? (
             <p className="py-16 text-center font-serif-editorial text-lg text-[#7B756A] italic">
               {t('Geen gebeurtenissen voor deze selectie.', 'No events match this filter.')}
             </p>
@@ -695,14 +792,14 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
               {displayedEvents.map((ev) => (
                 <div
                   key={ev.id}
-                  className="grid grid-cols-[48px_minmax(0,1fr)] gap-3 px-3.5 py-3.5 text-xs sm:grid-cols-[72px_minmax(0,1fr)] sm:gap-4 sm:px-5"
+                  className="grid grid-cols-[48px_minmax(0,1fr)] gap-3 px-3.5 py-3.5 text-[12px] sm:grid-cols-[72px_minmax(0,1fr)] sm:gap-4 sm:px-5"
                 >
                   <div className="font-serif-editorial text-xl text-[#6B665D]">
                     {ev.year || '—'}
                   </div>
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-full bg-[#F3F1EB] px-2 py-0.5 text-[10px] font-medium text-[#5C5850]">
+                      <span className="rounded-full bg-[#F3F1EB] px-2 py-0.5 text-[11px] font-medium text-[#5C5850]">
                         {translateEventType(ev.type, lang)}
                       </span>
                       <span className="font-semibold text-[#1C1A17]">
@@ -740,16 +837,16 @@ export const TimelineView: React.FC<TimelineViewProps> = ({
               ))}
             </div>
           )}
-          {displayedEvents.length < sortedEvents.length && (
-            <div className="mt-6 flex justify-center">
+          {hasMoreEvents && (
+            <div ref={eventSentinel} className="mt-6 flex justify-center">
               <button
                 type="button"
-                onClick={() => setEventLimit((n) => n + EVENT_PAGE_SIZE)}
-                className="pill-shadow rounded-full bg-white px-5 py-2.5 text-xs font-medium text-[#1B433B] transition hover:bg-[#FAF9F5]"
+                onClick={loadMoreEvents}
+                className="pill-shadow rounded-full bg-white px-5 py-2.5 text-[12px] font-medium text-[#1B433B] transition hover:bg-[#FAF9F5]"
               >
                 {t(
-                  `Toon meer gebeurtenissen (${displayedEvents.length} van ${sortedEvents.length})`,
-                  `Show more events (${displayedEvents.length} of ${sortedEvents.length})`,
+                  `Toon meer gebeurtenissen (${displayedEvents.length} van ${visibleEvents.length})`,
+                  `Show more events (${displayedEvents.length} of ${visibleEvents.length})`,
                 )}
               </button>
             </div>

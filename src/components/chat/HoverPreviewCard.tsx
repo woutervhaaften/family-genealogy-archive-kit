@@ -251,9 +251,12 @@ interface HoverPreviewCardProps {
   onActivate?: () => void;
   children: React.ReactNode;
   className?: string;
+  /** On phones, `sheet` opens the preview as a bottom sheet instead of a card next to the trigger. */
+  touchVariant?: 'card' | 'sheet';
 }
 
 const CARD_WIDTH = 296;
+const isPhoneWidth = () => window.matchMedia('(max-width: 639px)').matches;
 
 export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
   target,
@@ -262,6 +265,7 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
   onActivate,
   children,
   className,
+  touchVariant = 'card',
 }) => {
   const triggerRef = useRef<HTMLSpanElement | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
@@ -270,6 +274,7 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
   const touchRef = useRef(false);
   const [visible, setVisible] = useState(false);
   const [viaTouch, setViaTouch] = useState(false);
+  const [asSheet, setAsSheet] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
   const [coords, setCoords] = useState<{ left: number; top: number }>({ left: 12, top: 12 });
 
@@ -294,6 +299,7 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
   const scheduleOpen = useCallback(() => {
     clearTimers();
     openTimerRef.current = window.setTimeout(() => {
+      setAsSheet(false);
       setViaTouch(false);
       setVisible(true);
     }, 110);
@@ -315,7 +321,7 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
   useLayoutEffect(() => {
     const el = triggerRef.current;
     const card = cardRef.current;
-    if (!visible || !el || !card) return;
+    if (!visible || asSheet || !el || !card) return;
     const rect = el.getBoundingClientRect();
     const vw = window.innerWidth;
     const vh = window.innerHeight;
@@ -333,10 +339,17 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
       left: Math.max(12, Math.min(vw - cardW - 12, rect.left + rect.width / 2 - cardW / 2)),
       top: Math.max(12, Math.min(vh - cardH - 12, preferred)),
     });
-  }, [visible, hasValidImage, resolved]);
+  }, [visible, asSheet, hasValidImage, resolved]);
 
   useEffect(() => {
     if (!visible) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setVisible(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    // The sheet closes through its backdrop: closing on pointerdown would let the click
+    // that follows land on whatever sits underneath.
+    if (asSheet) return () => document.removeEventListener('keydown', onKeyDown);
     const onScrollOrResize = () => setVisible(false);
     const onPointerDown = (e: PointerEvent) => {
       const node = e.target as Node;
@@ -351,38 +364,61 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
       window.removeEventListener('scroll', onScrollOrResize, true);
       window.removeEventListener('resize', onScrollOrResize);
       document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown);
     };
-  }, [visible]);
+  }, [visible, asSheet]);
 
   // Touch has no hover, so the first tap shows the preview; its button opens the item.
   // React bubbles portal events through here too, so ignore anything outside the trigger.
   const handleClickCapture = (e: React.MouseEvent) => {
-    if (!touchRef.current || !triggerRef.current?.contains(e.target as Node)) return;
+    if (!triggerRef.current?.contains(e.target as Node)) return;
+    const sheet = touchVariant === 'sheet' && isPhoneWidth();
+    if (!touchRef.current && !sheet) return;
     if (onActivate || resolved.actionUrl) {
       e.preventDefault();
       e.stopPropagation();
     }
     clearTimers();
+    if (sheet) {
+      // Close the on-screen keyboard, which would otherwise cover the sheet.
+      if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
+      setAsSheet(true);
+      setViaTouch(true);
+      setVisible(true);
+      return;
+    }
+    setAsSheet(false);
     setViaTouch(true);
     setVisible((v) => !v);
   };
 
-  const cardNode =
-    visible && typeof document !== 'undefined'
-      ? createPortal(
+  const ctaClass = asSheet
+    ? 'flex w-full min-h-11 items-center justify-center gap-1.5 rounded-xl bg-[#1B433B] px-4 text-[14px] font-medium text-[#FAF9F5] hover:bg-[#143530] transition-colors'
+    : 'inline-flex items-center gap-1 -m-2 p-2 text-[12px] font-medium text-[#1F514C] hover:text-[#143734] transition-colors';
+
+  const card = !visible ? null : (
           <div
             ref={cardRef}
             role={viaTouch ? 'dialog' : 'tooltip'}
             aria-label={viaTouch ? resolved.title : undefined}
             onPointerEnter={(e) => e.pointerType === 'mouse' && clearTimers()}
-            onPointerLeave={(e) => e.pointerType === 'mouse' && scheduleClose()}
-            style={{
-              position: 'fixed',
-              left: `${coords.left}px`,
-              top: `${coords.top}px`,
-              width: `${Math.min(CARD_WIDTH, window.innerWidth - 24)}px`,
-            }}
-            className="z-[95] rounded-2xl bg-[#FAF9F5] border border-[#DED8CC] shadow-[0_14px_40px_rgba(24,20,15,0.2)] overflow-hidden font-sans text-[#1C1A17] transition-opacity duration-150 starting:opacity-0"
+            onPointerLeave={(e) => e.pointerType === 'mouse' && !viaTouch && scheduleClose()}
+            aria-modal={asSheet || undefined}
+            style={
+              asSheet
+                ? undefined
+                : {
+                    position: 'fixed',
+                    left: `${coords.left}px`,
+                    top: `${coords.top}px`,
+                    width: `${Math.min(CARD_WIDTH, window.innerWidth - 24)}px`,
+                  }
+            }
+            className={
+              asSheet
+                ? 'relative w-full max-h-[80dvh] overflow-y-auto overscroll-contain rounded-t-3xl bg-[#FAF9F5] border-t border-[#DED8CC] shadow-[0_-14px_40px_rgba(24,20,15,0.2)] pb-[env(safe-area-inset-bottom)] font-sans text-[#1C1A17] transition-transform duration-200 starting:translate-y-full motion-reduce:transition-none'
+                : 'z-[95] rounded-2xl bg-[#FAF9F5] border border-[#DED8CC] shadow-[0_14px_40px_rgba(24,20,15,0.2)] overflow-hidden font-sans text-[#1C1A17] transition-opacity duration-150 starting:opacity-0'
+            }
           >
             {viaTouch && (
               <button
@@ -392,14 +428,16 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
                   setVisible(false);
                 }}
                 aria-label={lang === 'nl' ? 'Voorbeeld sluiten' : 'Close preview'}
-                className="absolute right-1.5 top-1.5 z-10 flex h-9 w-9 items-center justify-center rounded-full border border-[#DED8CC] bg-[#FAF9F5]/95 text-[#4A453D] shadow-xs"
+                className={`absolute z-10 flex items-center justify-center rounded-full border border-[#DED8CC] bg-[#FAF9F5]/95 text-[#4A453D] shadow-xs ${
+                  asSheet ? 'right-3 top-3 h-11 w-11' : 'right-1.5 top-1.5 h-9 w-9'
+                }`}
               >
                 <X className="w-4 h-4" />
               </button>
             )}
             {/* Visual Thumbnail Header (Artifact / Scan / PDF Cover) */}
             {(resolved.variant === 'artifact' || resolved.variant === 'pdf') && hasValidImage && (
-              <div className="w-full h-[152px] bg-[#EFECE3] border-b border-[#E6E2D8] overflow-hidden">
+              <div className={`w-full ${asSheet ? 'h-[200px]' : 'h-[152px]'} bg-[#EFECE3] border-b border-[#E6E2D8] overflow-hidden`}>
                 {/* Fill the header from the top of the scan, so narrow scans get no side bars */}
                 <img
                   src={resolved.imageUrl}
@@ -414,7 +452,7 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
 
             {/* Editorial PDF Cover Fallback when no preview image */}
             {resolved.variant === 'pdf' && !hasValidImage && (
-              <div className={`${viaTouch ? 'pr-12 pl-3.5' : 'px-3.5'} py-3 bg-[#F3F0E7] border-b border-[#E6E2D8] flex items-center gap-2.5`}>
+              <div className={`${asSheet ? 'min-h-[68px] pr-16 pl-4' : viaTouch ? 'pr-12 pl-3.5' : 'px-3.5'} py-3 bg-[#F3F0E7] border-b border-[#E6E2D8] flex items-center gap-2.5`}>
                 <div className="w-9 h-11 rounded-md bg-white border border-[#DED8CC] shadow-2xs flex flex-col items-center justify-center shrink-0">
                   <FileText className="w-4 h-4 text-[#8A5A2B]" />
                   <span className="text-[8px] font-bold tracking-wider text-[#8A5A2B] mt-0.5">
@@ -425,7 +463,7 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8A5A2B]">
                     {resolved.meta || 'PDF Dossier'}
                   </div>
-                  <div className="text-[12.5px] font-medium text-[#1C1A17] line-clamp-2 leading-snug">
+                  <div className="text-[12px] font-medium text-[#1C1A17] line-clamp-2 leading-snug">
                     {resolved.title}
                   </div>
                 </div>
@@ -433,9 +471,9 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
             )}
 
             {/* Body */}
-            <div className="p-3 space-y-1.5">
+            <div className={asSheet ? 'p-4 space-y-2.5' : 'p-3 space-y-1.5'}>
               {resolved.variant === 'person' ? (
-                <div className={`flex items-start gap-2.5 ${viaTouch ? 'pr-9' : ''}`}>
+                <div className={`flex items-start gap-2.5 ${asSheet ? 'min-h-11 pr-12' : viaTouch ? 'pr-9' : ''}`}>
                   {hasValidImage ? (
                     <img
                       src={resolved.imageUrl}
@@ -447,7 +485,7 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
                     />
                   ) : (
                     <div
-                      className="w-11 h-11 rounded-full flex items-center justify-center text-[13px] font-semibold text-white shrink-0"
+                      className="w-11 h-11 rounded-full flex items-center justify-center text-[12px] font-semibold text-white shrink-0"
                       style={{ backgroundColor: resolved.branchColor || '#1F514C' }}
                     >
                       {resolved.initials || <User className="w-4 h-4" />}
@@ -464,16 +502,16 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
                       </span>
                     </div>
                     {resolved.subtitle && (
-                      <div className="text-[11.5px] text-[#6E685F] mt-0.5 line-clamp-1">
+                      <div className="text-[12px] text-[#6E685F] mt-0.5 line-clamp-1">
                         {resolved.subtitle}
                       </div>
                     )}
                   </div>
                 </div>
               ) : (
-                <div className={viaTouch && resolved.variant !== 'pdf' && !hasValidImage ? 'pr-9' : undefined}>
+                <div className={viaTouch && resolved.variant !== 'pdf' && !hasValidImage ? (asSheet ? 'min-h-11 pr-12' : 'pr-9') : undefined}>
                   <div className="flex items-center justify-between gap-2 mb-0.5">
-                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-[#847D72]">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-[#847D72]">
                       {resolved.variant === 'artifact' ? (
                         <Archive className="w-3 h-3 text-[#8A5A2B]" />
                       ) : resolved.variant === 'pdf' ? (
@@ -489,7 +527,7 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
                       </span>
                     </span>
                     {resolved.meta && resolved.variant !== 'pdf' && (
-                      <span className="text-[10.5px] text-[#8E877C]">{resolved.meta}</span>
+                      <span className="text-[11px] text-[#8E877C]">{resolved.meta}</span>
                     )}
                   </div>
                   {!(resolved.variant === 'pdf' && !hasValidImage) && (
@@ -498,7 +536,7 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
                     </div>
                   )}
                   {resolved.subtitle && (
-                    <div className="text-[11.5px] text-[#6E685F] mt-0.5 line-clamp-1">
+                    <div className="text-[12px] text-[#6E685F] mt-0.5 line-clamp-1">
                       {resolved.subtitle}
                     </div>
                   )}
@@ -506,7 +544,7 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
               )}
 
               {resolved.summary && (
-                <p className="text-[12px] text-[#4A453D] leading-relaxed line-clamp-3">
+                <p className={`${asSheet ? 'text-[14px] line-clamp-6' : 'text-[12px] line-clamp-3'} text-[#4A453D] leading-relaxed`}>
                   {resolved.summary}
                 </p>
               )}
@@ -521,7 +559,7 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
                         setVisible(false);
                         onActivate();
                       }}
-                      className="inline-flex items-center gap-1 -m-2 p-2 text-[11.5px] font-medium text-[#1F514C] hover:text-[#143734] transition-colors"
+                      className={ctaClass}
                     >
                       <span>{lang === 'nl' ? 'Openen' : 'Open'}</span>
                       <ExternalLink className="w-3 h-3" />
@@ -532,7 +570,7 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
                       target="_blank"
                       rel="noopener noreferrer"
                       onClick={() => setVisible(false)}
-                      className="inline-flex items-center gap-1 -m-2 p-2 text-[11.5px] font-medium text-[#1F514C] hover:text-[#143734] transition-colors"
+                      className={ctaClass}
                     >
                       <span>{lang === 'nl' ? 'Bekijk bron' : 'View source'}</span>
                       <ExternalLink className="w-3 h-3" />
@@ -541,7 +579,27 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
                 </div>
               )}
             </div>
-          </div>,
+          </div>
+  );
+
+  const cardNode =
+    card && typeof document !== 'undefined'
+      ? createPortal(
+          asSheet ? (
+            <div
+              className="fixed inset-0 z-[95] flex items-end"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div
+                aria-hidden="true"
+                onClick={() => setVisible(false)}
+                className="absolute inset-0 touch-none bg-[#1C1A17]/35 transition-opacity duration-150 starting:opacity-0"
+              />
+              {card}
+            </div>
+          ) : (
+            card
+          ),
           document.body,
         )
       : null;
@@ -556,9 +614,9 @@ export const HoverPreviewCard: React.FC<HoverPreviewCardProps> = ({
         touchRef.current = false;
       }}
       onPointerEnter={(e) => e.pointerType === 'mouse' && scheduleOpen()}
-      onPointerLeave={(e) => e.pointerType === 'mouse' && scheduleClose()}
+      onPointerLeave={(e) => e.pointerType === 'mouse' && !viaTouch && scheduleClose()}
       onFocus={() => !touchRef.current && scheduleOpen()}
-      onBlur={() => !touchRef.current && scheduleClose()}
+      onBlur={() => !touchRef.current && !viaTouch && scheduleClose()}
       onClickCapture={handleClickCapture}
       className={className || 'inline'}
     >

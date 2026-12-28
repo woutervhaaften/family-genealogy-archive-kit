@@ -20,7 +20,7 @@ import {
 import { safeHref } from '../../utils/safeUrl';
 import { citationToPreviewTarget, HoverPreviewCard } from './HoverPreviewCard';
 import { GroupedToolCalls, InlineToolCall, isSuggestionCall, ToolBlock } from './InlineToolCall';
-import { EditorialProse, openCitationTarget } from './markdown';
+import { EditorialProse, hasCitationTarget, openCitationTarget } from './markdown';
 import {
   ArchiveLookupContext,
   ChatNavigationHandlers,
@@ -34,6 +34,8 @@ import {
 interface AssistantMessageProps {
   message: ArchivistMessage;
   lang: 'nl' | 'en';
+  archivistName?: string;
+  archivistAvatar?: string;
   nav: ChatNavigationHandlers;
   archive?: ArchiveLookupContext;
   isSpeaking: boolean;
@@ -96,6 +98,8 @@ function getCitationIcon(kind: ArchivistCitation['kind']) {
 export const AssistantMessage: React.FC<AssistantMessageProps> = ({
   message,
   lang,
+  archivistName: archivistNameProp,
+  archivistAvatar: archivistAvatarProp,
   nav,
   archive,
   isSpeaking,
@@ -107,7 +111,8 @@ export const AssistantMessage: React.FC<AssistantMessageProps> = ({
   onRegenerate,
 }) => {
   const { site } = useArchiveConfig();
-  const archivistName = getArchivistName(site, lang);
+  const archivistName = archivistNameProp || getArchivistName(site, lang);
+  const archivistAvatar = archivistAvatarProp || site.archivist.avatarUrl || '/archivist-avatar.svg';
   const [sourcesExpanded, setSourcesExpanded] = useState(false);
   const [mentionedExpanded, setMentionedExpanded] = useState(false);
   const [thinkingExpanded, setThinkingExpanded] = useState(false);
@@ -119,7 +124,8 @@ export const AssistantMessage: React.FC<AssistantMessageProps> = ({
 
   // For legacy saved turns lacking inline [1] citations, collect linked people & artifacts
   // into a compact collapsible toggle instead of a noisy multi-row pile.
-  const hasInlineCitations = /\[\d+(?:\s*,\s*\d+)*\]/.test(combinedText);
+  const hasInlineCitations =
+    citations.length > 0 && /\[\d{1,3}(?:\s*[-–—,;]\s*\d{1,3})*\]/.test(combinedText);
   const legacyPeople = !hasInlineCitations ? (message.people ?? []).filter(Boolean) : [];
   const legacyArtifacts = !hasInlineCitations ? (message.artifacts ?? []).filter(Boolean) : [];
   const legacyMentionCount = legacyPeople.length + legacyArtifacts.length;
@@ -154,14 +160,20 @@ export const AssistantMessage: React.FC<AssistantMessageProps> = ({
   const hasRunningTool = blocks.some((b) => b.type === 'tool' && b.status === 'running');
   const hasAnyProse = lastTextBlockIdx >= 0;
   const showLiveStatus = Boolean(
-    message.streaming && !hasRunningTool && (!hasAnyProse || message.statusPhase === 'thinking'),
+    message.streaming &&
+      !message.background &&
+      !hasRunningTool &&
+      (!hasAnyProse || message.statusPhase === 'thinking'),
   );
 
   if (message.error) {
     return (
       <div className="py-1">
-        <div className="rounded-2xl bg-[#FDF1EE] border border-[#F3C9BE] px-4 py-3 text-[13.5px] text-[#9A3412] leading-relaxed">
-          {message.text}
+        <div className="rounded-2xl bg-[#FDF1EE] border border-[#F3C9BE] px-4 py-3 text-[14px] text-[#9A3412] leading-relaxed">
+          {message.text ||
+            (lang === 'nl'
+              ? `${archivistName} kon dit antwoord niet afmaken. Probeer het opnieuw.`
+              : `${archivistName} could not finish this answer. Please try again.`)}
         </div>
       </div>
     );
@@ -180,13 +192,13 @@ export const AssistantMessage: React.FC<AssistantMessageProps> = ({
       {/* Subtle Archivist attribution header */}
       <div className="flex items-center gap-2 mb-1">
         <img
-          src={site.archivist.avatarUrl || '/archivist-avatar.svg'}
+          src={archivistAvatar}
           alt={archivistName}
           loading="lazy"
           decoding="async"
           className="w-6 h-6 rounded-full object-cover ring-1 ring-[#DFC097]/80 shrink-0"
         />
-        <span className="font-serif-editorial text-[13.5px] font-medium text-[#4A453D]">
+        <span className="font-serif-editorial text-[14px] font-medium text-[#4A453D]">
           {archivistName}
         </span>
       </div>
@@ -237,7 +249,7 @@ export const AssistantMessage: React.FC<AssistantMessageProps> = ({
               <div
                 role="status"
                 aria-live="polite"
-                className="inline-flex items-center gap-2.5 py-1 text-[13px] text-[#7B756A]"
+                className="inline-flex items-center gap-2.5 py-1 text-[12px] text-[#7B756A]"
               >
                 <span className="inline-flex items-center gap-1" aria-hidden="true">
                   <span className="w-1.5 h-1.5 rounded-full bg-[#B8633C] animate-bounce [animation-delay:-0.25s]" />
@@ -287,11 +299,29 @@ export const AssistantMessage: React.FC<AssistantMessageProps> = ({
               archive={archive}
               lang={lang}
               streamingCursor={Boolean(
-                message.streaming && !hasRunningTool && seg.origIdx === lastTextBlockIdx,
+                message.streaming && !message.background && !hasRunningTool && seg.origIdx === lastTextBlockIdx,
               )}
             />
           );
         })}
+
+        {/* The live stream dropped, but the server is still writing: calm pulse, no error */}
+        {message.streaming && message.background && (
+          <div
+            role="status"
+            className="flex items-center gap-2.5 py-1 font-serif-editorial italic text-[14.5px] text-[#7B756A]"
+          >
+            <span
+              aria-hidden="true"
+              className="h-2 w-2 shrink-0 rounded-full bg-[#1B433B] animate-pulse"
+            />
+            <span>
+              {lang === 'nl'
+                ? `${archivistName} werkt op de achtergrond aan je antwoord...`
+                : `${archivistName} is finishing your answer in the background...`}
+            </span>
+          </div>
+        )}
 
         {/* Clean Claude.ai Action Row + Compact Collapsible Numbered References Toggle */}
         {!message.streaming && combinedText && (
@@ -302,7 +332,7 @@ export const AssistantMessage: React.FC<AssistantMessageProps> = ({
                 onClick={onCopy}
                 title={lang === 'nl' ? 'Kopieer antwoord' : 'Copy answer'}
                 aria-label={lang === 'nl' ? 'Kopieer antwoord' : 'Copy answer'}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11.5px] text-[#7D776D] hover:text-[#1C1A17] hover:bg-[#EFECE4] transition-colors"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[12px] text-[#7D776D] hover:text-[#1C1A17] hover:bg-[#EFECE4] transition-colors"
               >
                 {copied ? (
                   <Check className="w-3.5 h-3.5 text-[#1F514C]" />
@@ -325,7 +355,7 @@ export const AssistantMessage: React.FC<AssistantMessageProps> = ({
                 onClick={onToggleSpeak}
                 title={lang === 'nl' ? 'Voorlezen' : 'Read aloud'}
                 aria-label={lang === 'nl' ? 'Voorlezen' : 'Read aloud'}
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11.5px] transition-colors ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[12px] transition-colors ${
                   isSpeaking
                     ? 'bg-[#1F514C] text-[#FAF9F5]'
                     : isLoadingSpeech
@@ -361,7 +391,7 @@ export const AssistantMessage: React.FC<AssistantMessageProps> = ({
                   onClick={onRegenerate}
                   title={lang === 'nl' ? 'Opnieuw genereren' : 'Regenerate response'}
                   aria-label={lang === 'nl' ? 'Opnieuw genereren' : 'Regenerate response'}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11.5px] text-[#7D776D] hover:text-[#1C1A17] hover:bg-[#EFECE4] transition-colors"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[12px] text-[#7D776D] hover:text-[#1C1A17] hover:bg-[#EFECE4] transition-colors"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">
@@ -377,7 +407,7 @@ export const AssistantMessage: React.FC<AssistantMessageProps> = ({
                   type="button"
                   onClick={() => setMentionedExpanded((v) => !v)}
                   aria-expanded={mentionedExpanded}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11.5px] font-medium text-[#5C564C] hover:text-[#1C1A17] bg-[#F3F1EB]/70 hover:bg-[#EAE6DC] border border-[#E6E2D8] transition-colors"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[12px] font-medium text-[#5C564C] hover:text-[#1C1A17] bg-[#F3F1EB]/70 hover:bg-[#EAE6DC] border border-[#E6E2D8] transition-colors"
                 >
                   <User className="w-3 h-3 text-[#1F514C]" />
                   <span>
@@ -396,7 +426,7 @@ export const AssistantMessage: React.FC<AssistantMessageProps> = ({
                   type="button"
                   onClick={() => setSourcesExpanded((v) => !v)}
                   aria-expanded={sourcesExpanded}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11.5px] font-medium text-[#5C564C] hover:text-[#1C1A17] bg-[#F3F1EB]/70 hover:bg-[#EAE6DC] border border-[#E6E2D8] transition-colors"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[12px] font-medium text-[#5C564C] hover:text-[#1C1A17] bg-[#F3F1EB]/70 hover:bg-[#EAE6DC] border border-[#E6E2D8] transition-colors"
                 >
                   <BookOpen className="w-3 h-3 text-[#1F514C]" />
                   <span>
@@ -495,19 +525,13 @@ export const AssistantMessage: React.FC<AssistantMessageProps> = ({
         {!message.streaming && sourcesExpanded && citations.length > 0 && (
           <div className="mt-1.5 rounded-xl border border-[#E6E2D8] bg-white/85 divide-y divide-[#F0ECE3] font-sans overflow-hidden">
             {citations.map((cit) => {
-              const hasAction = Boolean(
-                cit.personId ||
-                  cit.artifactId ||
-                  cit.kind === 'person' ||
-                  cit.kind === 'artifact' ||
-                  safeHref(cit.archivedCopyUrl || cit.pdfUrl || cit.url),
-              );
+              const hasAction = hasCitationTarget(cit, nav);
               const metaParts = [cit.year, cit.repository].filter(Boolean).join(' · ');
 
               const rowInner = (
                 <div className="flex items-center justify-between gap-2.5 px-3 py-2 text-left hover:bg-[#FAF9F5] transition-colors">
                   <div className="flex items-center gap-2 min-w-0">
-                    <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-[#EFECE3] text-[#57524A] text-[10px] font-semibold shrink-0">
+                    <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-[#EFECE3] text-[#57524A] text-[11px] font-semibold shrink-0">
                       {cit.index}
                     </span>
                     {getCitationIcon(cit.kind)}
@@ -516,7 +540,7 @@ export const AssistantMessage: React.FC<AssistantMessageProps> = ({
                         {cit.title}
                       </div>
                       {metaParts && (
-                        <div className="text-[10.5px] text-[#847D72] truncate">{metaParts}</div>
+                        <div className="text-[11px] text-[#847D72] truncate">{metaParts}</div>
                       )}
                     </div>
                   </div>
@@ -533,6 +557,7 @@ export const AssistantMessage: React.FC<AssistantMessageProps> = ({
                   archive={archive}
                   lang={lang}
                   onActivate={hasAction ? () => openCitationTarget(cit, nav) : undefined}
+                  touchVariant="sheet"
                   className="block"
                 >
                   {hasAction ? (

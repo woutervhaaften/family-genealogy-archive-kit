@@ -399,7 +399,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
           {pickLang(lang, artifact.titleNl, artifact.titleEn, artifact.title)}
         </h2>
         {summaryText && (
-          <p className="mt-2.5 text-[13px] leading-relaxed text-[#C8C3B8]">
+          <p className="mt-2.5 text-[12px] leading-relaxed text-[#C8C3B8]">
             {summaryText}
           </p>
         )}
@@ -408,7 +408,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
       {/* Prominent Warm Editorial Family Relevance Callout */}
       {familyRelevance && (
         <div className="rounded-xl border border-[#E5C97B]/25 bg-gradient-to-br from-[#27231B] to-[#1D1B17] px-4 py-3.5 shadow-[inset_0_1px_0_rgba(245,232,192,0.06)]">
-          <div className="flex items-center gap-1.5 text-[10.5px] font-semibold tracking-wider text-[#E5C97B] uppercase">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wider text-[#E5C97B] uppercase">
             <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{lang === 'nl' ? 'Relevantie voor de familie' : 'Family relevance'}</span>
           </div>
@@ -420,7 +420,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
 
       {/* Active callout explanation */}
       {activeCallout && (
-        <div className="rounded-xl border border-[#E5C97B]/40 bg-[#292519] p-3 text-xs text-[#F5E8C0]">
+        <div className="rounded-xl border border-[#E5C97B]/40 bg-[#292519] p-3 text-[12px] text-[#F5E8C0]">
           <div className="font-semibold text-[#F6D986]">{localizeCalloutLabel(activeCallout, lang)}</div>
           <p className="mt-1 leading-relaxed text-[#E7DCB8]">
             {calloutDetail(activeCallout, lang)}
@@ -439,7 +439,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
                 key={c.id ?? index}
                 aria-pressed={active}
                 onClick={() => focusCallout(c)}
-                className={`flex max-sm:min-h-10 w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left text-xs transition ${
+                className={`flex max-sm:min-h-10 w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left text-[12px] transition ${
                   active
                     ? 'bg-[#363228] text-[#F6E3A6] ring-1 ring-[#E5C97B]/50'
                     : 'bg-[#22211E] text-[#DEDAD0] hover:bg-[#2B2926]'
@@ -463,7 +463,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
                 if (!isDesktopViewport()) setShowSidebar(false);
                 onSelectArtifact(comp.id);
               }}
-              className="flex max-sm:min-h-10 w-full items-center gap-2.5 rounded-xl bg-[#22211E] px-3.5 py-2.5 text-left text-xs text-[#DEDAD0] transition hover:bg-[#2B2926]"
+              className="flex max-sm:min-h-10 w-full items-center gap-2.5 rounded-xl bg-[#22211E] px-3.5 py-2.5 text-left text-[12px] text-[#DEDAD0] transition hover:bg-[#2B2926]"
             >
               <Columns2 className="h-3.5 w-3.5 shrink-0 text-[#8F8A80]" />
               <span className="truncate">
@@ -477,30 +477,30 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
 
       {(parsedText || pending || failed) && (
         <div className="border-t border-white/10 pt-4">
-          <div className="flex min-h-11 items-center justify-between gap-2 sm:min-h-6">
-            <span className="text-xs font-medium text-[#9A958A]">{t('Transcriptie', 'Parsed text')}</span>
+          <div className="flex min-h-11 items-center justify-between gap-2 sm:min-h-7">
+            <span className="text-[12px] font-medium text-[#9A958A]">{t('Transcriptie', 'Parsed text')}</span>
             {parsedText && languageSwitch}
           </div>
           {parsedText ? (
             <>
-              <p className="mt-2.5 line-clamp-5 min-h-[6.25rem] text-xs leading-relaxed whitespace-pre-line text-[#D8D4CA]">
+              <p className="mt-2.5 line-clamp-5 min-h-[6.25rem] text-[12px] leading-relaxed whitespace-pre-line text-[#D8D4CA]">
                 {parsedText}
               </p>
               <button
                 onClick={() => setFullTextMode(true)}
-                className="mt-2 min-h-10 text-xs font-medium text-[#F2EFE8] underline underline-offset-4 hover:text-[#E5C97B] sm:min-h-6"
+                className="mt-2 inline-flex h-10 items-center text-[12px] font-medium text-[#F2EFE8] underline underline-offset-4 hover:text-[#E5C97B] sm:h-6"
               >
                 {t('Lees volledige transcriptie', 'Read full transcription')}
               </button>
             </>
           ) : failed ? (
             <>
-              <p role="status" className="mt-2.5 min-h-[6.25rem] text-xs text-[#D8D4CA]">
+              <p role="status" className="mt-2.5 min-h-[6.25rem] text-[12px] text-[#D8D4CA]">
                 {t('De transcriptie kon niet worden geladen.', 'The transcription could not be loaded.')}
               </p>
               <button
                 onClick={retry}
-                className="mt-2 min-h-10 text-xs text-[#F2EFE8] underline underline-offset-4 hover:text-[#E5C97B] sm:min-h-6"
+                className="mt-2 inline-flex h-10 items-center text-[12px] text-[#F2EFE8] underline underline-offset-4 hover:text-[#E5C97B] sm:h-6"
               >
                 {t('Opnieuw proberen', 'Try again')}
               </button>
@@ -524,7 +524,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
       {/* Source */}
       <div className="border-t border-white/10 pt-4">
         <div className="text-[11px] font-medium text-[#8F8A80]">{t('Bron', 'Source')}</div>
-        <div className="mt-1 text-xs leading-relaxed text-[#D8D4CA]">{artifact.archiveSource}</div>
+        <div className="mt-1 text-[12px] leading-relaxed text-[#D8D4CA]">{artifact.archiveSource}</div>
         {(originalSourceUrl || localCopyUrl) && (
           <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2.5">
             {originalSourceUrl && (
@@ -532,7 +532,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
                 href={originalSourceUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex max-sm:min-h-10 items-center gap-1.5 rounded-full bg-[#F2EFE8] px-3.5 py-2 text-xs font-medium text-[#171614] transition hover:bg-white focus-visible:ring-2 focus-visible:ring-[#E5C97B] focus-visible:outline-none"
+                className="inline-flex max-sm:min-h-10 items-center gap-1.5 rounded-full bg-[#F2EFE8] px-3.5 py-2 text-[12px] font-medium text-[#171614] transition hover:bg-white focus-visible:ring-2 focus-visible:ring-[#E5C97B] focus-visible:outline-none"
               >
                 {t('Originele bron bekijken', 'View original source')}
                 <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -543,7 +543,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
                 href={localCopyUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex max-sm:min-h-10 items-center gap-1.5 rounded-sm text-xs text-[#C8C3B8] underline decoration-white/25 underline-offset-4 transition hover:text-white hover:decoration-white/60 focus-visible:ring-2 focus-visible:ring-[#E5C97B] focus-visible:outline-none"
+                className="inline-flex max-sm:min-h-10 items-center gap-1.5 rounded-sm text-[12px] text-[#C8C3B8] underline decoration-white/25 underline-offset-4 transition hover:text-white hover:decoration-white/60 focus-visible:ring-2 focus-visible:ring-[#E5C97B] focus-visible:outline-none"
               >
                 <Archive className="h-3.5 w-3.5" aria-hidden="true" />
                 {t('Lokale archiefkopie', 'Local archive copy')}
@@ -560,7 +560,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
             <span className="font-serif-editorial text-lg text-[#F2EFE8]">
               {t('Gekoppelde personen', 'Linked people')}
             </span>
-            <span className="inline-flex items-center gap-1 text-xs text-[#8F8A80]">
+            <span className="inline-flex items-center gap-1 text-[12px] text-[#8F8A80]">
               <Users className="h-3 w-3" /> {linkedPeople.length}
             </span>
           </div>
@@ -572,7 +572,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
                   onClose();
                   onSelectPerson(p.id);
                 }}
-                className="inline-flex max-sm:min-h-10 max-w-full items-center gap-2 rounded-full bg-[#242320] py-1 pr-3 pl-1 text-xs text-[#EAE6DC] transition hover:bg-[#33312C]"
+                className="inline-flex max-sm:min-h-10 max-w-full items-center gap-2 rounded-full bg-[#242320] py-1 pr-3 pl-1 text-[12px] text-[#EAE6DC] transition hover:bg-[#33312C]"
               >
                 {/* Light backing keeps the dark initials legible on this panel */}
                 <span className="shrink-0 rounded-full bg-[#F2EFE8]">
@@ -594,7 +594,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
     <div className="flex min-h-0 flex-auto flex-col overflow-hidden px-5 sm:px-6">
       <button
         onClick={() => setFullTextMode(false)}
-        className="mb-3 inline-flex max-sm:min-h-10 items-center gap-1.5 text-xs text-[#A39E93] hover:text-white"
+        className="mb-3 inline-flex max-sm:min-h-10 items-center gap-1.5 text-[12px] text-[#A39E93] hover:text-white"
       >
         <ChevronLeft className="h-3.5 w-3.5" /> {t('Terug naar archiefstuk', 'Back to artifact')}
       </button>
@@ -602,7 +602,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
         <h3 className="font-serif-editorial text-2xl text-[#F7F4EC]">{t('Transcriptie', 'Parsed text')}</h3>
         {languageSwitch}
       </div>
-      <div className="min-h-0 flex-auto overflow-y-auto overscroll-contain pr-2 text-[13px] leading-relaxed whitespace-pre-line text-[#E3DFD6]">
+      <div className="min-h-0 flex-auto overflow-y-auto overscroll-contain pr-2 text-[12px] leading-relaxed whitespace-pre-line text-[#E3DFD6]">
         {parsedText}
       </div>
     </div>
@@ -619,7 +619,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
     >
       {/* Top Bar Counter & Controls */}
       <div className="pointer-events-none fixed top-4 right-4 left-4 z-20 flex items-center justify-between sm:top-5 sm:right-6 sm:left-6">
-        <div className="pointer-events-auto rounded-full bg-[#0D0D0C]/75 px-2.5 py-1 font-mono text-xs tracking-wider whitespace-nowrap text-[#9A958A]">
+        <div className="pointer-events-auto rounded-full bg-[#0D0D0C]/75 px-2.5 py-1 font-mono text-[12px] tracking-wider whitespace-nowrap text-[#9A958A]">
           {String(currentIdx + 1).padStart(4, '0')} &nbsp;/&nbsp; {String(allArtifacts.length).padStart(4, '0')}
         </div>
         <div className="pointer-events-auto flex items-center gap-2">
@@ -645,6 +645,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
             <Info className="h-4 w-4" />
           </button>
           <button
+            type="button"
             onClick={onClose}
             className="flex h-10 w-10 items-center justify-center rounded-full bg-[#1E1D1B] text-[#CFCBC2] transition hover:bg-[#2C2A27] hover:text-white sm:h-9 sm:w-9"
             title={t('Sluiten', 'Close')}
@@ -669,6 +670,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
         }}
         onMouseMove={(e) => {
           if (!isDragging) return;
+          suppressClickUntilRef.current = Date.now() + 250;
           setPan({ x: e.clientX - dragStart.x, y: e.clientY - dragStart.y });
         }}
         onMouseUp={() => setIsDragging(false)}
@@ -701,11 +703,17 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
         )}
 
         {/* Stage: a size container, so the scan always fits the space left by the caption */}
-        <div className="min-h-0 w-full flex-1 px-4 pt-18 pb-3 sm:px-18">
-          <div className="flex h-full w-full items-center justify-center [container-type:size]">
+        <div
+          className="min-h-0 w-full flex-1 px-4 pt-18 pb-3 sm:px-18"
+          onClick={(event) => {
+            // Only empty stage space is a backdrop, never the scan, controls or a pan/swipe.
+            if (event.target === event.currentTarget && Date.now() >= suppressClickUntilRef.current) onClose();
+          }}
+        >
+          <div className="pointer-events-none flex h-full w-full items-center justify-center [container-type:size]">
             {/* Zoomable Scan Container */}
             <div
-              className={`relative shrink-0 transition-transform ${
+              className={`pointer-events-auto relative shrink-0 transition-transform ${
                 isDragging ? 'duration-0 cursor-grabbing' : 'duration-300 ease-out'
               } ${zoom > 1 ? 'cursor-grab' : 'cursor-zoom-in'}`}
               style={{
@@ -745,7 +753,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
           {/* Callout explanation, for when the inspector is out of view */}
           {activeCallout && (
             <div
-              className={`pointer-events-none absolute bottom-full left-1/2 mb-2 w-[min(32rem,calc(100%-2rem))] -translate-x-1/2 rounded-xl border border-[#E5C97B]/40 bg-[#292519]/95 px-3 py-2 text-xs ${
+              className={`pointer-events-none absolute bottom-full left-1/2 mb-2 w-[min(32rem,calc(100%-2rem))] -translate-x-1/2 rounded-xl border border-[#E5C97B]/40 bg-[#292519]/95 px-3 py-2 text-[12px] ${
                 showSidebar ? 'lg:hidden' : ''
               }`}
             >
@@ -801,7 +809,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
                 {formatArtifactDate(artifact.date, lang)} · {artifact.archiveSource}
               </div>
             </div>
-            <div className="flex items-center rounded-full bg-[#1A1917] p-0.5 text-xs text-[#CFCBC2] ring-1 ring-white/10 sm:justify-self-end">
+            <div className="flex items-center rounded-full bg-[#1A1917] p-0.5 text-[12px] text-[#CFCBC2] ring-1 ring-white/10 sm:justify-self-end">
               <button
                 onClick={() => zoomBy(-0.35)}
                 className="flex h-10 w-10 items-center justify-center rounded-full transition hover:text-white sm:h-8 sm:w-8"
@@ -862,7 +870,7 @@ export const ArtifactLightbox: React.FC<ArtifactLightboxProps> = ({
             >
               <div className="mx-auto h-1 w-10 rounded-full bg-white/20" />
               <div className="mt-2 flex items-center justify-between">
-                <span className="text-xs font-medium text-[#9A958A]">{t('Details', 'Details')}</span>
+                <span className="text-[12px] font-medium text-[#9A958A]">{t('Details', 'Details')}</span>
                 <button
                   onClick={() => setShowSidebar(false)}
                   className="-mr-2 flex h-10 w-10 items-center justify-center rounded-full text-[#CFCBC2] transition hover:bg-[#2C2A27] hover:text-white"

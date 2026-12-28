@@ -47,6 +47,14 @@ import {
   VerificationKind,
 } from '../utils/treeLayout';
 import { pickLang, translateArtifactCategory, translateEventType, useLanguage } from '../utils/i18n';
+import { safeHref } from '../utils/safeUrl';
+import {
+  buildPersonMentionIndex,
+  PersonMentionLink,
+  resolveParagraphMentions,
+  splitSentenceSpans,
+  stripStoryMarkdown,
+} from './RichStoryText';
 
 // Archive JSON sometimes stores text fields as numbers, including dates and captions.
 type RecordValue = string | number | null | undefined;
@@ -505,12 +513,11 @@ export const photoYear = (year: string | number | null | undefined, lang: Lang):
 const isFamilyDocument = (url: RecordValue): url is string => typeof url === 'string' && url.startsWith('/documents/');
 const isFamilyPdf = (url: RecordValue) => isFamilyDocument(url) && /\.pdf$/i.test(url.split(/[?#]/)[0]);
 
-type Preview = { anchor: Box } & (
-  | { kind: 'source'; source: SourceRecord }
-  | { kind: 'artifact'; artifact: Artifact }
-);
-type PreviewContent = { kind: 'source'; source: SourceRecord } | { kind: 'artifact'; artifact: Artifact };
-type PreviewHandlers = Pick<
+type PreviewContent =
+  | { kind: 'source'; source: SourceRecord; artifact?: Artifact }
+  | { kind: 'artifact'; artifact: Artifact };
+type Preview = { anchor: Box } & PreviewContent;
+export type PreviewHandlers = Pick<
   React.HTMLAttributes<HTMLElement>,
   'onMouseMove' | 'onMouseLeave' | 'onFocus' | 'onBlur'
 >;
@@ -564,6 +571,316 @@ const PdfPreview: React.FC<{ url: string }> = ({ url }) => {
   );
 };
 
+/* ------------------------------------------------------------------ */
+/* Source preview                                                      */
+/* ------------------------------------------------------------------ */
+
+type AnnotatedSource = SourceRecord & { notes?: RecordValue; date?: RecordValue };
+const sourceNotes = (source: SourceRecord) => stripStoryMarkdown(recordText((source as AnnotatedSource).notes));
+
+/** The exact date where the record has one, such as the day a newspaper appeared; otherwise its year. */
+const sourceDate = (source: SourceRecord, lang: Lang) =>
+  formatRecordDate((source as AnnotatedSource).date, lang) || getDisplayYear(source);
+
+/** http and https addresses of one page are the same page; a bare homepage identifies no record at all. */
+const recordUrl = (url: RecordValue): string => {
+  const bare = recordText(url).trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  return bare.startsWith('/') || bare.includes('/') ? bare : '';
+};
+
+/** Words for comparing records: lowercase, without accents, split on everything else. */
+const toWords = (text: string): string[] =>
+  text
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+
+/** One stable list per archive, so the lookup below is built only once for it. */
+const artifactLists = new WeakMap<Map<string, Artifact>, { size: number; list: Artifact[] }>();
+function listArtifacts(artifactsById: Map<string, Artifact>): Artifact[] {
+  const cached = artifactLists.get(artifactsById);
+  if (cached && cached.size === artifactsById.size) return cached.list;
+  const list = [...artifactsById.values()];
+  artifactLists.set(artifactsById, { size: list.length, list });
+  return list;
+}
+
+const artifactLookups = new WeakMap<Iterable<Artifact>, Map<string, Artifact[]>>();
+/** Artifacts by everything a source can refer to them with; the prefix keeps the kinds of link apart. */
+function getArtifactLookup(artifacts: Iterable<Artifact>): Map<string, Artifact[]> {
+  const cached = artifactLookups.get(artifacts);
+  if (cached) return cached;
+  const lookup = new Map<string, Artifact[]>();
+  for (const art of artifacts) {
+    const { sourceId } = art as Artifact & { sourceId?: string };
+    const keys = new Set([
+      `id:${art.id}`,
+      sourceId && `source:${sourceId}`,
+      art.imageUrl && `image:${art.imageUrl}`,
+      art.imageUrl && `copy:${art.imageUrl}`,
+      art.archivedCopyUrl && `copy:${art.archivedCopyUrl}`,
+      recordUrl(art.sourceUrl) && `url:${recordUrl(art.sourceUrl)}`,
+    ]);
+    for (const key of keys) {
+      if (!key) continue;
+      const list = lookup.get(key);
+      if (list) list.push(art);
+      else lookup.set(key, [art]);
+    }
+  }
+  // A one-off iterator is used up now, so only lists that can be passed again are remembered.
+  if (Array.isArray(artifacts)) artifactLookups.set(artifacts, lookup);
+  return lookup;
+}
+
+/** The scan in this archive that belongs to a source: by explicit link first, by shared address last. */
+export function findLinkedArtifactForSource(
+  source: SourceRecord,
+  artifacts: Iterable<Artifact>
+): Artifact | undefined {
+  const lookup = getArtifactLookup(artifacts);
+  const matches =
+    [
+      `source:${source.id}`,
+      `id:scan-${source.id}`,
+      source.scanImageUrl && `image:${source.scanImageUrl}`,
+      source.archivedCopyUrl && `copy:${source.archivedCopyUrl}`,
+      recordUrl(source.url) && `url:${recordUrl(source.url)}`,
+    ]
+      .map((key) => (key ? lookup.get(key) : undefined))
+      .find((list) => list) ?? [];
+  if (matches.length <= 1) return matches[0];
+  // Several scans of one record: the one whose title resembles the source most.
+  const wanted = new Set(toWords(source.title).filter((w) => w.length > 3));
+  const overlap = (art: Artifact) =>
+    new Set(toWords(`${art.title} ${art.titleNl ?? ''}`).filter((w) => wanted.has(w))).size;
+  return matches.reduce((best, art) => (overlap(art) > overlap(best) ? art : best));
+}
+
+/** Older records link over plain http; anything that is not a web address or a path on this site is dropped. */
+const sourceHref = (url?: string) => safeHref(url) ?? (url && /^http:\/\/[^\\\s]+$/i.test(url) ? url : undefined);
+const isImageUrl = (url: RecordValue): url is string =>
+  typeof url === 'string' && url !== '' && !/\.(?:pdf|html?)$/i.test(url.split(/[?#]/)[0]);
+
+const clipText = (text: string, max: number) =>
+  text.length <= max ? text : `${text.slice(0, max).replace(/\s+\S*$/, '')}…`;
+
+/** Bottom sheet on phones, centred card on desktop. Shows a source without leaving the person. */
+export const SourcePreviewSheet: React.FC<{
+  source: SourceRecord;
+  linkedArtifact?: Artifact;
+  onClose: () => void;
+  onOpenArtifact?: (id: string) => void;
+}> = ({ source, linkedArtifact, onClose, onOpenArtifact }) => {
+  const { lang, t } = useLanguage();
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const [imageFailed, setImageFailed] = useState(false);
+
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    panelRef.current?.focus({ preventScroll: true });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        // Only this sheet closes; the drawer or page underneath stays where it was.
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (!e.repeat) onCloseRef.current();
+        return;
+      }
+      if (e.key !== 'Tab' || !panelRef.current) return;
+      const items = [...panelRef.current.querySelectorAll<HTMLElement>('a[href], button:not([disabled])')];
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      const inside = panelRef.current.contains(active) && active !== panelRef.current;
+      if (e.shiftKey ? !inside || active === first : !inside || active === last) {
+        e.preventDefault();
+        (e.shiftKey ? last : first)?.focus();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      opener?.focus?.({ preventScroll: true });
+    };
+  }, []);
+
+  const date = sourceDate(source, lang);
+  const notes = sourceNotes(source);
+  const transcription = linkedArtifact
+    ? stripStoryMarkdown(
+        pickRecordText(lang, linkedArtifact.parsedTextNl, linkedArtifact.parsedTextEn, linkedArtifact.parsedText)
+      )
+    : '';
+  const summary = linkedArtifact
+    ? stripStoryMarkdown(
+        pickRecordText(lang, linkedArtifact.summaryNl, linkedArtifact.summaryEn, linkedArtifact.summary)
+      )
+    : '';
+  // The notes often hold the same transcription; showing it twice helps nobody.
+  const excerpt = [transcription, summary].find((text) => text && !notes.startsWith(text.slice(0, 80)));
+  const imageUrl = [linkedArtifact?.imageUrl, source.scanImageUrl].find(isImageUrl);
+  const pdfUrl = [source.url, source.pdfUrl].find(isFamilyPdf);
+  const href = sourceHref(source.url);
+  const copyHref = source.archivedCopyUrl !== source.url ? sourceHref(source.archivedCopyUrl) : undefined;
+
+  // The scan viewer sits below this layer, so the sheet makes way first.
+  const openScan =
+    linkedArtifact && onOpenArtifact
+      ? () => {
+          onClose();
+          onOpenArtifact(linkedArtifact.id);
+        }
+      : undefined;
+  const image = imageUrl && !imageFailed && (
+    <img
+      src={imageUrl}
+      alt={linkedArtifact ? artifactTitle(linkedArtifact, lang) : source.title}
+      decoding="async"
+      onError={() => setImageFailed(true)}
+      className="h-full w-full object-contain"
+    />
+  );
+  const imageCls =
+    'group relative flex h-40 w-full items-center justify-center overflow-hidden rounded-xl border border-[#E5E1D7] bg-[#F4F2EC] p-2 transition hover:border-[#1F514C] sm:h-48';
+  const zoomHint = (
+    <span className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-full bg-[#1C1A17]/80 px-2.5 py-1 text-[11px] font-medium text-[#FAF9F5]">
+      <Maximize2 className="h-3 w-3" />
+      {t('Vergroot', 'Enlarge')}
+    </span>
+  );
+  const label = 'text-[11px] font-semibold tracking-wider text-[#7B756A] uppercase';
+  const textBox =
+    'mt-1.5 max-h-48 overflow-y-auto overscroll-contain rounded-lg border border-[#ECE8DF] bg-white p-3 text-[12px] leading-relaxed break-words whitespace-pre-line text-[#3D3A34]';
+  const action =
+    'inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-full px-4 text-[14px] font-medium whitespace-nowrap transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1F514C]';
+  const secondary = `${action} border border-[#C8DFDB] bg-white text-[#1F514C] hover:border-[#1F514C] hover:bg-[#EDF5F3]`;
+  const primary = `${action} bg-[#1F514C] text-white hover:bg-[#173F3B]`;
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[9990] flex items-end justify-center bg-[#1C1A17]/45 backdrop-blur-sm transition-opacity duration-200 motion-reduce:transition-none sm:items-center sm:p-6 starting:opacity-0"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={source.title}
+        tabIndex={-1}
+        className="drawer-shadow flex max-h-[82vh] w-full flex-col overflow-hidden rounded-t-2xl bg-[#FAF9F5] text-[#1C1A17] outline-none transition-transform duration-200 motion-reduce:transition-none sm:max-w-lg sm:rounded-2xl starting:translate-y-6"
+      >
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#ECE8DF] py-1.5 pr-1.5 pl-5">
+          <div className="flex min-w-0 items-center gap-2">
+            <SourceBadge source={source} />
+            {date && <span className="shrink-0 text-[12px] font-medium text-[#7B756A] tabular-nums">{date}</span>}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t('Sluit bronvoorbeeld', 'Close source preview')}
+            className="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full text-[#6B665D] transition hover:bg-[#ECE8DF] hover:text-[#1C1A17] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#1F514C]"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 py-4">
+          <div>
+            <h3 className="font-serif-editorial text-[20px] leading-snug break-words">{source.title}</h3>
+            <dl className="mt-3 space-y-2.5 text-[12px] leading-relaxed text-[#3D3A34]">
+              {source.repository && (
+                <div>
+                  <dt className={label}>{t('Archiefinstelling', 'Repository')}</dt>
+                  <dd className="break-words">{source.repository}</dd>
+                </div>
+              )}
+              {source.reference && (
+                <div>
+                  <dt className={label}>{t('Akte / referentie', 'Record / reference')}</dt>
+                  <dd className="[overflow-wrap:anywhere]">{source.reference}</dd>
+                </div>
+              )}
+            </dl>
+          </div>
+
+          {image &&
+            (openScan ? (
+              <button
+                type="button"
+                onClick={openScan}
+                className={imageCls}
+                aria-label={t('Bekijk volledige scan', 'View full scan')}
+              >
+                {image}
+                {zoomHint}
+              </button>
+            ) : (
+              <a href={imageUrl} target="_blank" rel="noopener noreferrer" className={imageCls}>
+                {image}
+                {zoomHint}
+              </a>
+            ))}
+
+          {pdfUrl && (
+            <div className="overflow-hidden rounded-xl border border-[#ECE8DF]">
+              <PdfPreview key={pdfUrl} url={pdfUrl} />
+            </div>
+          )}
+
+          {excerpt && (
+            <div>
+              <div className={label}>
+                {excerpt === transcription
+                  ? t('Transcriptie van de scan', 'Transcription of the scan')
+                  : t('Samenvatting van de scan', 'Summary of the scan')}
+              </div>
+              <div className={textBox}>{clipText(excerpt, 1200)}</div>
+            </div>
+          )}
+
+          {notes && (
+            <div>
+              <div className={label}>{t('Transcriptie / broninhoud', 'Transcription / source notes')}</div>
+              <div className={textBox}>{notes}</div>
+            </div>
+          )}
+        </div>
+
+        {(openScan || href || copyHref) && (
+          <div className="flex shrink-0 flex-wrap gap-2 border-t border-[#ECE8DF] px-5 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-4">
+            {openScan && (
+              <button type="button" onClick={openScan} className={primary}>
+                <Maximize2 className="h-4 w-4 shrink-0" />
+                {t('Bekijk volledige scan', 'View full scan')}
+              </button>
+            )}
+            {href && (
+              <a href={href} target="_blank" rel="noopener noreferrer" className={openScan ? secondary : primary}>
+                {t('Originele bron openen', 'Open original source')}
+                <ExternalLink className="h-4 w-4 shrink-0" />
+              </a>
+            )}
+            {copyHref && (
+              <a href={copyHref} target="_blank" rel="noopener noreferrer" className={secondary}>
+                <FileText className="h-4 w-4 shrink-0" />
+                {t('Archiefkopie', 'Archived copy')}
+              </a>
+            )}
+          </div>
+        )}
+      </div>
+    </div>,
+    document.body
+  );
+};
+
 const PreviewCard: React.FC<{ preview: Preview }> = ({ preview }) => {
   const { lang, t } = useLanguage();
   if (preview.kind === 'artifact') {
@@ -588,19 +905,33 @@ const PreviewCard: React.FC<{ preview: Preview }> = ({ preview }) => {
     );
   }
   const { source } = preview;
+  const scanUrl = [preview.artifact?.imageUrl, source.scanImageUrl].find(isImageUrl);
+  const notes = sourceNotes(source);
   return (
     <>
-      {isFamilyPdf(source.url) && (
+      {isFamilyPdf(source.url) ? (
         <PdfPreview key={source.url} url={source.url!} />
+      ) : (
+        scanUrl && (
+          <div className="flex h-36 items-center justify-center border-b border-[#ECE8DF] bg-[#F4F2EC] p-2">
+            <img
+              src={scanUrl}
+              alt=""
+              decoding="async"
+              onError={(e) => e.currentTarget.parentElement?.remove()}
+              className="max-h-full max-w-full object-contain"
+            />
+          </div>
+        )
       )}
-      <div className="space-y-2 p-4 text-xs">
+      <div className="space-y-2 p-4 text-[12px]">
         <div className="flex items-center justify-between gap-2">
           <SourceBadge source={source} />
           {getDisplayYear(source) && (
             <span className="text-[11px] text-[#8C867B]">{getDisplayYear(source)}</span>
           )}
         </div>
-        <div className="text-[13px] leading-snug font-medium">{source.title}</div>
+        <div className="text-[12px] leading-snug font-medium">{source.title}</div>
         <dl className="space-y-1.5 border-t border-[#F0EDE6] pt-2 text-[11px] leading-relaxed text-[#5C5850]">
           <div>
             <dt className="text-[#8C867B]">{t('Archiefinstelling', 'Repository')}</dt>
@@ -610,6 +941,12 @@ const PreviewCard: React.FC<{ preview: Preview }> = ({ preview }) => {
             <div>
               <dt className="text-[#8C867B]">{t('Akte / referentie', 'Record / reference')}</dt>
               <dd className="line-clamp-6 break-words">{source.reference}</dd>
+            </div>
+          )}
+          {notes && (
+            <div>
+              <dt className="text-[#8C867B]">{t('Transcriptie / broninhoud', 'Transcription / source notes')}</dt>
+              <dd className="line-clamp-5 break-words">{clipText(notes, 400)}</dd>
             </div>
           )}
           {source.url && (
@@ -630,23 +967,51 @@ export const SourceCard: React.FC<{
   handlers?: PreviewHandlers;
   /** Show the whole reference; for places without the hover preview. */
   fullReference?: boolean;
-}> = ({ source, handlers, fullReference }) => {
+  /** Makes the card open the source in place. */
+  onPreview?: () => void;
+}> = ({ source, handlers, fullReference, onPreview }) => {
   const { t } = useLanguage();
   const hasCopy = !!source.archivedCopyUrl && source.archivedCopyUrl !== source.url;
-  const cls = 'block rounded-xl border border-[#ECE8DF] bg-[#FAF9F5] p-3 text-left text-xs transition hover:border-[#3B7A82] hover:bg-[#F6F8F6]';
-  return (
-    <div className={cls} {...handlers}>
-      <div className="mb-1.5 flex items-center justify-between gap-2">
+  const cls = `block rounded-xl border border-[#ECE8DF] bg-[#FAF9F5] p-3 text-left text-[12px] transition hover:border-[#3B7A82] hover:bg-[#F6F8F6] ${
+    onPreview ? 'cursor-pointer' : ''
+  }`;
+  const stop = (e: React.MouseEvent) => e.stopPropagation();
+  const body = (
+    <>
+      <span className="mb-1.5 flex items-center justify-between gap-2">
         <SourceBadge source={source} />
         {getDisplayYear(source) && (
-          <span className="text-[10px] font-medium text-[#8C867B]">{getDisplayYear(source)}</span>
+          <span className="text-[11px] font-medium text-[#8C867B]">{getDisplayYear(source)}</span>
         )}
-      </div>
-      <div className="leading-snug font-medium text-[#1C1A17]">{source.title}</div>
-      <div className={`mt-1 text-[11px] break-words text-[#6B665D] ${fullReference ? '' : 'line-clamp-3'}`}>
+      </span>
+      <span className="block leading-snug font-medium text-[#1C1A17]">{source.title}</span>
+      <span
+        className={`mt-1 text-[11px] break-words text-[#6B665D] ${fullReference ? 'block' : 'line-clamp-3'}`}
+      >
         {source.repository}
         {source.reference ? ` · ${source.reference}` : ''}
-      </div>
+      </span>
+      {onPreview && (
+        <span className="mt-2 flex items-center gap-1 text-[11px] font-medium text-[#1F514C]">
+          <Maximize2 className="h-3 w-3 shrink-0" />
+          {t('Details / voorbeeld', 'Details / preview')}
+        </span>
+      )}
+    </>
+  );
+  return (
+    // The whole card takes the tap; the button inside gives keyboards and screen readers the same action.
+    <div className={cls} onClick={onPreview} {...handlers}>
+      {onPreview ? (
+        <button
+          type="button"
+          className="block min-h-11 w-full cursor-pointer rounded-lg text-left focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#1F514C]"
+        >
+          {body}
+        </button>
+      ) : (
+        body
+      )}
       {(source.url || hasCopy) && (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
           {source.url && (
@@ -654,6 +1019,7 @@ export const SourceCard: React.FC<{
               href={source.url}
               target="_blank"
               rel="noreferrer"
+              onClick={stop}
               className="inline-flex items-center gap-1.5 rounded-full border border-[#D5E3E4] bg-white px-3 py-1 text-[11px] max-sm:min-h-10 sm:px-2.5 font-medium whitespace-nowrap text-[#2F666D] transition hover:border-[#3B7A82] hover:bg-[#3B7A82] hover:text-white"
             >
               {isFamilyDocument(source.url) && <FileText className="h-3 w-3" />}
@@ -672,6 +1038,7 @@ export const SourceCard: React.FC<{
               href={source.archivedCopyUrl}
               target="_blank"
               rel="noreferrer"
+              onClick={stop}
               className="inline-flex items-center gap-1 rounded-full border border-[#E2DDD2] bg-white px-3 py-1 text-[11px] max-sm:min-h-10 sm:px-2.5 font-medium whitespace-nowrap text-[#5C5850] transition hover:border-[#1C1A17] hover:bg-[#1C1A17] hover:text-white"
               title={t('Lokaal opgeslagen archiefkopie in de app', 'Archived copy stored in the app')}
             >
@@ -752,6 +1119,556 @@ export function getImmediateFamily(person: Person, peopleById: Map<string, Perso
 
 export const photoCaption = (photo: GalleryPhoto, lang: Lang) =>
   pickRecordText(lang, photo.captionNl, photo.captionEn, photo.caption);
+
+/* ------------------------------------------------------------------ */
+/* Biography with sources                                              */
+/* ------------------------------------------------------------------ */
+
+export interface SubstantiatedSentence {
+  text: string;
+  citationNums: number[];
+}
+
+export interface BioSubstantiationResult {
+  paragraphs: SubstantiatedSentence[][];
+  citedSources: { num: number; source: SourceRecord; artifact?: Artifact }[];
+}
+
+type LifeFact = 'birth' | 'marriage' | 'death' | 'honour';
+
+const LIFE_FACTS: [LifeFact, RegExp][] = [
+  ['birth', /\b(?:geboren|geboorte\w*|gedoopt|doop\w*|born|birth|baptis\w+)\b/i],
+  ['marriage', /\b(?:(?:her)?trouwde\w*|(?:her)?trouwt|getrouwd|trouwakte|trouwboek|ondertrouw|huwde\w*|gehuwd|huwelijk\w*|bruiloft|married|marriages?|wedding|banns)\b/i],
+  ['death', /\b(?:overleed|overleden|overlijd\w*|stierf|gestorven|begraven|begrafenis\w*|died|death|burial|buried)\b/i],
+  ['honour', /\b(?:ridder\w*|onderscheiding\w*|onderscheiden|decorati\w+|gedecoreerd|kanselarij|chancellery|knight\w*|koninklijk besluit|royal decree|KB|orde van|orden|order of|medaille|medal|honoured)\b/i],
+];
+const readFacts = (text: string) => new Set(LIFE_FACTS.filter(([, re]) => re.test(text)).map(([fact]) => fact));
+
+/** Subjects that are written differently in the two languages, or lowercase, and still identify a source. */
+const CONCEPTS: [RegExp, number][] = [
+  [/\b(?:oranje|orange)[ -]nassau\b/i, 3],
+  [/\b(?:nederlandse leeuw|netherlands lion)\b/i, 3],
+  [/\b(?:ridder\w*|knight\w*)/i, 3],
+  [/\b(?:kanselarij|chancellery)\b/i, 3],
+  [/\b(?:ijsclub|ice(?:[- ]skating)?[- ]club)\b/i, 3],
+  [/\b(?:schaats\w*|skating)\b/i, 2],
+  [/\b(?:voorzitter|chair(?:man|woman)?|president)\b/i, 2],
+  [/\b(?:brouwerij\w*|brewer(?:y|ies))\b/i, 2],
+  [/\bknil\b/i, 3],
+  [/\b(?:voc|dutch east india company|oost-indische compagnie)\b/i, 3],
+  [/\b(?:testament\w*|last will)\b/i, 3],
+  [/\b(?:notaris\w*|notary|notarial|notarieel\w*|notariële)\b/i, 2],
+  [/\b(?:gezinskaart\w*|family (?:registration )?card)\b/i, 3],
+  [/\b(?:persoonskaart\w*|personal record card)\b/i, 3],
+  [/\b(?:bevolkingsregister\w*|population register)\b/i, 3],
+  [/\b(?:militieregister\w*|militie|militia|loteling\w*|conscript\w*)\b/i, 3],
+  [/\b(?:gevangen\w*|prisoners?|prison)\b/i, 2],
+  [/\b(?:bankier\w*|bankers?)\b/i, 2],
+  [/\b(?:makelaar\w*|brokers?)\b/i, 2],
+  [/\b(?:predikant\w*|dominee|ministers?|pastor)\b/i, 2],
+  [/\b(?:burgemeester\w*|mayor)\b/i, 2],
+  [/\b(?:wethouder\w*|alderman)\b/i, 2],
+  [/\b(?:kunstschilder\w*|painters?)\b/i, 2],
+  [/\b(?:kunsthandel\w*|art dealers?)\b/i, 2],
+  [/\b(?:promoveerde|proefschrift|dissertatie|dissertation|thesis|doctorate)\b/i, 3],
+  // So many events happened in the large cities that one of them proves little.
+  [/\bamsterdam(?:se|sche?)?\b/i, 1.4],
+  [/\brotterdam(?:se|sche?)?\b/i, 1.4],
+  [/(?:\bden haag\b|gravenhage\b|\bthe hague\b|\bhaagse?\b)/i, 1.4],
+  [/\butrecht(?:se)?\b/i, 1.4],
+  [/\b(?:londen|london)\b/i, 1.4],
+];
+
+/** Capitalized words that say nothing about which source is meant. */
+const COMMON_CAPITALIZED = new Set(
+  toWords(
+    'januari februari maart april mei juni juli augustus september oktober november december january february march may june july august october ' +
+      'maandag dinsdag woensdag donderdag vrijdag zaterdag zondag monday tuesday wednesday thursday friday saturday sunday ' +
+      'nederland nederlands nederlandse netherlands dutch holland noord zuid oost west north south east engels engelse english duits duitse duitsland german germany frans franse french ' +
+      'koninklijk koninklijke royal orde orden order decree besluit eerste tweede first second wereldoorlog world oorlog ' +
+      'zijn haar their they deze this that volgens after before later toen when with from into '
+  )
+);
+/** Particles and single letters inside a name. */
+const NAME_RUN = /\p{Lu}[\p{L}'’]*(?:-\p{L}+)*(?:\s+(?:(?:van|de|der|den|von|ten|ter|te|la|le|of|the)\s+){0,3}\p{Lu}[\p{L}'’]*(?:-\p{L}+)*)*/gu;
+
+const MONTH_NUMBER = new Map<string, number>(
+  [
+    ['jan', 'januari', 'january'],
+    ['feb', 'februari', 'february'],
+    ['mrt', 'maart', 'march', 'mar'],
+    ['apr', 'april'],
+    ['mei', 'may'],
+    ['jun', 'juni', 'june'],
+    ['jul', 'juli', 'july'],
+    ['aug', 'augustus', 'august'],
+    ['sep', 'sept', 'september'],
+    ['okt', 'oktober', 'oct', 'october'],
+    ['nov', 'november'],
+    ['dec', 'december'],
+  ].flatMap((names, i) => names.map((name): [string, number] => [name, i + 1]))
+);
+
+const factYears = (text: string) =>
+  new Set([...text.matchAll(/(?<!\d)(1[5-9]\d{2}|20[0-3]\d)(?!\d)/g)].map((m) => Number(m[1])));
+
+/** Full dates as "y-m-d", however they are written. */
+function factDates(text: string): Set<string> {
+  const out = new Set<string>();
+  const add = (y: string, m: number | undefined, d: string) => m && out.add(`${Number(y)}-${m}-${Number(d)}`);
+  for (const m of text.matchAll(/(?<!\d)(\d{1,2})\s+(\p{L}{3,9})\.?,?\s+(\d{4})(?!\d)/gu)) {
+    add(m[3], MONTH_NUMBER.get(m[2].toLowerCase()), m[1]);
+  }
+  for (const m of text.matchAll(/(\p{L}{3,9})\s+(\d{1,2}),?\s+(\d{4})(?!\d)/gu)) {
+    add(m[3], MONTH_NUMBER.get(m[1].toLowerCase()), m[2]);
+  }
+  for (const m of text.matchAll(/(?<!\d)(\d{4})-(\d{2})-(\d{2})(?!\d)/g)) add(m[1], Number(m[2]), m[3]);
+  for (const m of text.matchAll(/(?<!\d)(\d{1,2})[-/](\d{1,2})[-/](\d{4})(?!\d)/g)) add(m[3], Number(m[2]), m[1]);
+  return out;
+}
+
+/** Numbers that single out one decree, act or address, in one spelling. */
+function factIdentifiers(text: string): Set<string> {
+  const out = new Set<string>();
+  const collect = (kind: string, re: RegExp) => {
+    for (const m of text.matchAll(re)) out.add(`${kind}:${toWords(m.slice(1).filter(Boolean).join(' ')).join(' ')}`);
+  };
+  collect('kb', /\b(?:K\.?B\.?|koninklijk besluit|royal decree)\s*,?\s*(?:nr|no|nummer|number)\.?\s*(\d+)/gi);
+  collect('act', /\b(?:akte|act|aktenummer)\s*,?\s*(?:(?:nr|no|nummer|number)\.?\s*)?([A-Z]?\d+)\b/gi);
+  collect('inv', /\binv(?:entaris)?\.?\s*(?:nr|no|nummer)\.?\s*([\w.]*\d[\w.]*\w)/gi);
+  collect('prisoner', /\b(?:gevangenn(?:umme)?r|kampnummer|häftlingsnummer|prisoner (?:number|no))\.?\s*(\d+)/gi);
+  collect('street', /(?<!\p{L})((?:\p{Lu}[\p{L}'’]*\s+(?:(?:de|der|den|van|ter|ten)\s+){0,2})?\p{L}*(?:straat|laan|gracht|weg|kade|plein|singel|dijk|steeg|hof|plantsoen|street|road|avenue)\s+\d+)/gu);
+  return out;
+}
+
+const CARD_REFERENCE =
+  /\b(?:volgens|blijkens|according to)\s+(?:de|zijn|haar|the|his|her)\s+(?:kaart|card)\b|\b(?:de|zijn|haar|the|his|her)\s+(?:kaart|card)\s+(?:geeft|noemt|vermeldt|meldt|gives|names|states|records|mentions)\b/i;
+const CARD_TITLE = /(?:^|[^\p{L}])(?!ansicht|brief|land|post|visite)\p{L}*(?:kaart|card)(?!\p{L})/iu;
+
+const PICTURE_COLLECTION = /\b(?:rijksmuseum|wikimedia|anefo|beeldbank)\b/i;
+const DECORATION_OFFICE = /\b(?:kanselarij|chancellery)\b/i;
+
+const CITATION_MIN_SCORE = 5;
+const CITATIONS_PER_SENTENCE = 2;
+
+interface CitableSource {
+  source: SourceRecord;
+  artifact?: Artifact;
+  /** Title, repository, reference and date of the record itself. */
+  head: string;
+  /** Contents, cut into passages: facts pages apart in a long book do not support each other. */
+  passages: string[];
+  /** The life event the record itself registers, if it is that kind of record. */
+  records: Set<LifeFact>;
+  recordYears: Set<number>;
+  isBook: boolean;
+  isCard: boolean;
+  /** Record of the Kanselarij der Nederlandse Orden, which registers every royal decoration. */
+  isDecorationRecord: boolean;
+}
+
+function toPassages(text: string): string[] {
+  if (text.length <= 700) return [text];
+  const out: string[] = [];
+  for (let at = 0; at < text.length; at += 220) out.push(text.slice(at, at + 360));
+  return out;
+}
+
+/** One entry per physical record: the same document is often registered several times. */
+function toCitableSources(sources: SourceRecord[], artifacts: Artifact[]): CitableSource[] {
+  const groups = new Map<string, { source: SourceRecord; artifact?: Artifact }[]>();
+  for (const source of sources) {
+    // Records that only point to an archive's homepage are told apart by their reference.
+    const key = (recordUrl(source.url) || source.reference || source.title || source.id).toLowerCase().trim();
+    const entry = { source, artifact: findLinkedArtifactForSource(source, artifacts) };
+    const group = groups.get(key);
+    if (group) group.push(entry);
+    else groups.set(key, [entry]);
+  }
+
+  return [...groups.values()].map((group) => {
+    const richness = ({ source, artifact }: (typeof group)[number]) =>
+      (artifact ? 4 : 0) +
+      Math.min(3, sourceNotes(source).length / 200) +
+      (source.year ? 1 : 0) +
+      // "Nationaal Archief: 2.02.32, inv.nr. 892" repeats the reference instead of describing the record.
+      (source.reference && source.title.includes(source.reference.slice(0, 24)) ? 0 : 3);
+    const best = group.reduce((a, b) => (richness(b) > richness(a) ? b : a));
+    const artifact = best.artifact ?? group.find((e) => e.artifact)?.artifact;
+    const unique = (texts: RecordValue[]) => [...new Set(texts.map(recordText).filter(Boolean))].join(' . ');
+
+    const titles = unique([
+      ...group.map((e) => e.source.title),
+      artifact?.title,
+      artifact?.titleNl,
+      artifact?.titleEn,
+    ]);
+    const isBook = group.every((e) => e.source.type === 'published_genealogy' || e.source.type === 'monograph');
+    // The year of a book is that of its publication, not of anything in it.
+    const dates = isBook
+      ? ''
+      : unique([
+          ...group.flatMap((e) => [e.source.year, (e.source as AnnotatedSource).date]),
+          artifact?.date,
+          artifact?.year,
+        ]);
+    const notes = unique(group.map((e) => sourceNotes(e.source)));
+    const titleFacts = readFacts(titles);
+    return {
+      source: best.source,
+      artifact,
+      head: unique([titles, ...group.map((e) => e.source.repository), ...group.map((e) => e.source.reference), dates]),
+      passages: toPassages(
+        unique([
+          notes,
+          ...(artifact
+            ? [artifact.summaryNl, artifact.summaryEn, artifact.parsedTextNl, artifact.parsedTextEn].map((text) =>
+                stripStoryMarkdown(recordText(text))
+              )
+            : []),
+        ])
+      ),
+      records: isBook ? new Set<LifeFact>() : titleFacts.size > 0 ? titleFacts : readFacts(notes.slice(0, 40)),
+      recordYears: isBook ? new Set<number>() : factYears(`${titles} ${dates}`),
+      isBook,
+      isCard: CARD_TITLE.test(titles),
+      isDecorationRecord: DECORATION_OFFICE.test(titles),
+    };
+  });
+}
+
+/** Where a record is kept is not where its event took place, so archive names are left out. */
+const withoutInstitutions = (text: string) =>
+  text.replace(
+    /(?:\p{Lu}[\p{L}'’-]*\s+)?(?:\p{L}*archief|archives?|bibliotheek|library|museum)(?:,?\s+(?:(?:te|van|in|of|the)\s+)?(?:Den\s+)?\p{Lu}[\p{L}'’-]*)?/giu,
+    ' '
+  );
+
+/**
+ * Ties the sentences of a biography to the person's own sources. A source is cited only when
+ * independent facts in the sentence (date, place, name, decree, type of event) also occur in it,
+ * so a sentence without such support simply gets no number.
+ */
+export function buildBioSubstantiation(
+  bioText: string,
+  sources: SourceRecord[],
+  artifacts: Artifact[],
+  lang: Lang,
+  person?: Person
+): BioSubstantiationResult {
+  const ownNames = new Set(
+    toWords(
+      person
+        ? [person.firstName, person.lastName, person.maidenName, person.displayName, person.nickname]
+            .map(recordText)
+            .join(' ')
+        : ''
+    )
+  );
+  // A picture of the village or bridge someone knew illustrates a life, but proves nothing about it.
+  const isScenery = (c: CitableSource) =>
+    !!person &&
+    PICTURE_COLLECTION.test(`${c.source.repository} ${c.source.url ?? ''}`) &&
+    !toWords(c.source.title).some((w) => w.length >= 4 && ownNames.has(w));
+  const citable = toCitableSources(sources, artifacts).filter((c) => !isScenery(c));
+  const cards = citable.filter((c) => c.isCard);
+  const givenNameOfPerson = toWords(recordText(person?.firstName).replace(/^(?:\p{L}{1,4}\.\s*)+/u, ''))[0];
+
+  const prepared = citable.map((c) => ({
+    ...c,
+    passages: c.passages.map((passage) => {
+      const text = `${c.head} . ${passage}`;
+      const dated = c.isBook ? passage : text;
+      return {
+        text,
+        years: factYears(dated),
+        dates: factDates(dated),
+        identifiers: factIdentifiers(text),
+        words: new Set(toWords(withoutInstitutions(text))),
+        facts: readFacts(passage),
+        namesPerson: !givenNameOfPerson || toWords(passage).includes(givenNameOfPerson),
+      };
+    }),
+  }));
+
+  const cite = (sentence: string): number[] => {
+    // "(1894–1964)" after a name is the lifespan of somebody else.
+    const text = sentence.replace(/\([^()]*\d{4}\s*[–-][^()]*\)/g, ' ');
+    const years = factYears(text);
+    const dates = factDates(text);
+    const identifiers = factIdentifiers(text);
+    const facts = readFacts(text);
+    const concepts = CONCEPTS.filter(([re]) => re.test(text));
+    const names = [...text.matchAll(NAME_RUN)]
+      // The first word has its capital from the sentence, unless the name continues after it.
+      .filter((m) => m.index > 0 || /\s/.test(m[0]))
+      .map((m) => {
+        const bare = concepts.reduce((rest, [re]) => rest.replace(new RegExp(re.source, 'gi'), ' '), m[0]);
+        return [...new Set(toWords(bare))].filter((w) => w.length >= 4 && !ownNames.has(w) && !COMMON_CAPITALIZED.has(w));
+      })
+      .filter((words) => words.length > 0);
+    const pointsToCard = CARD_REFERENCE.test(text);
+
+    /** Does the event of this record fall in the year the sentence (or the person's own life) gives it? */
+    const recordFits = (c: Pick<CitableSource, 'recordYears' | 'isDecorationRecord'>, fact: LifeFact) => {
+      if (fact === 'honour' && c.isDecorationRecord && DECORATION_OFFICE.test(text)) return true;
+      if (c.recordYears.size === 0) return true;
+      if ([...years].some((y) => c.recordYears.has(y))) return true;
+      const own = fact === 'birth' ? person?.birthYear : fact === 'death' ? person?.deathYear : undefined;
+      if (own) return [own - 1, own, own + 1].some((y) => c.recordYears.has(y));
+      return years.size === 0;
+    };
+
+    const scored = prepared.map((c, index) => {
+      let best = 0;
+      for (const p of c.passages) {
+        let score = 0;
+        let signals = 0;
+        const count = (points: number) => {
+          score += points;
+          signals += 1;
+        };
+        const yearMatch = [...years].some((y) => p.years.has(y));
+        const dateMatch = [...dates].some((d) => p.dates.has(d));
+        if (yearMatch) count(3.5);
+        if (dateMatch) count(5);
+        // Decree and act numbers start again every year, so another year means another document.
+        const numberMatch =
+          (yearMatch || years.size === 0 || p.years.size === 0) && [...identifiers].some((id) => p.identifiers.has(id));
+        if (numberMatch) count(7);
+
+        for (const [re, points] of concepts) if (re.test(p.text)) count(points);
+        for (const words of names) {
+          const hits = words.filter((w) => p.words.has(w)).length;
+          if (hits === 0) continue;
+          // Sharing one part of a longer name ("Johanna ...") is not sharing the name.
+          if (words.length === 1) count(3);
+          else if (hits >= 2) count(4);
+          else if (p.words.has(words[words.length - 1])) count(1.5);
+        }
+
+        const shared = [...facts].filter((f) => c.records.has(f));
+        const fitting = shared.filter((f) => recordFits(c, f));
+        if (fitting.length > 0) count(2.5);
+        else if ([...facts].some((f) => p.facts.has(f))) count(1.5);
+        // The card of the Kanselarij is the record behind a decree, also when a newspaper tells more.
+        if (c.isDecorationRecord && fitting.includes('honour')) {
+          if (yearMatch && [...identifiers].some((id) => id.startsWith('kb:'))) count(7);
+          else if (yearMatch || DECORATION_OFFICE.test(text)) count(3);
+        }
+        if (pointsToCard && c.isCard && cards.length === 1) {
+          count(3);
+          count(3);
+        }
+
+        // An act registers one event. It does not support a sentence about another event or year.
+        const isVital = (['birth', 'marriage', 'death'] as const).some((f) => c.records.has(f));
+        if (isVital && fitting.length === 0 && !dateMatch && !numberMatch) score -= 4;
+        if (years.size > 0 && !yearMatch && !pointsToCard && fitting.length === 0) score -= 3;
+        // In a book about the whole family the passage has to be about this person.
+        if (c.isBook && !p.namesPerson && !numberMatch) score = 0;
+        // A record cannot document what happened long after it was made.
+        const madeIn = Math.max(...c.recordYears);
+        if (c.recordYears.size > 0 && years.size > 0 && !yearMatch && !c.isCard && madeIn < Math.min(...years) - 20) score = 0;
+        if (signals >= 2) best = Math.max(best, score);
+      }
+      return { index, score: best };
+    });
+    return scored
+      .filter((s) => s.score >= CITATION_MIN_SCORE)
+      .sort((a, b) => b.score - a.score || a.index - b.index)
+      .slice(0, CITATIONS_PER_SENTENCE)
+      .map((s) => s.index);
+  };
+
+  const numbers = new Map<number, number>();
+  const paragraphs = toParagraphs(bioText).map((paragraph) =>
+    splitSentenceSpans(paragraph).map(({ start, end }): SubstantiatedSentence => {
+      const text = paragraph.slice(start, end);
+      const citationNums = cite(text).map((index) => {
+        if (!numbers.has(index)) numbers.set(index, numbers.size + 1);
+        return numbers.get(index)!;
+      });
+      return { text, citationNums: citationNums.sort((a, b) => a - b) };
+    })
+  );
+  return {
+    paragraphs,
+    citedSources: [...numbers].map(([index, num]) => ({
+      num,
+      source: citable[index].source,
+      artifact: citable[index].artifact,
+    })),
+  };
+}
+
+/** The biography with numbered sources behind the facts and links on the relatives it names. */
+export const SubstantiatedBio: React.FC<{
+  person: Person;
+  peopleById: Map<string, Person>;
+  artifactsById: Map<string, Artifact>;
+  sources: SourceRecord[];
+  onSelectPerson: (id: string) => void;
+  onPreviewSource: (source: SourceRecord, artifact?: Artifact) => void;
+  /** Desktop hover preview for the numbers. */
+  previewHandlers?: (source: SourceRecord, artifact?: Artifact) => PreviewHandlers;
+  className?: string;
+  leadClassName?: string;
+}> = ({
+  person,
+  peopleById,
+  artifactsById,
+  sources,
+  onSelectPerson,
+  onPreviewSource,
+  previewHandlers,
+  className = '',
+  leadClassName,
+}) => {
+  const { lang, t } = useLanguage();
+  const [showSources, setShowSources] = useState(false);
+  useEffect(() => setShowSources(false), [person.id]);
+  const bioText = pickRecordText(lang, person.bioNl, person.bioEn, person.bio);
+
+  const { paragraphs, citedSources } = useMemo(
+    () => buildBioSubstantiation(bioText, sources, listArtifacts(artifactsById), lang, person),
+    [bioText, sources, artifactsById, lang, person]
+  );
+
+  const mentions = useMemo(() => {
+    const index = buildPersonMentionIndex(peopleById);
+    const { parents, partners, formerPartners, children, siblings } = getImmediateFamily(person, peopleById);
+    const priorityPersonIds = new Set(
+      [person, ...parents, ...partners, ...formerPartners, ...children, ...siblings].map((p) => p.id)
+    );
+    const contextPersonIds = new Set<string>();
+    return paragraphs.map((sentences) => {
+      const resolved = resolveParagraphMentions(sentences.map((s) => s.text).join(' '), index, {
+        peopleById,
+        priorityPersonIds,
+        contextPersonIds,
+        subjectPersonIds: new Set([person.id]),
+        yearRange: person.birthYear ? [person.birthYear, person.deathYear ?? person.birthYear + 95] : null,
+      });
+      resolved.forEach((m) => contextPersonIds.add(m.person.id));
+      // The subject does take part in the choice between namesakes, but a page need not link to itself.
+      return resolved.filter((m) => m.person.id !== person.id);
+    });
+  }, [paragraphs, person, peopleById]);
+
+  const archiveLookup = useMemo(() => ({ peopleById, artifactsById }), [peopleById, artifactsById]);
+
+  const renderSentence = (text: string, offset: number, paragraph: number) => {
+    const nodes: React.ReactNode[] = [];
+    let last = 0;
+    for (const m of mentions[paragraph]) {
+      const start = m.start - offset;
+      const end = m.end - offset;
+      if (start < last || end > text.length) continue;
+      nodes.push(
+        text.slice(last, start),
+        <PersonMentionLink
+          key={m.start}
+          person={m.person}
+          archiveLookup={archiveLookup}
+          lang={lang}
+          onSelectPerson={onSelectPerson}
+        >
+          {m.text}
+        </PersonMentionLink>
+      );
+      last = end;
+    }
+    return { nodes, tail: text.slice(last) };
+  };
+
+  return (
+    <div>
+      <div className={className}>
+        {paragraphs.map((sentences, pi) => {
+          let offset = 0;
+          return (
+            <p key={pi} className={pi === 0 && paragraphs.length > 1 ? leadClassName : undefined}>
+              {sentences.map((sentence, si) => {
+                const from = offset;
+                offset += sentence.text.length + 1;
+                const { nodes, tail } = renderSentence(sentence.text, from, pi);
+                const lastWord = tail.match(/\S+$/)?.[0] ?? '';
+                return (
+                  <React.Fragment key={si}>
+                    {nodes}
+                    {tail.slice(0, tail.length - lastWord.length)}
+                    {/* The numbers stay with the last word, so none ends up alone on a line. */}
+                    <span className={sentence.citationNums.length > 0 ? 'whitespace-nowrap' : undefined}>
+                      {lastWord}
+                      {sentence.citationNums.map((num) => {
+                        const { source, artifact } = citedSources[num - 1];
+                        return (
+                          <button
+                            key={num}
+                            type="button"
+                            onClick={() => onPreviewSource(source, artifact)}
+                            aria-label={`${t('Bron', 'Source')} ${num}: ${source.title}`}
+                            className="relative mx-0.5 -my-1.5 inline-flex min-h-[20px] min-w-[20px] cursor-pointer items-center justify-center rounded-full border border-[#C8DFDB] bg-[#EDF5F3] px-1 align-super font-sans text-[10px] leading-none font-semibold text-[#1F514C] tabular-nums transition before:absolute before:-inset-x-0.5 before:-inset-y-3 before:content-[''] hover:bg-[#1F514C] hover:text-white focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#1F514C]"
+                            {...previewHandlers?.(source, artifact)}
+                          >
+                            {num}
+                          </button>
+                        );
+                      })}
+                    </span>
+                    {si < sentences.length - 1 ? ' ' : ''}
+                  </React.Fragment>
+                );
+              })}
+            </p>
+          );
+        })}
+      </div>
+
+      {citedSources.length > 0 && (
+        <div className="mt-4 overflow-hidden rounded-xl border border-[#ECE8DF] bg-[#FAF9F5] font-sans">
+          <button
+            type="button"
+            onClick={() => setShowSources((v) => !v)}
+            aria-expanded={showSources}
+            className="flex min-h-11 w-full items-center justify-between gap-3 px-3.5 py-2 text-left text-[12px] font-medium text-[#1F514C] transition hover:bg-[#F3F0E8] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#1F514C]"
+          >
+            <span className="flex items-center gap-2">
+              <Library className="h-3.5 w-3.5 shrink-0" />
+              {t('Bronnen bij dit verhaal', 'Sources for this biography')} ({citedSources.length})
+            </span>
+            <ChevronRight className={`h-4 w-4 shrink-0 transition-transform ${showSources ? 'rotate-90' : ''}`} />
+          </button>
+          {showSources && (
+            <ol className="border-t border-[#ECE8DF]">
+              {citedSources.map(({ num, source, artifact }) => (
+                <li key={num} className="border-b border-[#F0EDE6] last:border-b-0">
+                  <button
+                    type="button"
+                    onClick={() => onPreviewSource(source, artifact)}
+                    className="flex min-h-11 w-full items-start gap-2.5 px-3.5 py-2.5 text-left text-[12px] transition hover:bg-[#F3F0E8] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#1F514C]"
+                  >
+                    <span className="mt-px flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full border border-[#C8DFDB] bg-[#EDF5F3] px-1 text-[10px] font-semibold text-[#1F514C] tabular-nums">
+                      {num}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block leading-snug font-medium break-words text-[#1C1A17]">{source.title}</span>
+                      <span className="mt-0.5 block text-[11px] leading-snug break-words text-[#6B665D]">
+                        {[source.repository, sourceDate(source, lang)].filter(Boolean).join(' · ')}
+                      </span>
+                    </span>
+                    <ChevronRight className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#9B9589]" />
+                  </button>
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
 
 const PHOTO_ZOOM = 2;
 const SWIPE_THRESHOLD = 45;
@@ -1145,6 +2062,11 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
     [person, sourcesById]
   );
 
+  const scanBySourceId = useMemo(() => {
+    const artifacts = listArtifacts(artifactsById);
+    return new Map(linkedSources.map((s) => [s.id, findLinkedArtifactForSource(s, artifacts)]));
+  }, [linkedSources, artifactsById]);
+
   const expectedSourceCount = useMemo(
     () => new Set(person.sourceIds ?? []).size,
     [person.sourceIds]
@@ -1297,6 +2219,15 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
     hidePreview();
     onOpenArtifact(id, linkedArtifacts.some((a) => a.id === id) ? linkedArtifacts : undefined);
   };
+
+  const [openSource, setOpenSource] = useState<{ source: SourceRecord; artifact?: Artifact } | null>(null);
+  useEffect(() => setOpenSource(null), [person.id]);
+  const previewSource = (source: SourceRecord, artifact = scanBySourceId.get(source.id)) => {
+    hidePreview();
+    setOpenSource({ source, artifact });
+  };
+  const sourceHandlers = (source: SourceRecord, artifact = scanBySourceId.get(source.id)) =>
+    previewHandlers({ kind: 'source', source, artifact });
 
   // On phones the drawer covers the whole screen, so the tree is only visible once it closes.
   const revealTree = (action: (id: string) => void, id: string) => {
@@ -1564,11 +2495,16 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
 
                 {/* Narrative Biography (bilingual NL/EN) */}
                 {(person.bioNl || person.bioEn || person.bio) && (
-                  <div className="space-y-3 text-[14px] leading-relaxed break-words text-[#2F2C27]">
-                    {toParagraphs(pickRecordText(lang, person.bioNl, person.bioEn, person.bio)).map((p, i) => (
-                      <p key={i}>{p}</p>
-                    ))}
-                  </div>
+                  <SubstantiatedBio
+                    person={person}
+                    peopleById={peopleById}
+                    artifactsById={artifactsById}
+                    sources={linkedSources}
+                    onSelectPerson={onSelectPerson}
+                    onPreviewSource={previewSource}
+                    previewHandlers={sourceHandlers}
+                    className="space-y-3 text-[14px] leading-relaxed break-words text-[#2F2C27]"
+                  />
                 )}
 
                 {/* Discoverable Full-Page CTA directly below the biography */}
@@ -1714,7 +2650,8 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
                           <SourceCard
                             key={src.id}
                             source={src}
-                            handlers={previewHandlers({ kind: 'source', source: src })}
+                            handlers={sourceHandlers(src)}
+                            onPreview={() => previewSource(src)}
                           />
                         ))
                       )}
@@ -1814,7 +2751,8 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
                       <SourceCard
                         key={src.id}
                         source={src}
-                        handlers={previewHandlers({ kind: 'source', source: src })}
+                        handlers={sourceHandlers(src)}
+                        onPreview={() => previewSource(src)}
                       />
                     ))}
                   </div>
@@ -1902,6 +2840,15 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
         >
           <PreviewCard preview={preview} />
         </AnchoredPopover>
+      )}
+      {openSource && (
+        <SourcePreviewSheet
+          key={openSource.source.id}
+          source={openSource.source}
+          linkedArtifact={openSource.artifact}
+          onClose={() => setOpenSource(null)}
+          onOpenArtifact={openArtifact}
+        />
       )}
     </aside>
   );

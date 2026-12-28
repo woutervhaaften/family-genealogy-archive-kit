@@ -19,9 +19,10 @@ import {
   BookOpen,
   MessageSquarePlus,
   Smartphone,
+  X,
 } from 'lucide-react';
 import { Artifact, Lang, LineageBranch, SourceRecord, TimelineStory } from './types/genealogy';
-import { FanChartView } from './components/FanChartView';
+import { FanChartView, planShowInTreeNavigation } from './components/FanChartView';
 import { PersonDrawer } from './components/PersonDrawer';
 import type {
   AdminTabKey,
@@ -29,7 +30,7 @@ import type {
   TreeScopeInfo,
 } from './components/AccessManagerModal';
 import { getBranchFilmCatalog } from './utils/branchFilmCatalog';
-import { findAllAncestralPaths, findDescendantPath, TreeOrientation } from './utils/treeLayout';
+import type { TreeOrientation } from './utils/treeLayout';
 import { pickLang, useLanguage } from './utils/i18n';
 import { AnalyticsConfig, initTelemetry, resetTelemetry, trackEvent } from './utils/telemetry';
 import {
@@ -38,7 +39,16 @@ import {
   getArchivistName,
   useArchiveConfig,
 } from './utils/archiveConfig';
-import { clearSwCaches, registerServiceWorker, usePwaInstall } from './utils/pwa';
+import {
+  applyAppUpdateReload,
+  checkForAppUpdate,
+  clearSwCaches,
+  getSwUpdateReady,
+  registerServiceWorker,
+  setAppReloadBusy,
+  subscribeSwUpdate,
+  usePwaInstall,
+} from './utils/pwa';
 import {
   canPrefetch,
   hydrateArchiveDataset,
@@ -233,6 +243,26 @@ async function clearSwCachesBounded(timeoutMs = 1000) {
 
 type TabKey = 'tree' | 'stories' | 'artifacts' | 'timeline' | 'places' | 'summary';
 type TreeViewMode = 'fan' | 'pedigree' | 'descendants';
+type LightboxOrigin = 'chat' | 'person' | 'place' | 'artifacts' | 'stories' | 'timeline' | 'chronicle' | 'search' | null;
+
+export function resolveLightboxCloseTransition(origin: LightboxOrigin, wasArchivistMounted: boolean) {
+  return origin === 'chat' && wasArchivistMounted ? 'return-to-chat' : 'return-to-view';
+}
+
+// Keep the urgent paint local to the nav, so even the outgoing heavy view needn't re-render.
+function TabFeedback({ activeTab, onNavigate, children }: {
+  activeTab: TabKey;
+  onNavigate: (tab: TabKey) => void;
+  children: (navTab: TabKey, switchTab: (tab: TabKey) => void) => React.ReactNode;
+}) {
+  const [pending, startTransition] = React.useTransition();
+  const [pendingTab, setPendingTab] = useState(activeTab);
+  function switchTab(nextTab: TabKey) {
+    setPendingTab(nextTab);
+    startTransition(() => onNavigate(nextTab));
+  }
+  return children(pending ? pendingTab : activeTab, switchTab);
+}
 
 const VALID_TABS: readonly TabKey[] = ['tree', 'stories', 'artifacts', 'timeline', 'places', 'summary'];
 
@@ -293,9 +323,29 @@ function getUserInitials(name: string, email: string): string {
   return (parts[0] || '?').slice(0, 2).toUpperCase();
 }
 
+const RESUME_INTERVAL = 15_000;
+
+export function shouldResumeArchive(now: number, last: number | null, inFlight: boolean, hiddenAt?: number | null) {
+  return !inFlight && (last === null || now - last >= RESUME_INTERVAL) &&
+    (hiddenAt === undefined || (hiddenAt !== null && now - hiddenAt >= RESUME_INTERVAL));
+}
+
+export function archiveResumeRequest(lang: Lang, validator: { lang: Lang; etag: string | null } | null): RequestInit {
+  const etag = validator?.lang === lang ? validator.etag : null;
+  return { cache: 'no-store', headers: etag ? { 'If-None-Match': etag } : undefined };
+}
+
+export function archiveResumeAction(response: Response, version: string | null | undefined, scope: string) {
+  if (response.status !== 200) return 'skip';
+  const identity = archiveIdentity(response);
+  return identity.version !== version || identity.scopeFingerprint !== scope ? 'replace' : 'retain';
+}
+
 export function App() {
   useEffect(() => {
-    void registerServiceWorker();
+    void registerServiceWorker().then((registration) => {
+      if (registration) void checkForAppUpdate();
+    });
   }, []);
 
   const inviteToken = useMemo(() => {
@@ -420,6 +470,12 @@ function ArchiveApp() {
   const bootLang = useRef(lang).current;
   const refreshSeqRef = useRef(0);
   const refreshInFlightRef = useRef(0);
+  // Validators belong to a specific language representation, even after a language merge.
+  const archiveEtagRef = useRef<{ lang: Lang; etag: string | null } | null>(null);
+  const hiddenAtRef = useRef<number | null>(null);
+  const lastResumeRef = useRef<number | null>(null);
+  const resumeInFlightRef = useRef(false);
+  const bootLoadingRef = useRef(true);
   const loadedLangsRef = useRef<Set<Lang>>(new Set());
   const pendingLangRef = useRef<Lang | null>(null);
   const expiredRef = useRef(false);
@@ -455,6 +511,7 @@ function ArchiveApp() {
     if (expiredRef.current) return;
     expiredRef.current = true;
     authorizedScope.current = null;
+    archiveEtagRef.current = null;
     ++refreshSeqRef.current;
     loadedLangsRef.current.clear();
     pendingLangRef.current = null;
@@ -585,6 +642,7 @@ function ArchiveApp() {
   useEffect(() => {
     const seq = ++refreshSeqRef.current;
     const isCurrent = () => seq === refreshSeqRef.current && !expiredRef.current;
+    bootLoadingRef.current = true;
     let bootSuperseded = false;
     let paintedVersion: string | null = null;
     let painted = false;
@@ -676,6 +734,7 @@ function ArchiveApp() {
               version: cached.version,
               scopeFingerprint: cached.scopeFingerprint,
             });
+            archiveEtagRef.current = { lang: bootLang, etag: cached.etag };
           } catch {
             // A malformed snapshot must never trigger a conditional request.
             cached = null;
@@ -702,6 +761,7 @@ function ArchiveApp() {
           identity.version === cached.version &&
           identity.scopeFingerprint === cached.scopeFingerprint
         ) {
+          archiveEtagRef.current = { lang: bootLang, etag: response.headers.get('ETag') };
           if (response.headers.get('Cache-Control')?.includes('no-store')) void clearArchiveCache();
           return;
         }
@@ -710,6 +770,7 @@ function ArchiveApp() {
         bootSuperseded = true;
         const data = hydrateArchiveDataset(raw);
         paint(data, identity);
+        archiveEtagRef.current = { lang: bootLang, etag: response.headers.get('ETag') };
         persistCore(response, raw, bootLang);
       } catch (err: unknown) {
         if (!isCurrent()) return;
@@ -719,8 +780,12 @@ function ArchiveApp() {
         // Keep an authorized warm snapshot on a transient revalidation error.
       }
     }
-    void boot();
+    let disposed = false;
+    void boot().finally(() => {
+      if (!disposed) bootLoadingRef.current = false;
+    });
     return () => {
+      disposed = true;
       ++refreshSeqRef.current;
     };
   }, [bootLang, initParams, fetchArchive, replaceArchive]);
@@ -781,6 +846,7 @@ function ArchiveApp() {
       const data: CompactWireArchive = await response.json();
       if (seq !== refreshSeqRef.current) return;
       replaceArchive(hydrateArchiveDataset(data), seq, archiveIdentity(response));
+      archiveEtagRef.current = { lang, etag: response.headers.get('ETag') };
       persistCore(response, data, lang);
     } catch {
       // A manual refresh supersedes the boot request, so it must also offer a retry.
@@ -793,6 +859,77 @@ function ArchiveApp() {
 
   const version = archive?.version;
   const scopeFingerprint = archive?.scopeFingerprint;
+  useEffect(() => {
+    let disposed = false;
+    async function resume(hiddenAt?: number | null) {
+      const now = Date.now();
+      const scope = authorizedScope.current;
+      if (
+        !scope ||
+        expiredRef.current ||
+        !snapshotId ||
+        awaitingCore ||
+        bootLoadingRef.current ||
+        refreshInFlightRef.current ||
+        pendingLangRef.current ||
+        !shouldResumeArchive(now, lastResumeRef.current, resumeInFlightRef.current, hiddenAt)
+      ) {
+        return;
+      }
+      lastResumeRef.current = now;
+      resumeInFlightRef.current = true;
+      void checkForAppUpdate();
+      // A 304 must not invalidate detail requests. Advance the sequence only on replacement.
+      const seq = refreshSeqRef.current;
+      const isCurrent = () => !disposed && !expiredRef.current && seq === refreshSeqRef.current;
+      try {
+        const response = await fetchArchive(
+          `/api/archive?mode=core&lang=${lang}`,
+          archiveResumeRequest(lang, archiveEtagRef.current),
+        );
+        if (!isCurrent()) return;
+        const action = archiveResumeAction(response, version, scope);
+        if (action === 'skip') return;
+        if (action === 'replace') {
+          const raw: CompactWireArchive = await response.json();
+          if (!isCurrent()) return;
+          const incoming = hydrateArchiveDataset(raw);
+          replaceArchive(incoming, ++refreshSeqRef.current, archiveIdentity(response));
+          persistCore(response, raw, lang);
+        } else if (response.headers.get('Cache-Control')?.includes('no-store')) {
+          void clearArchiveCache();
+        }
+        archiveEtagRef.current = { lang, etag: response.headers.get('ETag') };
+      } catch {
+        // Offline/transient errors leave the last authorized snapshot intact.
+      } finally {
+        resumeInFlightRef.current = false;
+      }
+    }
+    function visibility() {
+      if (document.visibilityState === 'hidden') hiddenAtRef.current = Date.now();
+      if (document.visibilityState === 'visible') {
+        void resume(hiddenAtRef.current);
+        hiddenAtRef.current = null;
+      }
+    }
+    const online = () => {
+      void resume();
+    };
+    const show = (event: PageTransitionEvent) => {
+      if (!event.persisted) void resume();
+    };
+    document.addEventListener('visibilitychange', visibility);
+    window.addEventListener('online', online);
+    window.addEventListener('pageshow', show);
+    return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener('online', online);
+      window.removeEventListener('pageshow', show);
+    };
+  }, [lang, snapshotId, awaitingCore, version, fetchArchive, replaceArchive]);
+
   useEffect(() => {
     // Let a refresh finish first. A switch back during a language fetch can
     // reuse the same request, since merging leaves the active language intact.
@@ -816,6 +953,7 @@ function ArchiveApp() {
         const data: CompactWireArchive = await response.json();
         if (seq !== refreshSeqRef.current) return;
         const incoming = hydrateArchiveDataset(data);
+        archiveEtagRef.current = { lang, etag: response.headers.get('ETag') };
         persistCore(response, data, lang);
         const identity = archiveIdentity(response);
         if (!version || !scopeFingerprint || identity.version !== version || identity.scopeFingerprint !== scopeFingerprint) {
@@ -985,6 +1123,12 @@ function ArchiveShell({
   }, []);
 
   const [activeTab, setActiveTab] = useState<TabKey>(initialTab);
+  const [placesMounted, setPlacesMounted] = useState(initialTab === 'places');
+  const [placeJumpNonce, setPlaceJumpNonce] = useState(0);
+  const [treeHighlightPersonId, setTreeHighlightPersonId] = useState<string | null>(null);
+  const [lightboxOrigin, setLightboxOrigin] = useState<LightboxOrigin>(null);
+  const [archivistMounted, setArchivistMounted] = useState(false);
+  const archivistContainer = useRef<HTMLDivElement>(null);
   const [rootId, setRootId] = useState<string>(initialRootId);
   const [treeViewMode, setTreeViewMode] = useState<TreeViewMode>(initialMode);
   const [treeOrientation, setTreeOrientation] = useState<TreeOrientation>(initialOrientation);
@@ -1058,6 +1202,10 @@ function ArchiveShell({
   const eventsById = useMemo(
     () => new Map(archive.events.map((e) => [e.id, e])),
     [archive.events]
+  );
+  const placesById = useMemo(
+    () => new Map(archive.places.map((p) => [p.id, p])),
+    [archive.places]
   );
 
   const allowedPersonIds = useMemo(() => new Set(peopleById.keys()), [peopleById]);
@@ -1217,6 +1365,45 @@ function ArchiveShell({
   const rightDrawerOpen =
     (Boolean(selectedPerson) && !personFullPageOpen) || (activeTab === 'places' && placeDrawerOpen);
 
+  const clearTreeHighlight = useCallback(() => {
+    setTreeHighlightPersonId(null);
+    setFocusTrigger(null);
+  }, []);
+
+  const navigateToTab = useCallback(
+    (nextTab: TabKey) => {
+      setActiveTab(nextTab);
+      if (nextTab === 'places') setPlacesMounted(true);
+      if (nextTab !== 'stories') setStoryReaderOpen(false);
+      setArchivistMounted(false);
+      clearTreeHighlight();
+      setSelectedPersonId(null);
+      setPersonFullPageOpen(false);
+      setActiveArtifactId(null);
+      setArtifactContext(null);
+      setLightboxOrigin(null);
+      setTreeZoomCommand(null);
+      setRootMenuOpen(false);
+      setGenMenuOpen(false);
+      setViewMenuOpen(false);
+      setFilmMenuOpen(false);
+      setProfileMenuOpen(false);
+      setSearchOpen(false);
+    },
+    [clearTreeHighlight],
+  );
+
+  const closeLightbox = useCallback(() => {
+    // Never launch a new conversation on close. A closed widget can stay mounted.
+    const transition = resolveLightboxCloseTransition(lightboxOrigin, archivistMounted);
+    if (transition === 'return-to-view' && archivistContainer.current?.querySelector('[role="dialog"]')) {
+      setArchivistMounted(false);
+    }
+    setActiveArtifactId(null);
+    setArtifactContext(null);
+    setLightboxOrigin(null);
+  }, [lightboxOrigin, archivistMounted]);
+
   // Restore view/person/fullpage/artifact cleanly on browser Back / Forward (popstate)
   useEffect(() => {
     const onPopState = (e: PopStateEvent) => {
@@ -1254,7 +1441,9 @@ function ArchiveShell({
       const restoredKey = JSON.stringify([nextTab, nextPersonId, nextFullPage, nextArtifactId]);
       restoringHistoryKeyRef.current = restoredKey;
       lastHistoryKeyRef.current = restoredKey;
-      setActiveTab(nextTab);
+      if (nextTab !== activeTab) navigateToTab(nextTab);
+      else clearTreeHighlight();
+      if (!nextArtifactId && activeArtifactId) closeLightbox();
       setSelectedPersonId(nextPersonId);
       setPersonFullPageOpen(nextFullPage);
       setActiveArtifactId(nextArtifactId);
@@ -1263,7 +1452,7 @@ function ArchiveShell({
 
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [activeTab, activeArtifactId, closeLightbox, navigateToTab, clearTreeHighlight]);
 
   // Synchronize URL, tab title, and real browser history (pushState) across tabs, people, full page & artifacts
   useEffect(() => {
@@ -1316,13 +1505,18 @@ function ArchiveShell({
     }
   }, [archive, site.titleNl, site.titleEn, lang, activeTab, selectedPerson, personFullPageOpen, activeArtifact]);
 
-  const handleSelectPerson = useCallback((id: string) => {
-    setSelectedPersonId(id);
-  }, []);
+  const handleSelectPerson = useCallback(
+    (id: string) => {
+      clearTreeHighlight();
+      setSelectedPersonId(id);
+    },
+    [clearTreeHighlight],
+  );
 
   // `list` is the filtered set the artifact was opened from, so the lightbox steps through that set.
   const handleOpenArtifact = useCallback(
-    (id: string, list?: Artifact[]) => {
+    (origin: NonNullable<LightboxOrigin>, id: string, list?: Artifact[]) => {
+      setLightboxOrigin(origin);
       setActiveArtifactId(id);
       setArtifactContext(list?.length ? { snapshotId: archive.snapshotId, list } : null);
       const art = artifactsById.get(id) || list?.find((a) => a.id === id);
@@ -1337,31 +1531,41 @@ function ArchiveShell({
 
   const handleShowInTree = useCallback(
     (id: string) => {
-      setActiveTab('tree');
-      const isDescendant = id !== rootId && findDescendantPath(rootId, id, peopleById).length > 0;
-      const isAncestor = findAllAncestralPaths(rootId, id, peopleById).length > 0;
-      setTreeViewMode((mode) =>
-        isDescendant ? 'descendants' : isAncestor && mode === 'descendants' ? 'fan' : mode
-      );
-      setSelectedPersonId(id);
+      const plan = planShowInTreeNavigation({
+        targetId: id,
+        rootId,
+        viewMode: treeViewMode,
+        maxGenerations,
+        pedigreeGenerations,
+        peopleById,
+      });
+      navigateToTab('tree');
+      setRootId(plan.rootId);
+      setTreeViewMode(plan.viewMode);
+      setMaxGenerations(plan.maxGenerations);
+      setPedigreeGenerations(plan.pedigreeGenerations);
+      if (window.innerWidth < 768) setTreeHighlightPersonId(id);
+      else setSelectedPersonId(id);
       setFocusTrigger({ personId: id, ts: Date.now() });
     },
-    [rootId, peopleById]
+    [rootId, treeViewMode, maxGenerations, pedigreeGenerations, peopleById, navigateToTab],
   );
 
-  const handleSetAsRoot = useCallback((id: string) => {
-    setRootId(id);
-    setActiveTab('tree');
-    setSelectedPersonId(id);
-  }, []);
+  const handleSetAsRoot = useCallback(
+    (id: string) => {
+      navigateToTab('tree');
+      setRootId(id);
+      setSelectedPersonId(id);
+    },
+    [navigateToTab],
+  );
 
   const handlePresetPick = (presetId: string) => {
     const preset = rootPresets.find((p) => p.id === presetId);
     if (!preset) return;
     setRootId(preset.personId);
     setTreeViewMode((cur) => (preset.mode === 'descendants' ? 'descendants' : cur === 'descendants' ? 'fan' : cur));
-    setActiveTab('tree');
-    setRootMenuOpen(false);
+    navigateToTab('tree');
   };
 
   const handlePlayPersonFilm = useCallback(
@@ -1392,8 +1596,6 @@ function ArchiveShell({
     const presentBranches = new Set(archive.people.map((p) => p.branch));
     return getBranchFilmCatalog(configBranches).filter((b) => presentBranches.has(b.branch));
   }, [archive.people, configBranches]);
-
-  const [archivistMounted, setArchivistMounted] = useState(false);
 
   useEffect(() => {
     if (selectedPerson?.id && archive.deferred?.sources) onEnsurePersonSources(selectedPerson.id);
@@ -1507,6 +1709,24 @@ function ArchiveShell({
   };
 
   const isPedigree = treeViewMode === 'pedigree';
+  const swUpdateReady = React.useSyncExternalStore(subscribeSwUpdate, getSwUpdateReady, getSwUpdateReady);
+  const reloadBusy = Boolean(
+    hasValidActiveFilm ||
+      activeArtifact ||
+      searchOpen ||
+      aboutOpen ||
+      accessOpen ||
+      contributionOpen ||
+      selectedPerson ||
+      personFullPageOpen ||
+      storyReaderOpen ||
+      placeDrawerOpen,
+  );
+  React.useLayoutEffect(() => {
+    setAppReloadBusy(reloadBusy);
+    return () => setAppReloadBusy(false);
+  }, [reloadBusy]);
+
   const shownGenerations = isPedigree ? pedigreeGenerations : maxGenerations;
   const currentRootPerson = peopleById.get(rootId);
   const scopeLabelById = new Map(
@@ -1895,9 +2115,15 @@ function ArchiveShell({
             viewMode={treeViewMode}
             orientation={treeOrientation}
             selectedPersonId={selectedPersonId}
+            highlightedPersonId={treeHighlightPersonId}
+            rightDrawerOpen={rightDrawerOpen}
+            onBackgroundClick={clearTreeHighlight}
             onSelectPerson={handleSelectPerson}
             onPlayPersonFilm={handlePlayPersonFilm}
-            onViewFrom={setRootId}
+            onViewFrom={(id) => {
+              clearTreeHighlight();
+              setRootId(id);
+            }}
             onZoomChange={setZoomPercent}
             zoomCommand={treeZoomCommand}
             focusTrigger={focusTrigger}
@@ -1915,7 +2141,7 @@ function ArchiveShell({
               peopleById={peopleById}
               artifactsById={artifactsById}
               onSelectPerson={handleSelectPerson}
-              onOpenArtifact={handleOpenArtifact}
+              onOpenArtifact={(id, list) => handleOpenArtifact('stories', id, list)}
               initialStoryId={pendingStoryId ?? initParams.get('story')}
               selectedPersonId={selectedPersonId}
               onReaderOpenChange={(open) => {
@@ -1951,7 +2177,7 @@ function ArchiveShell({
               sourceStatus={sourceStatus}
               onEnsureAllSources={onEnsureAllSources}
               peopleById={peopleById}
-              onOpenArtifact={handleOpenArtifact}
+              onOpenArtifact={(id, list) => handleOpenArtifact('artifacts', id, list)}
               onSelectPerson={handleSelectPerson}
               zoomPercent={100}
             />
@@ -1969,37 +2195,42 @@ function ArchiveShell({
               peopleById={peopleById}
               artifactsById={artifactsById}
               onSelectPerson={handleSelectPerson}
-              onOpenArtifact={handleOpenArtifact}
+              onOpenArtifact={(id) => handleOpenArtifact('timeline', id)}
               rightDrawerOpen={rightDrawerOpen}
             />
           </Suspense>
         )}
 
-        {activeTab === 'places' && (
-          <Suspense fallback={<MapPreview />}>
-            <PlacesView
-              preview={<MapPreview />}
-              initialPlaceId={pendingPlaceId}
-              places={archive.places}
-              peopleById={peopleById}
-              eventsById={eventsById}
-              artifactsById={artifactsById}
-              stories={archive.stories}
-              onEnsureStoryLoaded={ensureStoryBodyLoaded}
-              prefetchStory={prefetchStory}
-              rootId={rootId}
-              onSelectPerson={handleSelectPerson}
-              onDismissPerson={() => setSelectedPersonId(null)}
-              onOpenArtifact={handleOpenArtifact}
-              onPlaceSelectionChange={(open) => {
-                setPlaceDrawerOpen(open);
-                if (!open) setPendingPlaceId(null);
-                if (open) {
-                  trackEvent('place_view', { targetType: 'place', targetLabel: 'place_detail' });
-                }
-              }}
-            />
-          </Suspense>
+        {placesMounted && (
+          <div className={activeTab === 'places' ? 'h-full w-full' : 'hidden'}>
+            <Suspense fallback={<MapPreview />}>
+              <PlacesView
+                isActive={activeTab === 'places'}
+                placesById={placesById}
+                placeJumpNonce={placeJumpNonce}
+                preview={<MapPreview />}
+                initialPlaceId={pendingPlaceId}
+                places={archive.places}
+                peopleById={peopleById}
+                eventsById={eventsById}
+                artifactsById={artifactsById}
+                stories={archive.stories}
+                onEnsureStoryLoaded={ensureStoryBodyLoaded}
+                prefetchStory={prefetchStory}
+                rootId={rootId}
+                onSelectPerson={handleSelectPerson}
+                onDismissPerson={() => setSelectedPersonId(null)}
+                onOpenArtifact={(id) => handleOpenArtifact('place', id)}
+                onPlaceSelectionChange={(open) => {
+                  setPlaceDrawerOpen(open);
+                  if (!open) setPendingPlaceId(null);
+                  if (open) {
+                    trackEvent('place_view', { targetType: 'place', targetLabel: 'place_detail' });
+                  }
+                }}
+              />
+            </Suspense>
+          </div>
         )}
 
         {activeTab === 'summary' && (
@@ -2007,7 +2238,7 @@ function ArchiveShell({
             <SummaryView
               dataset={archive}
               artifactsById={artifactsById}
-              onOpenArtifact={handleOpenArtifact}
+              onOpenArtifact={(id) => handleOpenArtifact('chronicle', id)}
             />
           </Suspense>
         )}
@@ -2019,43 +2250,63 @@ function ArchiveShell({
         className="fixed bottom-[calc(0.75rem+env(safe-area-inset-bottom,0px))] left-1/2 z-20 -translate-x-1/2 sm:bottom-5 sm:left-5 sm:translate-x-0"
       >
         <div className="pill-shadow flex w-max max-w-[calc(100vw-16px)] items-center rounded-full bg-white/95 p-1 backdrop-blur-md">
-          {([
-            ['tree', t('Stamboom', 'Tree'), 'min-[85rem]:min-w-[92px]'],
-            ['stories', t('Verhalen', 'Stories'), 'min-[85rem]:min-w-[100px]'],
-            ['artifacts', t('Archiefstukken', 'Artifacts'), 'min-[85rem]:min-w-[118px]'],
-            ['timeline', t('Tijdlijn', 'Timeline'), 'min-[85rem]:min-w-[80px]'],
-            ['places', t('Kaart', 'Places'), 'min-[85rem]:min-w-[68px]'],
-            ['summary', t('Kroniek', 'Summary'), 'min-[85rem]:min-w-[84px]'],
-          ] as [TabKey, string, string][]).map(([key, label, minWidth]) => (
-            <button
-              key={key}
-              {...intentProps(tabLoaders[key])}
-              onClick={() => {
-                setActiveTab(key);
-                setSelectedPersonId(null);
-                setTreeZoomCommand(null);
-                setGenMenuOpen(false);
-                setViewMenuOpen(false);
-              }}
-              className={`${minWidth} inline-flex min-h-10 min-w-10 items-center justify-center gap-1 rounded-full px-1 py-2 text-[12px] font-medium whitespace-nowrap transition max-sm:tracking-tight min-[390px]:px-1.5 sm:gap-1.5 sm:px-3.5 sm:py-1.5 ${
-                activeTab === key
-                  ? 'bg-[#EFECE4] text-[#1C1A17]'
-                  : 'text-[#6B665D] hover:text-[#1C1A17]'
-              }`}
-            >
-              {key === 'stories' && <BookOpen className="hidden h-3.5 w-3.5 shrink-0 sm:block" />}
-              {key === 'artifacts' && lang === 'nl' ? (
-                <>
-                  <span className="sm:hidden">Archief</span>
-                  <span className="hidden sm:inline">{label}</span>
-                </>
-              ) : (
-                label
-              )}
-            </button>
-          ))}
+          <TabFeedback activeTab={activeTab} onNavigate={navigateToTab}>
+            {(navTab, switchTab) =>
+              ([
+                ['tree', t('Stamboom', 'Tree'), 'min-[85rem]:min-w-[92px]'],
+                ['stories', t('Verhalen', 'Stories'), 'min-[85rem]:min-w-[100px]'],
+                ['artifacts', t('Archiefstukken', 'Artifacts'), 'min-[85rem]:min-w-[118px]'],
+                ['timeline', t('Tijdlijn', 'Timeline'), 'min-[85rem]:min-w-[80px]'],
+                ['places', t('Kaart', 'Places'), 'min-[85rem]:min-w-[68px]'],
+                ['summary', t('Kroniek', 'Summary'), 'min-[85rem]:min-w-[84px]'],
+              ] as [TabKey, string, string][]).map(([key, label, minWidth]) => (
+                <button
+                  key={key}
+                  {...intentProps(tabLoaders[key])}
+                  onClick={() => switchTab(key)}
+                  aria-current={navTab === key ? 'page' : undefined}
+                  className={`${minWidth} inline-flex min-h-10 min-w-10 items-center justify-center gap-1 rounded-full px-1 py-2 text-[12px] font-medium whitespace-nowrap transition max-sm:tracking-tight min-[390px]:px-1.5 sm:gap-1.5 sm:px-3.5 sm:py-1.5 ${
+                    navTab === key
+                      ? 'bg-[#EFECE4] text-[#1C1A17]'
+                      : 'text-[#6B665D] hover:text-[#1C1A17]'
+                  }`}
+                >
+                  {key === 'stories' && <BookOpen className="hidden h-3.5 w-3.5 shrink-0 sm:block" />}
+                  {key === 'artifacts' && lang === 'nl' ? (
+                    <>
+                      <span className="sm:hidden">Archief</span>
+                      <span className="hidden sm:inline">{label}</span>
+                    </>
+                  ) : (
+                    label
+                  )}
+                </button>
+              ))
+            }
+          </TabFeedback>
         </div>
       </nav>
+
+      {activeTab === 'tree' && treeHighlightPersonId && !selectedPerson && peopleById.has(treeHighlightPersonId) && (
+        <div className="pill-shadow fixed bottom-[calc(116px+env(safe-area-inset-bottom,0px))] left-3 z-20 flex max-w-[calc(100vw-84px)] items-center rounded-full bg-white/95 text-[12px] font-medium text-[#1F514C] sm:max-w-[calc(100vw-200px)] md:hidden">
+          <button
+            type="button"
+            className="flex min-h-10 min-w-0 items-center gap-1 pl-4"
+            onClick={() => handleSelectPerson(treeHighlightPersonId)}
+          >
+            <span className="truncate">{peopleById.get(treeHighlightPersonId)?.displayName}</span>
+            <span className="shrink-0">· {t('Open profiel', 'Open profile')}</span>
+          </button>
+          <button
+            type="button"
+            className="grid size-10 shrink-0 place-items-center"
+            onClick={clearTreeHighlight}
+            aria-label={t('Sluiten', 'Dismiss')}
+          >
+            <X className="size-4" />
+          </button>
+        </div>
+      )}
 
       {/* MOBILE TREE CONTROLS: view mode, orientation, generations, zoom */}
       {activeTab === 'tree' && !selectedPerson && !activeArtifact && (
@@ -2371,7 +2622,7 @@ function ArchiveShell({
             onShowInTree={handleShowInTree}
             onSetAsRoot={handleSetAsRoot}
             onPlayFilm={handlePlayPersonFilm}
-            onOpenArtifact={handleOpenArtifact}
+            onOpenArtifact={(id, list) => handleOpenArtifact('person', id, list)}
           />
         </Suspense>
       )}
@@ -2392,7 +2643,7 @@ function ArchiveShell({
             onShowInTree={handleShowInTree}
             onSetAsRoot={handleSetAsRoot}
             onPlayFilm={handlePlayPersonFilm}
-            onOpenArtifact={handleOpenArtifact}
+            onOpenArtifact={(id, list) => handleOpenArtifact('person', id, list)}
           />
         </div>
       )}
@@ -2444,10 +2695,7 @@ function ArchiveShell({
             }
             archiveArtifacts={archive.artifacts}
             peopleById={peopleById}
-            onClose={() => {
-              setActiveArtifactId(null);
-              setArtifactContext(null);
-            }}
+            onClose={closeLightbox}
             onSelectArtifact={setActiveArtifactId}
             onSelectPerson={handleSelectPerson}
           />
@@ -2461,19 +2709,18 @@ function ArchiveShell({
             dataset={archive}
             onClose={() => setSearchOpen(false)}
             onSelectPerson={handleSelectPerson}
-            onOpenArtifact={handleOpenArtifact}
+            onOpenArtifact={(id) => handleOpenArtifact('search', id)}
             onSelectPlace={(placeId) => {
-              setSelectedPersonId(null);
+              navigateToTab('places');
               setPendingPlaceId(placeId);
-              setActiveTab('places');
+              setPlaceJumpNonce((n) => n + 1);
             }}
             onSelectStory={(storyId) => {
-              setSelectedPersonId(null);
+              navigateToTab('stories');
               setPendingStoryId(storyId);
               setStoryJumpNonce((n) => n + 1);
-              setActiveTab('stories');
             }}
-            onJumpToTab={setActiveTab}
+            onJumpToTab={navigateToTab}
           />
         </Suspense>
       )}
@@ -2514,8 +2761,8 @@ function ArchiveShell({
       )}
 
       {/* AI FAMILY ARCHIVIST FLOATING ASSISTANT (featherweight launcher; chat workspace lazy-loads on first click) */}
-      {!hasValidActiveFilm && !activeArtifact && (
-        archivistMounted ? (
+      <div ref={archivistContainer} className={hasValidActiveFilm || activeArtifact ? 'hidden' : undefined}>
+        {archivistMounted ? (
           <Suspense fallback={<OverlayLoadingFallback />}>
             <ArchivistWidget
               initialOpen
@@ -2536,12 +2783,12 @@ function ArchiveShell({
               pdfDossiers={archive.pdfDossiers}
               onOpenPerson={(pid) => {
                 if (peopleById.has(pid)) {
-                  setSelectedPersonId(pid);
+                  handleSelectPerson(pid);
                 }
               }}
               onOpenArtifact={(aid) => {
                 if (artifactsById.has(aid)) {
-                  setActiveArtifactId(aid);
+                  handleOpenArtifact('chat', aid);
                 }
               }}
               onPlayBranchFilm={handlePlayBranchFilm}
@@ -2600,7 +2847,17 @@ function ArchiveShell({
               </span>
             </button>
           );
-        })()
+        })()}
+      </div>
+
+      {swUpdateReady && (
+        <button
+          type="button"
+          onClick={() => applyAppUpdateReload(true)}
+          className="fixed top-[calc(12px+env(safe-area-inset-top,0px))] left-1/2 z-[500] min-h-10 -translate-x-1/2 rounded-full bg-[#1F514C] px-4 text-[12px] font-medium whitespace-nowrap text-white shadow-lg"
+        >
+          {t('Nieuwe versie beschikbaar · Vernieuw', 'Update available · Refresh')}
+        </button>
       )}
 
       {/* MOBILE / DESKTOP PWA INSTALL BANNER & INSTALL GUIDE MODAL */}

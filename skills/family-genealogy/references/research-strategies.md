@@ -249,7 +249,7 @@ Never treat downloaded 17th–19th-century scans, photo albums, or family monogr
 
 ---
 
-## 3. Multi-Model Orchestration, Deterministic Harvesting & Concurrency Engineering
+## 3. Multi-Model Orchestration, Deterministic Harvesting & Broker Engineering
 
 ### 3.1 Deterministic Python Harvesters BEFORE LLM Agents
 Never spend expensive LLM turns paginating JSON APIs or scraping HTML tables:
@@ -274,23 +274,23 @@ Empirical lessons from 49 consecutive waves (`110/110` completion once stabilize
 - **Atomic checkpoints & true resume:** Write `{id}.partial.json` by `120 s` via temp-file + `fsync` + atomic rename, and publish final `{id}.json` only after schema validation (avoid naive `size > 200 bytes` skipping, which can misclassify a partial checkpoint as complete). Retry a transient worker failure at most once after a fresh quota check.
 - **Anti-payload-blowup rule (`responses_input_too_large`):** Never dump raw HTML, XML, base64 images, or full archive JSON to stdout. Parse inside Python and emit **≤ 12 compact lines** (with a hard byte cap) summarizing IDs, counts, flags, and output paths.
 
-### 3.4 Dynamic Quota-Safe Concurrency Law
-Before **every** wave launch or retry, inspect active rate limits and quota windows across your configured model providers. Always spend soonest-expiring quota windows first, and **never** let concurrent bursts saturate rate limits or spill onto shared accounts.
+### 3.4 Dynamic Concurrency & Quota-Safety Law
+Before **every** wave launch or retry, inspect live local and cloud rate limits and usage windows across both providers. Always spend soonest-expiring windows first, and **never** let concurrent bursts saturate a shared rate-limit pool.
 
-Track per-provider usage, active request counts, and rate-limit saturation under a serialized admission lock:
+Check routing priority, saturation status, and active in-flight requests under a serialized admission lock:
 
-| Target Short-Window Usage | Maximum Concurrent Parallel Workers | Operating Rule |
+| Target 5-Hour Usage | Maximum Concurrent Cloud Launchers | Operating Rule |
 |---|---|---|
-| **`< 70%`** | **`≤ 6` total** (e.g., 2 provider pools × 3 workers) | Confirm healthy quota headroom and active request count after each admission |
-| **`70% – 85%`** | **`2–3` total** (≤ 1–2 concurrent per pool) | Prevents burst saturation from triggering hard 429 limits or spilling onto unintended accounts |
-| **`85% – 88%`** | **Buffer / drain** | Let active workers finish; hold new parallel launches |
-| **`≥ 88–90%`** (or **weekly cap `≥ 98%`**) | **`0` (STOP)** | Stop launches immediately; switch to an isolated eligible account or wait for reset |
+| **`< 70%`** | **`≤ 6` total** (e.g., 2 pools × 3 workers) | Confirm primary route and active request count after each admission |
+| **`70% – 85%`** | **`2–3` total** (`activeRequests ≤ 1–2`) | Prevents session saturation and fallback throttling |
+| **`85% – 88%`** | **Buffer / drain** | Let active workers finish; hold new cloud launches |
+| **`≥ 88–90%`** (or **`week ≥ 98%`**) | **`0` (STOP)** | Stop cloud launches immediately; switch to an isolated eligible local profile or wait for reset |
 
-**Hard overrides at any level:** Immediately halt new parallel admission if session saturation appears, quota telemetry is missing/stale, or repeated `429` errors occur. Remember model concurrency and archive HTTP pacing are independent: 6 LLM workers never justify 6 simultaneous hits to one archive host.
+**Hard overrides at any level:** Immediately halt cloud admission if session saturation appears, primary capacity is exhausted even at `activeRequests == 0`, or telemetry is missing/stale. Remember worker concurrency and archive HTTP pacing are independent: 6 LLM workers never justify 6 simultaneous hits to one archive host.
 
 ### 3.4.1 Multi-Agent Fleet Reliability & Congestion Laws
 Empirical lessons from sustained multi-track vision and essay swarms:
-- **Polite `MAX 2` Concurrent Cloud Workers per Swarm Track:** Cap each swarm track at **`MAX 2` concurrent remote/pooled workers** (passing `4–5` pre-resized scans per call, issuing parallel `Read` calls followed by parallel `Write` calls). Higher fan-out triggers `300 s` queue-wait `504` storms and provider quota-pacing penalties that reduce net throughput.
+- **Polite `MAX 2` Concurrent Workers per Swarm Track:** Cap each swarm track at **`MAX 2` concurrent workers** (passing `4–5` pre-resized scans per call, issuing parallel `Read` calls followed by parallel `Write` calls). Higher fan-out triggers `300 s` `504` wait storms and quota-pacing penalties that reduce net throughput.
 - **3-Doc Lean Mini-Batches for Codex Vision (`22×` Quota Win):** For Codex Pi visual paleography, never pack 9–27 images into one session (which causes 40-minute prune loops); run 3-document mini-batches (`<= 6` images on Turn 1, structured JSON on Turn 2). See [paleography-consensus.md](paleography-consensus.md) (§2).
 - **Single-Turn `--tools ""` + Split Pass 1 (NL) → Pass 2 (EN) for Long-Form Essays:** When authoring long-form essays (`> 1,000` words), pre-bundle all verified evidence directly into a single-turn `--tools ""` prompt and split generation into **Pass 1 (`NL`) → Pass 2 (`EN`)** to prevent `32K` output/context `400` errors.
 - **Programmatic Zero-Unverified-Year & Zero-Living-PII Gates With Automatic Single-Item Repair:** Run deterministic Python checks over every generated essay/biography batch verifying zero unverified years and zero living-person PII leaks; automatically route any single failing item to a targeted single-item repair pass instead of regenerating the whole batch.

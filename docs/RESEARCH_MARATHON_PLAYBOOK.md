@@ -168,7 +168,7 @@ Switch to a specialist wave when a source suggests a concrete test. Trace a ship
 
 This pass starts offline with **zero network requests** on already archived `2,000–8,000 px` originals. On derivatives, apply EXIF orientation, crop overlapping bands for heading, body, margins, witnesses and signatures, then apply grayscale, autocontrast and `2–3×` Lanczos enlargement.
 
-Follow the full protocol in [`skills/family-genealogy/references/paleography-consensus.md`](../skills/family-genealogy/references/paleography-consensus.md) (benchmarked across 66 historical scans):
+Follow the full protocol in [`skills/family-genealogy/references/paleography-consensus.md`](../skills/family-genealogy/references/paleography-consensus.md) (benchmarked across 90 primary historical scans / 270 blind reads + 55 `3×` micro-crops, and 151 crisp IIIF rescues):
 
 1. **Blind independent reads:** Transcribe literally before interpreting using independent vision readers (never showing one model another's guess). Use `[...]` for unreadable spans and `[?]` for uncertain readings, recording crop coordinates and the original SHA-256.
 2. **`3×` micro-crop tie-break:** Whenever readers disagree on a surname, date, marginal gloss, or signature, crop the contested 1–2 line region at `3×` Lanczos zoom and adjudicate solely from the magnified pixels plus adjacent entries in the same clerk's hand.

@@ -214,6 +214,7 @@ Require `0` unreviewed P0/P1 anomalies before deployment.
   5. `post_death_marriage == 0` & `child_marriage_leak_on_parent == 0` — zero misattached A2A marriage events.
   6. **Necronym-aware duplicate-person check (`person_dupes == 0`):** Flag same-parent/same-given-name sibling collisions while explicitly distinguishing **historic replacement siblings (*vernoeming*)** — where a later child received the exact given name of an earlier infant who died prior to the later birth — from accidental cross-wave duplicate records of the same individual.
   7. **Zero runtime-crash & placeholder invariants:** Enforce `non_str_gallery_years == 0` (string-normalizing `gallery[].year` to prevent numeric `year.split()` P0 crashes in React), `synthetic_placeholder_url == 0`, and `dup_covers == 0` across stories.
+  8. **Automated duplicate `Birth` event pruning & DB-level homonym regression audit:** Prune duplicate same-person `Birth` events deterministically during compilation, and run a DB-level homonym regression audit ensuring prose/place entity links never conflate modern living namesakes with 19th-century ancestors.
 - **Forensic Collateral Bio Audits:** Periodically audit collateral/non-direct biographies to catch misattached spouse/sibling/parent events, copied second-wife marriage dates, and duplicate same-date events before they reach family readers.
 
 ---
@@ -252,4 +253,4 @@ A private family archive balances **living family utility** (knowing relatives' 
    if living_with_notes:
        raise RuntimeError(f"Web-privacy violation: living people still have notes: {living_with_notes[:10]}")
    ```
-4. **Physical file hygiene:** Removing a private source or photo from JSON does **not** remove the file from `public/`. Always delete or move vault-only files out of `public/` before `emit_worker_data.py` runs its recursive asset inventory.
+4. **Physical file hygiene & canonical `safeLinkedPlaces` consistency:** Removing a private source or photo from JSON does **not** remove the file from `public/`. Always delete or move vault-only files out of `public/` before `emit_worker_data.py` runs its recursive asset inventory, and enforce a **single canonical `safeLinkedPlaces` filter** consistently across biography scenes, maps, and galleries so living-person location guardrails never drift across views.

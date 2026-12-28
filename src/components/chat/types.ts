@@ -199,6 +199,18 @@ export interface ArchivistAttachment {
   previewUrl?: string;
 }
 
+/** Server-side state of an answer. A run keeps going when the browser disconnects. */
+export type ArchivistRunStatus = 'running' | 'completed' | 'error';
+
+/** GET /api/archivist/sessions/:id (and the older /api/archivist/conversations/:id). */
+export interface ArchivistSessionResponse {
+  id?: string;
+  title?: string;
+  status?: ArchivistRunStatus;
+  runId?: string | null;
+  messages?: unknown;
+}
+
 export interface ArchivistMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -215,8 +227,13 @@ export interface ArchivistMessage {
   toolSteps?: ArchivistToolStep[];
   providerLabel?: string;
   streaming?: boolean;
+  /** The live stream is gone, but the server is still working on this answer. */
+  background?: boolean;
+  status?: ArchivistRunStatus;
+  runId?: string;
   error?: boolean;
   createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface SavedConversationSummary {
@@ -254,6 +271,30 @@ export function formatProviderLabel(raw?: string): string {
   if (low.includes('gemini-2.5-pro') || low.includes('gemini 2.5 pro')) return 'Gemini 2.5 Pro';
   if (low.includes('gemini') && low.includes('flash')) return 'Gemini Flash';
   return s.replace(/^(?:Anthropic|Google|Gemini)\s*[·-]\s*/i, '').trim() || s;
+}
+
+function isRunStatus(value: unknown): value is ArchivistRunStatus {
+  return value === 'running' || value === 'completed' || value === 'error';
+}
+
+/**
+ * Finds the answer to one specific run in a polled session. Without a runId (older worker)
+ * it accepts only an assistant message we had not seen when the question was sent, so the
+ * previous answer is never mistaken for the new one.
+ */
+export function findRunAnswer(
+  sessionMessages: ArchivistMessage[],
+  run: { runId?: string; knownAnswers?: string[] },
+): ArchivistMessage | undefined {
+  if (run.runId) {
+    const exact = sessionMessages.find((m) => m.role === 'assistant' && m.runId === run.runId);
+    if (exact) return exact;
+  }
+  const last = sessionMessages[sessionMessages.length - 1];
+  if (!last || last.role !== 'assistant') return undefined;
+  if (run.runId && last.runId) return undefined;
+  const known = run.knownAnswers ?? [];
+  return known.includes(last.id) || (last.runId && known.includes(last.runId)) ? undefined : last;
 }
 
 /**
@@ -306,8 +347,11 @@ export function sanitizeMessages(raw: unknown): ArchivistMessage[] {
       artifacts: rawArtifacts,
       providerLabel: typeof obj.providerLabel === 'string' ? obj.providerLabel : undefined,
       streaming: false,
-      error: Boolean(obj.error),
+      status: isRunStatus(obj.status) ? obj.status : undefined,
+      runId: typeof obj.runId === 'string' && obj.runId ? obj.runId : undefined,
+      error: Boolean(obj.error) || obj.status === 'error',
       createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : undefined,
+      updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : undefined,
     });
   }
   return out;
@@ -398,7 +442,7 @@ export function getMessageCombinedText(msg: ArchivistMessage): string {
   return msg.text || '';
 }
 
-/** Converts Archivist's reply into clean plain text for copy and speech synthesis. */
+/** Converts the archivist's reply into clean plain text for copy and speech synthesis. */
 export function toSpokenPlainText(raw: string): string {
   return String(raw || '')
     .replace(/\[\[(?:(?:person|film:branch|film:person|doc):)?[^|\]]+\|([^\]]+)\]\]/g, '$1')

@@ -112,16 +112,32 @@ export function writeCachedArchive(entry: CachedArchiveEntry): Promise<void> {
   });
 }
 
-export function clearArchiveCache(): Promise<void> {
+type DeleteStatus = 'deleted' | 'blocked' | 'error' | 'timeout';
+
+export async function clearArchiveCacheDetailed() {
   ++epoch;
-  return new Promise(resolve => {
-    const timer = setTimeout(resolve, 1000);
-    const finish = () => { clearTimeout(timer); resolve(); };
+  // Delete can be blocked indefinitely by another tab. Commit the wipe first,
+  // using the same epoch guard and bounded transaction as reads/writes.
+  const storeCleared = await transaction(false, (store, result) => {
+    store.clear();
+    result(true);
+  });
+  const status = await new Promise<DeleteStatus>(resolve => {
+    const timer = setTimeout(() => resolve('timeout'), 1000);
+    const finish = (value: DeleteStatus) => { clearTimeout(timer); resolve(value); };
     try {
       const request = indexedDB.deleteDatabase(DATABASE);
-      request.onsuccess = request.onerror = finish;
+      request.onsuccess = () => finish('deleted');
+      request.onblocked = () => finish('blocked');
+      request.onerror = () => finish('error');
     } catch {
-      finish();
+      finish('error');
     }
   });
+  return { storeCleared, status };
+}
+
+export async function clearArchiveCache(): Promise<void> {
+  const result = await clearArchiveCacheDetailed();
+  if (result.status !== 'deleted') console.warn('Archive cache deletion incomplete', result);
 }

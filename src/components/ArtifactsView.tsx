@@ -21,7 +21,10 @@ import {
   useLanguage,
 } from '../utils/i18n';
 import { safeExternalUrl, safeHref, safeLocalPath } from '../utils/safeUrl';
-import { FilterActiveChip, FilterDropdown, FilterDropdownOption } from './FilterDropdown';
+import {
+  FilterActiveChip, FilterDropdown, FilterDropdownOption, MobileActiveChipsBar,
+  MobileFilterSearch, MobileFilterSheet, MobileFilterSheetSection, MobileFilterTrigger, useLoadMoreSentinel,
+} from './FilterDropdown';
 import { personName } from './PersonDrawer';
 import { HoverPreviewCard, PreviewTarget } from './chat/HoverPreviewCard';
 import { canPrefetch } from '../utils/archiveHydrate';
@@ -51,7 +54,7 @@ type ArtifactColKey = 'year' | 'date' | 'title' | 'category' | 'people' | 'archi
 type SourceColKey = 'year' | 'title' | 'reference' | 'type' | 'institution';
 
 const ALL = 'all';
-const GALLERY_PAGE = 48;
+const GALLERY_PAGE = 24;
 const INDEX_PAGE = 60;
 const NO_PDFS: PdfDossier[] = [];
 const NO_SOURCES: SourceRecord[] = [];
@@ -247,12 +250,16 @@ interface FacetFilters {
   query: string;
 }
 
+function emptyFacets<T>() {
+  return {
+    items: [] as T[], scopes: new Map<string, number>(),
+    categories: new Map<string, number>(), branches: new Map<string, number>(),
+  };
+}
+
 /** Filters rows and counts each facet as it would look with only the other filters applied. */
 function applyFacets<T>(rows: FacetRow<T>[], { scope, category, branch, query }: FacetFilters) {
-  const items: T[] = [];
-  const scopes = new Map<string, number>();
-  const categories = new Map<string, number>();
-  const branches = new Map<string, number>();
+  const { items, scopes, categories, branches } = emptyFacets<T>();
   for (const row of rows) {
     if (query && !row.hay.includes(query)) continue;
     const inScope = scope === 'all' || row.scope === scope;
@@ -319,7 +326,7 @@ const SortableHeaderButton: React.FC<{
   <button
     type="button"
     onClick={onClick}
-    className={`group inline-flex max-w-full items-center gap-1 rounded-md py-0.5 text-left text-[10px] font-semibold tracking-wider uppercase transition focus-visible:ring-2 focus-visible:ring-[#1F514C]/25 focus-visible:outline-none max-sm:min-h-10 max-sm:min-w-10 ${
+    className={`group inline-flex max-w-full items-center gap-1 rounded-md py-0.5 text-left text-[11px] font-semibold tracking-wider uppercase transition focus-visible:ring-2 focus-visible:ring-[#1F514C]/25 focus-visible:outline-none max-sm:min-h-10 max-sm:min-w-10 ${
       active ? 'text-[#1F514C]' : 'text-[#7B756A] hover:text-[#1C1A17]'
     }`}
   >
@@ -368,13 +375,13 @@ function artifactFromSource(s: SourceRecord, imageUrl: string): Artifact {
 /* ------------------------------------------------------------------ */
 
 const primaryButton =
-  'max-sm:min-h-10 rounded-full bg-[#1C1A17] px-5 py-2.5 text-xs font-medium text-[#FAF9F5] transition hover:bg-[#3A362F] focus-visible:ring-2 focus-visible:ring-[#1C1A17]/30 focus-visible:ring-offset-2 focus-visible:outline-none';
+  'max-sm:min-h-10 rounded-full bg-[#1C1A17] px-5 py-2.5 text-[12px] font-medium text-[#FAF9F5] transition hover:bg-[#3A362F] focus-visible:ring-2 focus-visible:ring-[#1C1A17]/30 focus-visible:ring-offset-2 focus-visible:outline-none';
 
 const actionChip =
   'inline-flex max-sm:min-h-10 items-center gap-1 rounded-full border border-[#E4DFD5] bg-white px-2.5 py-1 text-[11px] font-medium whitespace-nowrap text-[#4C4840] transition hover:border-[#1F514C]/40 hover:text-[#1F514C] focus-visible:ring-2 focus-visible:ring-[#1F514C]/25 focus-visible:outline-none';
 
 const yearBadge =
-  'absolute top-2 right-2 rounded-full bg-white/90 px-2 py-0.5 font-mono text-[10px] font-medium text-[#4C4840] ring-1 ring-black/5 backdrop-blur-sm';
+  'absolute top-2 right-2 rounded-full bg-white/90 px-2 py-0.5 font-mono text-[11px] font-medium text-[#4C4840] ring-1 ring-black/5 backdrop-blur-sm';
 
 /* Slim full-width grid templates shared between header and rows so every column aligns to the pixel */
 const ARTIFACT_INDEX_GRID =
@@ -418,7 +425,7 @@ const PdfCard: React.FC<{
             onError={() => setPreviewFailed(true)}
             className="h-full w-full rounded-[2px] object-contain drop-shadow-[0_4px_10px_rgba(28,25,20,0.16)] transition-transform duration-300 group-hover:scale-[1.02]"
           />
-          <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-medium text-[#4C4840] tabular-nums ring-1 ring-black/5 backdrop-blur-sm">
+          <span className="absolute top-2 left-2 inline-flex items-center gap-1 rounded-full bg-white/90 px-2 py-0.5 text-[11px] font-medium text-[#4C4840] tabular-nums ring-1 ring-black/5 backdrop-blur-sm">
             <span className="font-semibold text-[#8A3B32]">PDF</span> {size}
           </span>
         </>
@@ -428,7 +435,7 @@ const PdfCard: React.FC<{
           <span className="flex flex-col items-center gap-1.5">
             <FileText className="h-6 w-6 text-[#8A7550]" strokeWidth={1.25} aria-hidden="true" />
             <span className="text-[11px] font-semibold tracking-[0.18em] text-[#8A3B32]">PDF</span>
-            <span className="text-[10px] text-[#7B6F58] tabular-nums">{size}</span>
+            <span className="text-[11px] text-[#7B6F58] tabular-nums">{size}</span>
           </span>
           <span className="h-px w-8 bg-[#C9BB9E]" />
         </span>
@@ -450,7 +457,7 @@ const PdfCard: React.FC<{
         <div className={coverClass}>{cover}</div>
       )}
       <div className="flex flex-1 flex-col p-4">
-        <div className="truncate text-[10px] font-medium tracking-wide text-[#7B756A] uppercase">
+        <div className="truncate text-[11px] font-medium tracking-wide text-[#7B756A] uppercase">
           {translateArtifactCategory(dossier.category, lang)}
         </div>
         <h3
@@ -500,13 +507,13 @@ const PdfCard: React.FC<{
               target="_blank"
               rel="noopener noreferrer"
               aria-label={`${t('Open PDF', 'Open PDF')}: ${title} (${size})`}
-              className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-[#1F514C] sm:h-9 text-xs font-medium text-[#FAF8F3] transition hover:bg-[#183F3B] focus-visible:ring-2 focus-visible:ring-[#1F514C]/35 focus-visible:ring-offset-2 focus-visible:outline-none"
+              className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-[#1F514C] sm:h-9 text-[12px] font-medium text-[#FAF8F3] transition hover:bg-[#183F3B] focus-visible:ring-2 focus-visible:ring-[#1F514C]/35 focus-visible:ring-offset-2 focus-visible:outline-none"
             >
               {t('Open PDF', 'Open PDF')}
               <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
             </a>
           ) : (
-            <span className="flex h-9 items-center justify-center rounded-xl bg-[#F4F1E9] text-xs text-[#7B756A]">
+            <span className="flex h-9 items-center justify-center rounded-xl bg-[#F4F1E9] text-[12px] text-[#7B756A]">
               {t('PDF niet beschikbaar', 'PDF not available')}
             </span>
           )}
@@ -541,6 +548,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
     }
   }
   const [mode, setMode] = useState<Mode>('gallery');
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [indexView, setIndexView] = useState<IndexView>('artifacts');
   const [scope, setScope] = useState<Scope>('all');
   const [category, setCategory] = useState<string>(ALL);
@@ -638,11 +646,11 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
       return row;
     };
   }, [peopleById, lang]);
-  const artifactRows = useMemo(() => artifacts.map(artifactRow), [artifacts, artifactRow]);
+  const artifactRows = useMemo(() => showsArtifacts ? artifacts.map(artifactRow) : [], [showsArtifacts, artifacts, artifactRow]);
 
   const pdfRows = useMemo<FacetRow<PdfDossier>[]>(
     () =>
-      pdfDossiers.map((d) => ({
+      !showsPdfs ? [] : pdfDossiers.map((d) => ({
         item: d,
         category: d.category,
         branch: normalizeBranch(d.branch, d.linkedPersonIds, peopleById),
@@ -655,26 +663,26 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
           ...linkedPersonNames(d.linkedPersonIds, peopleById, lang),
         ]),
       })),
-    [pdfDossiers, peopleById, lang],
+    [showsPdfs, pdfDossiers, peopleById, lang],
   );
 
   const sourceRows = useMemo<FacetRow<SourceRecord>[]>(
     () =>
-      sources.map((s) => ({
+      !showsSources ? [] : sources.map((s) => ({
         item: s,
         category: s.type,
         hay: toHaystack([s.title, s.reference, s.year, sourceHolder(s), sourceTypeLabel(s.type, lang)]),
       })),
-    [sources, lang],
+    [showsSources, sources, lang],
   );
 
-  const curatedTotal = useMemo(() => artifacts.filter(isCurated).length, [artifacts]);
+  const curatedTotal = useMemo(() => showsArtifacts ? artifacts.filter(isCurated).length : 0, [showsArtifacts, artifacts]);
   const sourceTotals = useMemo(
-    () => ({
+    () => !showsSources ? { scans: 0, pdfs: 0 } : ({
       scans: sources.filter((s) => safeLocalPath(s.scanImageUrl)).length,
       pdfs: sources.filter((s) => safeHref(s.pdfUrl)).length,
     }),
-    [sources],
+    [showsSources, sources],
   );
 
   /* ---- Filtering and sorting ---- */
@@ -694,6 +702,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
   };
 
   const artifactResult = useMemo(() => {
+    if (!showsArtifacts) return emptyFacets<Artifact>();
     const result = applyFacets(artifactRows, { scope, category, branch, query: deferredQuery });
     if (mode === 'index' && indexView === 'artifacts' && artColSort) {
       const { key, dir } = artColSort;
@@ -741,17 +750,19 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
       );
     }
     return result;
-  }, [artifactRows, scope, category, branch, deferredQuery, sort, mode, indexView, artColSort, lang, peopleById]);
+  }, [showsArtifacts, artifactRows, scope, category, branch, deferredQuery, sort, mode, indexView, artColSort, lang, peopleById]);
 
   const pdfResult = useMemo(() => {
+    if (!showsPdfs) return emptyFacets<PdfDossier>();
     const result = applyFacets(pdfRows, { scope: 'all', category, branch, query: deferredQuery });
     result.items.sort(
       (a, b) => compareYears(a.year, b.year, sort === 'newest') || a.title.localeCompare(b.title),
     );
     return result;
-  }, [pdfRows, category, branch, deferredQuery, sort]);
+  }, [showsPdfs, pdfRows, category, branch, deferredQuery, sort]);
 
   const sourceResult = useMemo(() => {
+    if (!showsSources) return emptyFacets<SourceRecord>();
     const result = applyFacets(sourceRows, {
       scope: 'all',
       category: sourceType,
@@ -781,7 +792,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
       );
     }
     return result;
-  }, [sourceRows, sourceType, deferredQuery, sort, mode, indexView, srcColSort, lang]);
+  }, [showsSources, sourceRows, sourceType, deferredQuery, sort, mode, indexView, srcColSort, lang]);
 
   const filteredArtifacts = artifactResult.items;
   const filteredPdfs = pdfResult.items;
@@ -799,11 +810,21 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
   /* ---- Filter state ---- */
 
   const hasQuery = query.trim() !== '';
-  const hasFilters =
-    hasQuery ||
-    (showsSources
-      ? sourceType !== ALL
-      : category !== ALL || branch !== ALL || (showsArtifacts && scope !== 'all'));
+  const defaultSort = showsArtifacts ? 'curated' : 'oldest';
+  const hasSort = effectiveSort !== defaultSort;
+  const activeCount = [
+    showsArtifacts && scope !== 'all',
+    !showsSources && category !== ALL,
+    !showsSources && branch !== ALL,
+    showsSources && sourceType !== ALL,
+    hasSort,
+  ].filter(Boolean).length;
+  const hasFilters = hasQuery || activeCount > 0;
+  const changeSort = (value: string) => {
+    setSort(value as SortKey);
+    setArtColSort(null);
+    setSrcColSort(null);
+  };
 
   const clearFilters = () => {
     setQuery('');
@@ -811,6 +832,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
     setCategory(ALL);
     setBranch(ALL);
     setSourceType(ALL);
+    changeSort('curated');
   };
 
   const switchView = (apply: () => void) => {
@@ -820,12 +842,15 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
 
   /* ---- Register scans open in the lightbox, stepping through the filtered register ---- */
 
-  const artifactByImage = useMemo(() => new Map(artifacts.map((a) => [a.imageUrl, a])), [artifacts]);
+  const artifactByImage = useMemo(
+    () => showsSources ? new Map(artifacts.map((a) => [a.imageUrl, a])) : null,
+    [showsSources, artifacts],
+  );
 
   const resolveScan = (s: SourceRecord): Artifact | null => {
     const imageUrl = safeLocalPath(s.scanImageUrl);
     if (!imageUrl) return null;
-    return artifactByImage.get(imageUrl) ?? artifactFromSource(s, imageUrl);
+    return artifactByImage?.get(imageUrl) ?? artifactFromSource(s, imageUrl);
   };
 
   const openSourceScan = (s: SourceRecord) => {
@@ -905,6 +930,8 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
 
   const remaining = resultCount - visibleCount;
   const nextPage = Math.min(pageSize, remaining);
+  const loadMore = () => showCount(visibleCount + pageSize);
+  const sentinelRef = useLoadMoreSentinel(remaining > 0, loadMore);
 
   const removeLabel = t('Verwijder filter', 'Remove filter');
 
@@ -955,6 +982,43 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
     return opts;
   }, [showsArtifacts, t]);
 
+  const scopeOptions = scopes.map(({ key, label }) => ({ value: key, label, count: artifactResult.scopes.get(key) ?? 0 }));
+  const changeScope = (value: string) => setScope(value as Scope);
+  const sections: MobileFilterSheetSection[] = [];
+  if (showsArtifacts) {
+    sections.push({ type: 'segmented', label: t('Soort archiefstuk', 'Artifact type'), options: scopeOptions, value: scope, onChange: changeScope });
+  }
+  if (showsSources) {
+    sections.push({ type: 'single', label: t('Brontype', 'Source type'), options: sourceTypeDropdownOptions, value: sourceType, onChange: setSourceType });
+  } else {
+    sections.push(
+      { type: 'single', label: t('Categorie', 'Category'), options: categoryDropdownOptions, value: category, onChange: setCategory },
+      { type: 'single', label: t('Familietak', 'Family branch'), options: branchDropdownOptions, value: branch, onChange: setBranch },
+    );
+  }
+  sections.push({ type: 'single', label: t('Sortering', 'Sort order'), options: sortDropdownOptions, value: effectiveSort, onChange: changeSort });
+
+  const activeChips = (
+    <>
+      {showsArtifacts && scope !== 'all' && (
+        <FilterActiveChip label={scopeOptions.find((s) => s.value === scope)!.label} removeLabel={removeLabel} onRemove={() => setScope('all')} />
+      )}
+      {showsSources && sourceType !== ALL && (
+        <FilterActiveChip label={sourceTypeLabel(sourceType, lang)} removeLabel={removeLabel} onRemove={() => setSourceType(ALL)} />
+      )}
+      {!showsSources && category !== ALL && (
+        <FilterActiveChip label={translateArtifactCategory(category, lang)} removeLabel={removeLabel} onRemove={() => setCategory(ALL)} />
+      )}
+      {!showsSources && branch !== ALL && (
+        <FilterActiveChip label={getBranchMeta(branch, lang).shortLabel} dotColor={getBranchMeta(branch, lang).color} removeLabel={removeLabel} onRemove={() => setBranch(ALL)} />
+      )}
+      {hasSort && (
+        <FilterActiveChip label={sortDropdownOptions.find((s) => s.value === effectiveSort)!.label} removeLabel={removeLabel} onRemove={() => changeSort('curated')} />
+      )}
+      {hasQuery && <FilterActiveChip label={`“${query.trim()}”`} removeLabel={removeLabel} onRemove={() => setQuery('')} />}
+    </>
+  );
+
   return (
     <div
       ref={scrollRef}
@@ -963,11 +1027,11 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
       {/* Keeps top space clear of the floating header & mode switcher without adding scroll-container padding-top (which offsets position:sticky in Chromium) */}
       <div className="h-[104px] shrink-0 2xl:h-[64px]" aria-hidden="true" />
       {/* Mode switcher: own row below the header until 2xl, where the header has room for it */}
-      <div className="fixed top-[58px] left-1/2 z-30 w-max -translate-x-1/2 2xl:top-4">
+      <div className="fixed top-[58px] left-1/2 z-30 w-max max-w-[calc(100vw-16px)] -translate-x-1/2 2xl:top-4">
         <div
           role="group"
           aria-label={t('Weergave', 'View')}
-          className="pill-shadow inline-flex items-center rounded-full bg-white/95 p-1 backdrop-blur-md"
+          className="pill-shadow inline-flex max-w-full items-center rounded-full bg-white/95 p-1 backdrop-blur-md"
         >
           {modes.map((m) => {
             const active = mode === m.key;
@@ -977,13 +1041,13 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                 type="button"
                 onClick={() => switchView(() => setMode(m.key))}
                 aria-pressed={active}
-                className={`inline-flex max-sm:min-h-10 items-center gap-1.5 rounded-full px-2 min-[360px]:px-3 py-2 text-xs font-medium whitespace-nowrap transition focus-visible:ring-2 focus-visible:ring-[#1F514C]/30 focus-visible:outline-none sm:px-4 sm:py-1.5 ${
+                className={`inline-flex max-sm:min-h-10 items-center gap-1 rounded-full px-1.5 min-[390px]:px-2.5 py-2 text-[12px] font-medium whitespace-nowrap transition focus-visible:ring-2 focus-visible:ring-[#1F514C]/30 focus-visible:outline-none sm:px-4 sm:py-1.5 ${
                   active ? 'bg-[#EFECE4] text-[#1C1A17]' : 'text-[#6B665D] hover:text-[#1C1A17]'
                 }`}
               >
                 {m.label}
                 {m.count !== undefined && (
-                  <span className="text-[10px] font-normal text-[#7B756A] tabular-nums">{num(m.count)}</span>
+                  <span className="text-[11px] font-normal text-[#7B756A] tabular-nums max-[380px]:hidden">{num(m.count)}</span>
                 )}
               </button>
             );
@@ -1001,18 +1065,48 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
         }`}
       >
         <div className="mx-auto max-w-[1380px] px-4 sm:px-8 lg:px-12">
-          {/* Source filters have their own options and mobile layout. Reset open
-              dropdowns when changing datasets while keeping the controlled query. */}
+          <div className="md:hidden">
+            <div role="search" className="flex h-12 items-center gap-2 rounded-2xl border border-[#E6E2D8] bg-white/95 p-1.5 shadow-[0_2px_14px_rgba(28,25,20,0.04)]">
+              <MobileFilterSearch value={query} onChange={setQuery} placeholder={searchPlaceholder} isDutch={lang === 'nl'} />
+              <MobileFilterTrigger activeCount={activeCount} onClick={() => setFiltersOpen(true)} />
+            </div>
+            <div aria-live="polite" className="mt-1.5 px-1 text-[11px] text-[#7B756A] tabular-nums">
+              {loadingSources ? statusLine : `${num(resultCount)}${hasFilters ? ` ${t('van', 'of')} ${num(totalCount)}` : ''} ${noun}`}
+            </div>
+            {hasFilters && <MobileActiveChipsBar onReset={clearFilters}>{activeChips}</MobileActiveChipsBar>}
+            <MobileFilterSheet
+              open={filtersOpen}
+              onClose={() => setFiltersOpen(false)}
+              sections={sections}
+              activeCount={activeCount}
+              hasActiveFilters={hasFilters}
+              onReset={clearFilters}
+              resultCount={resultCount}
+              resultNoun={noun}
+              isDutch={lang === 'nl'}
+            />
+          </div>
+          {/* Reset open dropdowns when changing datasets while keeping the controlled query. */}
           <div
             key={showsSources ? 'sources' : 'artifacts'}
             role="search"
-            className="grid grid-cols-2 gap-2 rounded-2xl border border-[#E6E0D5] bg-white/95 p-2 shadow-[0_2px_14px_rgba(28,25,20,0.04)] backdrop-blur-sm lg:flex lg:items-center"
+            className="hidden items-center gap-2 rounded-2xl border border-[#E6E0D5] bg-white/95 p-2 shadow-[0_2px_14px_rgba(28,25,20,0.04)] backdrop-blur-sm md:flex"
           >
+            {showsArtifacts && (
+              <FilterDropdown
+                label={t('Soort', 'Type')}
+                ariaLabel={t('Soort archiefstuk', 'Artifact type')}
+                options={scopeOptions}
+                value={scope}
+                onChange={changeScope}
+                className="flex-1 lg:hidden"
+              />
+            )}
             {showsArtifacts && (
               <div
                 role="group"
                 aria-label={t('Soort archiefstuk', 'Artifact type')}
-                className="col-span-2 inline-flex h-12 shrink-0 sm:h-9 items-center rounded-xl bg-[#F3EFE7] p-1"
+                className="hidden h-9 shrink-0 items-center rounded-xl bg-[#F3EFE7] p-1 lg:inline-flex"
               >
                 {scopes.map((s) => {
                   const active = scope === s.key;
@@ -1022,14 +1116,14 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                       type="button"
                       onClick={() => setScope(s.key)}
                       aria-pressed={active}
-                      className={`inline-flex h-10 flex-1 sm:h-7 items-center justify-center gap-1 rounded-lg px-1 max-[380px]:flex-col max-[380px]:gap-0 sm:gap-1.5 sm:px-2 text-xs whitespace-nowrap transition focus-visible:ring-2 focus-visible:ring-[#1F514C]/30 focus-visible:outline-none lg:flex-none xl:px-3 ${
+                      className={`inline-flex h-10 flex-1 sm:h-7 items-center justify-center gap-1 rounded-lg px-1 max-[380px]:flex-col max-[380px]:gap-0 sm:gap-1.5 sm:px-2 text-[12px] whitespace-nowrap transition focus-visible:ring-2 focus-visible:ring-[#1F514C]/30 focus-visible:outline-none lg:flex-none xl:px-3 ${
                         active
                           ? 'bg-white font-medium text-[#1C1A17] shadow-2xs'
                           : 'text-[#6B665D] hover:text-[#1C1A17]'
                       }`}
                     >
                       {s.label}
-                      <span className="text-[10px] font-normal text-[#7B756A] tabular-nums">
+                      <span className="hidden text-[11px] font-normal text-[#7B756A] tabular-nums xl:inline">
                         {num(artifactResult.scopes.get(s.key) || 0)}
                       </span>
                     </button>
@@ -1049,7 +1143,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                 value={sourceType}
                 onChange={setSourceType}
                 formatCount={num}
-                className="col-span-2 max-sm:mb-2 lg:w-[220px]"
+                className="w-[220px]"
               />
             ) : (
               <>
@@ -1063,7 +1157,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                   value={category}
                   onChange={setCategory}
                   formatCount={num}
-                  className="lg:max-w-[220px] lg:flex-1"
+                  className="max-w-[220px] flex-1"
                 />
                 <FilterDropdown
                   label={t('Alle takken', 'All branches')}
@@ -1075,8 +1169,8 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                   value={branch}
                   onChange={setBranch}
                   formatCount={num}
-                  className="lg:max-w-[230px] lg:flex-1"
-                  panelClassName="w-68 max-lg:right-0 max-lg:left-auto"
+                  className="max-w-[230px] flex-1"
+                  panelClassName="w-68"
                 />
               </>
             )}
@@ -1087,31 +1181,27 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
               icon={<ArrowUpDown className="h-3.5 w-3.5" />}
               options={sortDropdownOptions}
               value={effectiveSort}
-              allValue={showsArtifacts ? 'curated' : 'oldest'}
-              onChange={(value) => {
-                setSort(value as SortKey);
-                setArtColSort(null);
-                setSrcColSort(null);
-              }}
+              allValue={defaultSort}
+              onChange={changeSort}
               align="right"
-              className={`lg:ml-auto lg:w-[162px] lg:shrink-0 xl:w-[172px] ${showsSources ? 'col-span-2' : ''}`}
-              panelClassName={showsSources ? 'w-52' : 'w-52 max-lg:left-0 max-lg:right-auto'}
+              className="ml-auto w-[120px] shrink-0 lg:w-[150px] xl:w-[172px]"
+              panelClassName="w-52"
             />
 
-            <div className={`flex min-w-0 items-center gap-1 lg:shrink-0 ${showsSources ? 'col-span-2' : ''}`}>
+            <div className="flex shrink-0 items-center gap-1">
               {hasFilters && (
                 <button
                   type="button"
                   onClick={clearFilters}
                   title={t('Wis alle filters', 'Clear all filters')}
                   aria-label={t('Reset: wis alle filters', 'Reset: clear all filters')}
-                  className="order-last inline-flex h-10 max-sm:min-w-10 justify-center shrink-0 sm:h-9 items-center gap-1.5 rounded-xl px-2.5 text-xs text-[#6B665D] transition hover:bg-[#F3EFE7] hover:text-[#1C1A17] focus-visible:ring-2 focus-visible:ring-[#1F514C]/30 focus-visible:outline-none lg:order-first"
+                  className="order-last inline-flex h-10 max-sm:min-w-10 justify-center shrink-0 sm:h-9 items-center gap-1.5 rounded-xl px-2.5 text-[12px] text-[#6B665D] transition hover:bg-[#F3EFE7] hover:text-[#1C1A17] focus-visible:ring-2 focus-visible:ring-[#1F514C]/30 focus-visible:outline-none lg:order-first"
                 >
                   <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                  <span className="hidden sm:inline lg:hidden xl:inline">Reset</span>
+                  <span className="hidden xl:inline">Reset</span>
                 </button>
               )}
-              <div className="relative min-w-0 flex-1 lg:w-[150px] lg:flex-none xl:w-[230px]">
+              <div className="relative w-[132px] lg:w-[150px] xl:w-[210px]">
                 <Search
                   aria-hidden="true"
                   className={`pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#8C867B] ${query ? 'max-sm:hidden' : ''}`}
@@ -1143,35 +1233,9 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
           </div>
 
           {/* Status line and active filters */}
-          <div className="mt-2 flex min-h-8 flex-wrap sm:min-h-6 items-center gap-x-3 gap-y-1.5 px-1">
-            <div aria-live="polite" className="min-h-8 text-xs text-[#7B756A] tabular-nums sm:min-h-0">
-              {statusLine}
-            </div>
-            {showsSources && sourceType !== ALL && (
-              <FilterActiveChip
-                label={sourceTypeLabel(sourceType, lang)}
-                removeLabel={removeLabel}
-                onRemove={() => setSourceType(ALL)}
-              />
-            )}
-            {!showsSources && category !== ALL && (
-              <FilterActiveChip
-                label={translateArtifactCategory(category, lang)}
-                removeLabel={removeLabel}
-                onRemove={() => setCategory(ALL)}
-              />
-            )}
-            {!showsSources && branch !== ALL && (
-              <FilterActiveChip
-                label={getBranchMeta(branch, lang).shortLabel}
-                dotColor={getBranchMeta(branch, lang).color}
-                removeLabel={removeLabel}
-                onRemove={() => setBranch(ALL)}
-              />
-            )}
-            {hasQuery && (
-              <FilterActiveChip label={`“${query.trim()}”`} removeLabel={removeLabel} onRemove={() => setQuery('')} />
-            )}
+          <div className="no-scrollbar mt-2 hidden min-h-6 items-center gap-3 overflow-x-auto px-1 md:flex [&>button]:shrink-0">
+            <div aria-live="polite" className="shrink-0 text-[12px] text-[#7B756A] tabular-nums">{statusLine}</div>
+            {activeChips}
           </div>
         </div>
         {/* Keep the shared search controls in place when opening the index. */}
@@ -1219,7 +1283,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
           </p>
           {hasFilters && (
             <>
-              <p className="mt-2 text-xs leading-relaxed text-[#7B756A]">
+              <p className="mt-2 text-[12px] leading-relaxed text-[#7B756A]">
                 {t(
                   'Probeer een andere titel, naam, plaats of een ander jaartal.',
                   'Try another title, name, place, or year.',
@@ -1262,7 +1326,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                     className="h-full w-full rounded-[2px] object-contain drop-shadow-[0_4px_10px_rgba(28,25,20,0.16)] transition-transform duration-300 group-hover:scale-[1.03]"
                   />
                   {scope === 'all' && isCurated(art) && (
-                    <span className="absolute top-2 left-2 rounded-full bg-[#1F514C]/90 px-2 py-0.5 text-[10px] font-medium text-[#FAF8F3] backdrop-blur-sm">
+                    <span className="absolute top-2 left-2 rounded-full bg-[#1F514C]/90 px-2 py-0.5 text-[11px] font-medium text-[#FAF8F3] backdrop-blur-sm">
                       {t('Topstuk', 'Highlight')}
                     </span>
                   )}
@@ -1270,7 +1334,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                 </div>
                 <div className="flex w-full flex-1 flex-col justify-between p-3 sm:p-3.5">
                   <div className="min-w-0">
-                    <div className="truncate text-[10px] font-medium tracking-wide text-[#7B756A] uppercase">
+                    <div className="truncate text-[11px] font-medium tracking-wide text-[#7B756A] uppercase">
                       {translateArtifactCategory(art.category, lang)}
                     </div>
                     <div className="font-serif-editorial mt-1 line-clamp-2 text-[14px] leading-snug font-medium text-[#1C1A17] transition-colors group-hover:text-[#1F514C] sm:text-[15px]">
@@ -1284,7 +1348,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                     {peopleCount > 0 && (
                       <span
                         title={peopleLabel}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#F4F1E9] px-1.5 py-0.5 text-[10px] text-[#6B665D] tabular-nums"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#F4F1E9] px-1.5 py-0.5 text-[11px] text-[#6B665D] tabular-nums"
                       >
                         <Users className="h-2.5 w-2.5" aria-hidden="true" />
                         {peopleCount}
@@ -1314,14 +1378,14 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
           <div
             role="table"
             aria-label={t('Volledig bronnenregister', 'Full source register')}
-            className="overflow-x-clip rounded-2xl border border-[#EAE5DA] bg-white text-xs"
+            className="overflow-x-clip rounded-2xl border border-[#EAE5DA] bg-white text-[12px]"
           >
             <div
               role="rowgroup"
               style={{ top: `${stickyHeaderTop}px` }}
               className="sticky z-10 rounded-t-2xl border-b border-[#ECE8DF] bg-[#FAF9F5]/98 shadow-[0_1px_0_rgba(234,229,218,0.9)] backdrop-blur-sm"
             >
-              <div role="row" className={`${SOURCE_INDEX_GRID} text-[10px] font-medium tracking-wider text-[#7B756A] uppercase`}>
+              <div role="row" className={`${SOURCE_INDEX_GRID} text-[11px] font-medium tracking-wider text-[#7B756A] uppercase`}>
                 <div
                   role="columnheader"
                   aria-sort={srcColSort?.key === 'year' ? (srcColSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
@@ -1490,14 +1554,14 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                       {s.reference || '–'}
                     </div>
                     <div role="cell" className="hidden min-w-0 px-3 py-2.5 sm:block">
-                      <span className="inline-block max-w-full truncate rounded-full bg-[#F5F2EA] px-2 py-0.5 text-[10.5px] font-medium text-[#5C5850]">
+                      <span className="inline-block max-w-full truncate rounded-full bg-[#F5F2EA] px-2 py-0.5 text-[11px] font-medium text-[#5C5850]">
                         {sourceTypeLabel(s.type, lang)}
                       </span>
                     </div>
                     <div
                       role="cell"
                       title={holder}
-                      className="hidden min-w-0 truncate px-3 py-2.5 text-[11.5px] text-[#5C5850] md:block"
+                      className="hidden min-w-0 truncate px-3 py-2.5 text-[12px] text-[#5C5850] md:block"
                     >
                       {holder || '–'}
                     </div>
@@ -1543,14 +1607,14 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
           <div
             role="table"
             aria-label={t('Visuele archiefstukken', 'Visual artifacts')}
-            className="overflow-x-clip rounded-2xl border border-[#EAE5DA] bg-white text-xs"
+            className="overflow-x-clip rounded-2xl border border-[#EAE5DA] bg-white text-[12px]"
           >
             <div
               role="rowgroup"
               style={{ top: `${stickyHeaderTop}px` }}
               className="sticky z-10 rounded-t-2xl border-b border-[#ECE8DF] bg-[#FAF9F5]/98 shadow-[0_1px_0_rgba(234,229,218,0.9)] backdrop-blur-sm"
             >
-              <div role="row" className={`${ARTIFACT_INDEX_GRID} text-[10px] font-medium tracking-wider text-[#7B756A] uppercase`}>
+              <div role="row" className={`${ARTIFACT_INDEX_GRID} text-[11px] font-medium tracking-wider text-[#7B756A] uppercase`}>
                 <div
                   role="columnheader"
                   aria-sort={artColSort?.key === 'year' ? (artColSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
@@ -1700,14 +1764,14 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                       <div
                         role="cell"
                         title={translateArtifactCategory(art.category, lang)}
-                        className="hidden min-w-0 truncate px-3 py-2.5 text-[11.5px] text-[#5C5850] sm:block"
+                        className="hidden min-w-0 truncate px-3 py-2.5 text-[12px] text-[#5C5850] sm:block"
                       >
                         {translateArtifactCategory(art.category, lang)}
                       </div>
                       <div
                         role="cell"
                         title={names}
-                        className="hidden min-w-0 truncate px-3 py-2.5 text-[11.5px] text-[#5C5850] lg:block"
+                        className="hidden min-w-0 truncate px-3 py-2.5 text-[12px] text-[#5C5850] lg:block"
                       >
                         {names || '–'}
                       </div>
@@ -1720,11 +1784,11 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
                       </div>
                       <div role="cell" className="hidden px-3 py-2.5 sm:block">
                         {curated ? (
-                          <span className="inline-flex items-center rounded-full bg-[#EDF5F3] px-2 py-0.5 text-[10.5px] font-medium whitespace-nowrap text-[#1F514C] ring-1 ring-[#1F514C]/15">
+                          <span className="inline-flex items-center rounded-full bg-[#EDF5F3] px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-[#1F514C] ring-1 ring-[#1F514C]/15">
                             {t('Topstuk', 'Highlight')}
                           </span>
                         ) : (
-                          <span className="inline-flex items-center rounded-full bg-[#F4F1E9] px-2 py-0.5 text-[10.5px] font-medium whitespace-nowrap text-[#6B665D]">
+                          <span className="inline-flex items-center rounded-full bg-[#F4F1E9] px-2 py-0.5 text-[11px] font-medium whitespace-nowrap text-[#6B665D]">
                             {t('Archiefscan', 'Archive scan')}
                           </span>
                         )}
@@ -1739,8 +1803,8 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
       )}
 
       {remaining > 0 && (!showsSources || sourceStatus === 'idle') && (
-        <div className="mt-8 flex flex-col items-center gap-3 px-4">
-          <button type="button" onClick={() => showCount(visibleCount + pageSize)} className={primaryButton}>
+        <div ref={sentinelRef} className="mt-8 flex flex-col items-center gap-3 px-4">
+          <button type="button" onClick={loadMore} className={primaryButton}>
             {t(
               `Toon ${num(nextPage)} meer (nog ${num(remaining)} ${noun})`,
               `Show ${num(nextPage)} more (${num(remaining)} ${noun} left)`,
@@ -1750,7 +1814,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({
             <button
               type="button"
               onClick={() => showCount(resultCount)}
-              className="max-sm:min-h-10 rounded-sm text-xs text-[#6B665D] underline decoration-[#CFC8BA] underline-offset-4 transition hover:text-[#1C1A17] focus-visible:ring-2 focus-visible:ring-[#1C1A17]/20 focus-visible:outline-none"
+              className="max-sm:min-h-10 rounded-sm text-[12px] text-[#6B665D] underline decoration-[#CFC8BA] underline-offset-4 transition hover:text-[#1C1A17] focus-visible:ring-2 focus-visible:ring-[#1C1A17]/20 focus-visible:outline-none"
             >
               {t('Toon alles', 'Show all')}
             </button>

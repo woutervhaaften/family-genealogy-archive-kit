@@ -530,6 +530,7 @@ export function getLinkedSources(
     family_archive: 2,
     published_genealogy: 3,
     monograph: 4,
+    oral_testimony: 5,
   };
   return [...new Set(person.sourceIds)]
     .map((id) => sourcesById.get(id))
@@ -650,6 +651,9 @@ export function getVerification(
       label: (lang === 'nl' ? 'Historische context (niet gekoppeld)' : 'Historical context (unlinked)') + tierText,
       score,
     };
+  }
+  if (sources.length && sources.every((s) => s.type === 'oral_testimony')) {
+    return { kind: 'open', label: lang === 'nl' ? 'Mondelinge overlevering' : 'Oral testimony', score };
   }
   if (person.confidence === 'confirmed') {
     const isPrim = sources.some((s) => s.type === 'primary_archive' || s.type === 'newspaper');

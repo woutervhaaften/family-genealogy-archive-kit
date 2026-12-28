@@ -133,10 +133,22 @@ export function filterArchiveForTrees(
     const gallery = Array.isArray(p.gallery)
       ? p.gallery.filter((item: any) => !item.branch || branchAllowed(item.branch))
       : undefined;
+    // A certainty note can name relatives outside a partial viewer's scope.
+    const visibleCertainty = (record: any) => ({
+      fatherLinkConfidence: fatherId ? record.fatherLinkConfidence : undefined,
+      motherLinkConfidence: motherId ? record.motherLinkConfidence : undefined,
+      certaintyNotesNl: full ? record.certaintyNotesNl : undefined,
+      certaintyNotesEn: full ? record.certaintyNotesEn : undefined,
+    });
     return {
       ...p,
-      ...(fatherId ? { fatherId } : { fatherId: undefined }),
-      ...(motherId ? { motherId } : { motherId: undefined }),
+      fatherId,
+      motherId,
+      ...visibleCertainty(p),
+      verificationDetails: p.verificationDetails && {
+        ...p.verificationDetails,
+        ...visibleCertainty(p.verificationDetails),
+      },
       ...(Array.isArray(p.parentIds)
         ? { parentIds: p.parentIds.filter((id: string) => allowedPeopleIds.has(id)) }
         : {}),

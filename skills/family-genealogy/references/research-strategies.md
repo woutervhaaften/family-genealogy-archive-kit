@@ -175,11 +175,16 @@ Most family archives have been *stored* but never *read in full* — 80–90% of
 - **Pre-1900 Premarital Child Legal-Acknowledgment (*Erkenning bij Huwelijk*) Rule:** Whenever a civil record or validator flags `father_age_at_birth < 16`, **never assume a birth-year typo** — pull and inspect the original civil birth act margin note! In 19th-century Dutch civil registers, husbands frequently legally acknowledged a bride's premarital child at marriage (*erkenning / wettiging bij huwelijk*), creating a **legal/acknowledged** paternal lineage rather than a biological one. Record the legal acknowledgment transparently (and flag `legalFatherLegitimation` in the data validator) rather than silently altering dates.
 - **Pitfalls:** Clerks occasionally entered grandchildren as daughters (*abusief*); tradesmen frequently used colleagues as witnesses (not kin); street renumbering makes one dwelling look like two; household cards may list living children (crop or withhold from web publication).
 
-### 2.3 Reverse Street-Address, Business Directory & Anniversary-Press Archaeology
-When surnames suffer OCR corruption, initials-only listings, or Dutch post-1939 civil-record privacy cutoffs (`100 yrs` births, `75 yrs` marriages, `50 yrs` deaths):
+### 2.3 Reverse Street-Address, Business Directory, Anniversary Press & Dutch Statutory Access Windows
+- **Dutch Statutory Civil-Record Access Windows & Zero-Living-PII Boundary:**
+  - **100y birth / 75y marriage / 50y death** are Dutch civil-register access windows, not guarantees of indexing, digitization or permission to republish. Check the [Nationaal Archief release calendar](https://nationaalarchief.nl/onderzoeken/zoekhulpen/inzage-in-beperkt-openbaar-archief) and local inventory: an annual volume normally opens on 1 January after the full term.
+  - **Online index gap detection:** Monthly, sample several common surnames unrelated to the case in already open registers. Compare aggregate counts month by month for the same municipality and act type with adjacent years and the register inventory. If multiple controls drop out together, log an index gap, inspect public scans or request a reading-room lookup; do not infer a missing act. Store counts only.
+  - **Own birth act (art. 1:23b BW):** The subject can personally request a certified *afschrift* from the municipality that drew up the act, with identification. For parentage ask for this copy, not the limited *uittreksel*, which omits descent. A third party must check authority or legitimate interest with the registrar. [Municipal request guidance](https://www.rijksoverheid.nl/themas/familie-zorg-en-gezondheid/trouwen-samenlevingscontract-en-geregistreerd-partnerschap/vraag-en-antwoord/gemeenten/uittreksel-burgerlijke-stand-aanvragen). Never send IDs or private acts to search tools.
+  - **Deceased residents only:** Route by date of death, not birth: [CBG NRO](https://cbg.nl/nro-eng/) *persoonskaart* from 1939 through September 1994; digital *persoonslijst* from **1 October 1994**. Check current release delays and redactions. Earlier children can be missing after conversion. Keep extracts private and redact living relatives.
+  - Enforce **strictly zero external archive or web queries on living persons** (treat anyone lacking primary death proof born `< ~110 years` ago as potentially living).
+  - Bridge living-era gaps lawfully without touching living individuals: check **deceased-parent marriage windows (`75y`)**, **historical newspapers** (anniversaries, business notices, deceased relatives' obituaries), **historical address directories (*Adresboeken*)**, and generate documented **official municipal / CBG *Persoonskaart* / *Persoonslijst* request checklists** (legally accessible after death) for relatives to submit directly.
 - **Reverse address & firm searches:** Search `"street + number"` without the surname, firm variants (`& Zoon`, `Gebr.`, `Wed.`, `v/h`), and stable telephone numbers across *Adresboeken*, *Telefoonboeken*, *Handelsregister* notices, and regional newspapers. Remember directory data was typically compiled the year before publication.
-- **Anniversary & *Burgerlijke Stand* columns:** Compute `marriage_year + 12.5 / 25 / 40 / 50 / 60` and search `±10 days` in regional press for golden-wedding profiles, business jubilees, and municipal *Burgerlijke Stand* notices.
-- **Legal post-1939 bridges:** Compute which civil acts have already passed the 100/75/50-year statutory thresholds first. For deceased post-1939 individuals, document instructions to request an official **CBG *Persoonskaart* / *Persoonslijst*** (legally accessible after death). Never publish private details of living people named in twentieth-century clippings; treat anyone without death proof born `< ~110 years` ago as potentially living.
+- **Anniversary & *Burgerlijke Stand* columns:** Compute `marriage_year + 12.5 / 25 / 40 / 50 / 60` and search `±10 days` in regional press for golden-wedding profiles, business jubilees, and municipal *Burgerlijke Stand* notices. Never publish private details of living people named in twentieth-century clippings.
 
 ### 2.4 Pre-1811 Dutch & European Record Hierarchy
 Climb systematically from most explicit to most circumstantial: (1) 1811–1850 civil deaths of 1700s-born ancestors → (2) *Huwelijksbijlagen* → (3) 1811–1812 *Naamsaannemingen* → (4) Church DTB → (5) *Lidmaten* & *Attestaties* → (6) *Weeskamers* & *Notarieel* → (7) Tax, voting, and land registers.
@@ -274,23 +279,23 @@ Empirical lessons from 49 consecutive waves (`110/110` completion once stabilize
 - **Atomic checkpoints & true resume:** Write `{id}.partial.json` by `120 s` via temp-file + `fsync` + atomic rename, and publish final `{id}.json` only after schema validation (avoid naive `size > 200 bytes` skipping, which can misclassify a partial checkpoint as complete). Retry a transient worker failure at most once after a fresh quota check.
 - **Anti-payload-blowup rule (`responses_input_too_large`):** Never dump raw HTML, XML, base64 images, or full archive JSON to stdout. Parse inside Python and emit **≤ 12 compact lines** (with a hard byte cap) summarizing IDs, counts, flags, and output paths.
 
-### 3.4 Dynamic Concurrency & Quota-Safety Law
-Before **every** wave launch or retry, inspect live local and cloud rate limits and usage windows across both providers. Always spend soonest-expiring windows first, and **never** let concurrent bursts saturate a shared rate-limit pool.
+### 3.4 Dynamic Broker Concurrency & Zero-Colleague-Bleed Law
+Before **every** wave launch or retry, inspect live local and cloud quotas across both providers (`waigents profiles --provider <codex|claude> --json` and `waigents cloud accounts --provider <codex|claude> --json`). Always spend soonest-expiring personal/target windows first, and **never** let concurrent cloud bursts spill onto colleague accounts.
 
-Check routing priority, saturation status, and active in-flight requests under a serialized admission lock:
+Check `routing.rank`, `routing.lastResort`, `routing.saturated`, and `routing.activeRequests` under a serialized admission lock:
 
-| Target 5-Hour Usage | Maximum Concurrent Cloud Launchers | Operating Rule |
+| Target 5-Hour Usage | Maximum Concurrent Local Cloud Launchers | Operating Rule |
 |---|---|---|
-| **`< 70%`** | **`≤ 6` total** (e.g., 2 pools × 3 workers) | Confirm primary route and active request count after each admission |
-| **`70% – 85%`** | **`2–3` total** (`activeRequests ≤ 1–2`) | Prevents session saturation and fallback throttling |
+| **`< 70%`** | **`≤ 6` total** (e.g., 2 pools × 3 workers) | Confirm `routing.rank == 1` and `activeRequests` after each admission |
+| **`70% – 85%`** | **`2–3` total** (`activeRequests ≤ 1–2`) | Prevents broker `saturated: "session"` from flipping target to `lastResort` and overflowing to colleagues |
 | **`85% – 88%`** | **Buffer / drain** | Let active workers finish; hold new cloud launches |
 | **`≥ 88–90%`** (or **`week ≥ 98%`**) | **`0` (STOP)** | Stop cloud launches immediately; switch to an isolated eligible local profile or wait for reset |
 
-**Hard overrides at any level:** Immediately halt cloud admission if session saturation appears, primary capacity is exhausted even at `activeRequests == 0`, or telemetry is missing/stale. Remember worker concurrency and archive HTTP pacing are independent: 6 LLM workers never justify 6 simultaneous hits to one archive host.
+**Hard overrides at any level:** Immediately halt cloud admission if `saturated: "session"` appears, `lastResort: true` occurs even at `activeRequests == 0`, or telemetry is missing/stale. Remember broker concurrency and archive HTTP pacing are independent: 6 LLM workers never justify 6 simultaneous hits to one archive host.
 
-### 3.4.1 Multi-Agent Fleet Reliability & Congestion Laws
+### 3.4.1 Multi-Agent Broker Fleet Reliability & Congestion Laws
 Empirical lessons from sustained multi-track vision and essay swarms:
-- **Polite `MAX 2` Concurrent Workers per Swarm Track:** Cap each swarm track at **`MAX 2` concurrent workers** (passing `4–5` pre-resized scans per call, issuing parallel `Read` calls followed by parallel `Write` calls). Higher fan-out triggers `300 s` `504` wait storms and quota-pacing penalties that reduce net throughput.
+- **Polite `MAX 2` Concurrent Broker Workers per Swarm Track:** Cap each swarm track at **`MAX 2` concurrent broker workers** (passing `4–5` pre-resized scans per call, issuing parallel `Read` calls followed by parallel `Write` calls). Higher fan-out triggers `300 s` `slotWaitMs` `504` storms and broker quota-pacing penalties that reduce net throughput.
 - **3-Doc Lean Mini-Batches for Codex Vision (`22×` Quota Win):** For Codex Pi visual paleography, never pack 9–27 images into one session (which causes 40-minute prune loops); run 3-document mini-batches (`<= 6` images on Turn 1, structured JSON on Turn 2). See [paleography-consensus.md](paleography-consensus.md) (§2).
 - **Single-Turn `--tools ""` + Split Pass 1 (NL) → Pass 2 (EN) for Long-Form Essays:** When authoring long-form essays (`> 1,000` words), pre-bundle all verified evidence directly into a single-turn `--tools ""` prompt and split generation into **Pass 1 (`NL`) → Pass 2 (`EN`)** to prevent `32K` output/context `400` errors.
 - **Programmatic Zero-Unverified-Year & Zero-Living-PII Gates With Automatic Single-Item Repair:** Run deterministic Python checks over every generated essay/biography batch verifying zero unverified years and zero living-person PII leaks; automatically route any single failing item to a targeted single-item repair pass instead of regenerating the whole batch.
@@ -365,10 +370,41 @@ Treat both archival discovery and web-app engineering as a **compounding closed-
 Broad automated research waves compound rapidly early on, then naturally flatten once open digital indexes are exhausted. **Stop broad automated sweeps** on a branch or channel when any of these criteria trigger:
 1. **Consecutive low-yield plateau:** Two consecutive properly paced, control-tested waves on the same API family yield `> 50%` duplicate/already-archived hits or `0` new direct-ancestor breakthroughs.
 2. **Archival horizon reached:** Surviving open civil/church/notarial indexes terminate at the pre-register horizon (typically 17th–18th c.) or cross into non-digitized foreign/private archives.
-3. **Statutory privacy wall:** Remaining unlinked branches fall inside post-1920 living-person privacy cutoffs where public archival queries are prohibited.
+3. **Statutory privacy wall:** Remaining branches are restricted or potentially living (§2.3). This stops discovery, not offline validation.
 
 **Where to pivot once broad waves stop:**
 - **Targeted foreign or reading-room archives:** Prepare concise archival-request dossiers (exact *toegangsnummer*, inventory number, folio) for physical reading rooms or foreign municipal registries.
 - **Family-contributed oral history & photo albums:** Use the authenticated contribution inbox and WhatsApp personal invite links to collect living-family stories, verso inscriptions, and high-res album scans.
 - **Source-to-Markdown transcription & narrative enrichment:** Deepen offline local scan paleography, sidecar `.md` transcriptions, Master Family Essays, and place histories.
 - **Product UX, speed & documentary films:** Shift engineering cycles to perceived speed (`mode=boot` + IndexedDB SWR), mobile ergonomics (`360px`–`390px`), and curated multi-voice motion-design documentary films.
+
+### 5.3 Adversarial Forensic RSI (Iterative Sampling & Disproof Loop)
+**Why Expansion-Only RSI Is Not Enough:** Sustained expansion waves grow node and source counts rapidly, but once digital indexes saturate, expansion-only RSI silently amplifies **confirmation bias** (trusting legacy `confirmed` tags), **homonym pollution** (attaching an ancestor's primary act to a younger same-name relative), and **secondary-book stacking** (counting a 1929 book, a 2014 genealogy, and a reading summary as three independent proofs). Every mature family archive must therefore pair expansion with an **Adversarial Forensic RSI Loop**:
+
+1. **Step 1 — Stratified High-Risk Sampling:** Draw fresh, unexamined record slices across **six high-risk strata** rather than sampling uniformly:
+   - *Pre-1750 ancestral bridges* (where patronymics, parish gaps, and secondary books dominate).
+   - *Same-name homonym pairs sharing sources* (e.g., grandfather and grandson with identical given + surname).
+   - *`oral_testimony` chains* (links supported primarily by family interviews or memory rather than civil acts).
+   - *Event-vs-lifespan boundaries* (compare both global `events[]` and nested `person.events[]` near birth and death).
+   - *`company_entity` & posthumous legacy events* (commercial registers, firm transfers, or memorials referencing a deceased founder).
+   - *Flagship story & headline claims* (multi-generation claims, wartime dates, and prominent career narratives).
+2. **Step 2 — Independent Cross-Vendor Read-Only Disproof:** Dispatch strictly CLI-enforced `--read-only` high-reasoning auditors (`gpt-6.3-astra high` ↔ `claude-opus-5-6 high`) supplied with **neutral extracted evidence packs** plus read access to raw primary transcripts/scans. Explicitly instruct the auditor to **disprove** overstated links, date claims, and certainty ratings rather than confirm them.
+3. **Step 3 — Dual Fix (Data Remediation + Permanent Validator Gate):** Never patch a record manually and walk away. For every verified defect, apply **both**:
+   - **Data fix:** Correct or downgrade the record/edge honestly (separating `identityConfidence` from `fatherLinkConfidence`/`motherLinkConfidence`, moving `oral_testimony` out of `primary_archive`, tagging `company_entity`/`posthumous_legacy`, softening overstated prose).
+   - **Permanent validator gate:** Codify a deterministic rule in `probabilistic_validator.py` / CI ([data-architecture-and-storage.md](data-architecture-and-storage.md) §3) so that entire error class can never recur in future waves.
+4. **Step 4 — True Convergence Stop-Rule & Mandatory ARSI Convergence Ledger:** Maintain a cycle-by-cycle **ARSI Convergence Ledger** ([data-architecture-and-storage.md](data-architecture-and-storage.md) §3.5) tracking sample size, models used, new P0s, new P1s, source reclassifications, primary breakthroughs, new permanent validator gates, and convergence status. **Never stop after a fixed cycle count** if a fresh sample still uncovers substantive new P0 or P1 defects — remediate, add permanent validator gates, and repeat on a fresh untouched stratum (`Opus 5.6 high` + `Astra 6.3 high`) until a fresh stratified sample returns **`0` P0 and `0` substantive P1s**.
+
+#### Mandatory ARSI Convergence Ledger
+
+Append one row per cycle to the private `research/arsi-convergence-ledger.md`. Track sampled IDs privately to prevent reuse. Record the total P1 count and substantive subset (changes to identity, parentage, chronology, evidence strength or privacy). Unresolved disputes, exhausted samples or missing CLI-enforced `--read-only` reviews are **blocked**, not converged.
+
+| Cycle | Sample | Models | New P0s | New P1s | Source Reclassifications | Primary Breakthroughs | New Permanent Validator Gates | Convergence Status |
+|---|---|---|---:|---|---:|---:|---|---|
+| N | Size + untouched strata | Opus 5.6 high + Astra 6.3 high | Count | Total / substantive | Count | Count | Rule + regression test | Iterating / blocked / converged |
+
+#### Validator v5 Permanent Gates (12/12 Non-Circular Checks)
+
+- **Gates 1–3 (Non-circular evidence hygiene):** Recompute scores from evidence with zero `confirmed` floor. Weight `oral_testimony` at `1.35` linked / `1.00` otherwise; testimony and secondary material alone cap at `84`. Count the strongest item per derivative `evidenceCluster` once. Never infer `fatherLinkConfidence` or `motherLinkConfidence` from `identityConfidence`; explain gaps in `certaintyNotesNl` / `certaintyNotesEn`. Strip context illustrations (museum prints, topographical plates, portraits) and `unproven_namesake` records from proof scoring, while preserving genuine primary archives (e.g., 1832 cadastral OAT/Minuutplans, archival letters/ledgers in institutional collections).
+- **Gates 4–6 (Secondary-portal & newspaper classification + URL-twin consistency):** Classify secondary portals before scoring: Wikipedia, Wikidata, Geneanet, CompGen/DES, Oorlogsbronnen, Joods Monument, Stenen Archief, secondary museum/artist portal summaries, published pedigrees, and derivative research notes cannot remain `primary_archive`. Classify Delpher, DDB `zeitpunkt.nrw`, and regional `courant.nu` press clippings as `newspaper` (except official government gazettes such as *Staatscourant* royal decrees or physical archival letters/civil death registers that merely mention a newspaper). Enforce **URL-twin type consistency**: identical normalized institutional URLs across sources must not drift between `primary_archive` and `newspaper`/`secondary`.
+- **Gates 7–9 (Global + nested chronology, exact dates & subject ownership):** Check global `events[]` and nested `person.events[]` independently. Interpret `aft.` / `bef.` as bounds, `ca.` as approximate, and `bap.` as baptism (never exact birth, and never store an estimated year as `YYYY-01-01`). For non-personal acts only, record `entityScope: posthumous_legacy|company_entity|memorial|estate`. Reject contradictory `YYYY-MM-DD` / `YYYY-MM` birth and death dates at shared precision, foreign-person `Death` leaks, parent-attached child `Birth` events, and `Burial` dates stored as `Death` dates.
+- **Gates 10–12 (Foreign marriage registration, prose/story consistency & living-status):** Separate foreign marriages from later Dutch municipal transcription/registration dates (`Marriage` vs. registration `Document`). Catch **story-to-person birth-year mismatches** (while exempting ship/firm/will titles and multi-person namesake years), **bio/event stale date contradictions** (e.g., cleared marriage dates lingering in prose or mixed-language event strings), and **living-person missing-death / stale-living anomalies** (rolling `110y` cutoff + confirmed deceased records). Maintain a synthetic unit-test suite covering all 12 gates so no gate regresses silently.

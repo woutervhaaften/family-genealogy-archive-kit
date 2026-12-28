@@ -18,7 +18,15 @@ export interface VerificationFactor {
   passed: boolean;
 }
 
-export interface VerificationDetails {
+export interface CertaintyDetails {
+  identityConfidence?: ConfidenceTier;
+  fatherLinkConfidence?: ConfidenceTier;
+  motherLinkConfidence?: ConfidenceTier;
+  certaintyNotesNl?: string;
+  certaintyNotesEn?: string;
+}
+
+export interface VerificationDetails extends CertaintyDetails {
   score: number;
   tier: VerificationTier;
   summaryNl: string;
@@ -42,7 +50,7 @@ export interface PortraitProvenance {
   year?: number;
 }
 
-export interface Person {
+export interface Person extends CertaintyDetails {
   id: string;
   firstName: string;
   lastName: string;
@@ -87,6 +95,7 @@ export interface Person {
 
 export interface LifeEvent {
   id: string;
+  entityScope?: 'posthumous_legacy' | 'company_entity' | 'memorial' | 'estate';
   type:
     | 'Birth'
     | 'Baptism'
@@ -330,7 +339,9 @@ export interface SourceRecord {
   archivedCopyUrl?: string;
   scanImageUrl?: string;
   pdfUrl?: string;
-  type: 'primary_archive' | 'family_archive' | 'published_genealogy' | 'newspaper' | 'monograph';
+  evidenceCluster?: string;
+  evidenceRole?: string;
+  type: 'primary_archive' | 'family_archive' | 'oral_testimony' | 'published_genealogy' | 'newspaper' | 'monograph';
   year?: number;
 }
 

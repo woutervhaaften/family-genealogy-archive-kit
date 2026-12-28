@@ -459,6 +459,7 @@ const SOURCE_RANK: Record<SourceRecord['type'], number> = {
   newspaper: 2,
   published_genealogy: 3,
   monograph: 4,
+  oral_testimony: 5,
 };
 
 function recordCardOf(sources: SourceRecord[]): FilmRecordCard | undefined {

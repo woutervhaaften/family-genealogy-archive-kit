@@ -31,8 +31,8 @@
   // ],
   "vars": {
     "ARCHIVE_TITLE": "Familie Van der Meer & De Vries",
-    "MAIL_FROM": "Family Archive <archive@stamboom.example.com>",
-    "MAIL_REPLY_TO": "archive@stamboom.example.com",
+    "MAIL_FROM": "REPLACE_WITH_VERIFIED_SENDER",
+    "MAIL_REPLY_TO": "REPLACE_WITH_REPLY_ADDRESS",
     "GOOGLE_CLIENT_ID": "REPLACE_WITH_YOUR_GOOGLE_OAUTH_CLIENT_ID.apps.googleusercontent.com"
   },
   "routes": [

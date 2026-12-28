@@ -12,6 +12,14 @@ This repository is a complete, **100% synthetic-data starter kit** combining:
 
 ---
 
+## Pass 10 · Family Genealogy Skill v8.0
+
+The drawer and full page distinguish `oral_testimony` from documentary evidence. Supply optional `identityConfidence`, `fatherLinkConfidence`, `motherLinkConfidence`, `certaintyNotesNl` and `certaintyNotesEn` on the person or in `verificationDetails`. Each assessment uses the existing `ConfidenceTier` values. Omitted links do not inherit identity confidence. Partial-scope viewers do not receive free-text certainty notes or assessments for hidden parents.
+
+Run `python3 scripts/probabilistic_validator.py --archive public/data/archive.json` for a local diagnostic, not a release certificate. The [generic validator](scripts/probabilistic_validator.py) ignores `confirmed` as a score floor, caps testimony-only evidence at 84, collapses explicit derivative `evidenceCluster` groups and excludes `evidenceRole: context_illustration` from scoring. The CLI reports anomalies without rewriting the input. Keep private reports out of this repository.
+
+The bundled [Skill v8.0](skills/family-genealogy/SKILL.md) specifies additional [Validator v3 gates (§3)](skills/family-genealogy/references/data-architecture-and-storage.md) for private pipelines, including portal and image classification, exact dates, event subjects and global plus nested chronology. These checks are not all automated by the generic script. Follow [research strategies §§2.3 and 5.3](skills/family-genealogy/references/research-strategies.md) for Dutch access rules and the mandatory ARSI Convergence Ledger. Repeat independent read-only disproof on untouched stratified samples until there are zero new P0 and zero substantive P1 findings, not a fixed number of cycles.
+
 ## End-to-End Methodology: From Home Shoebox to Museum-Grade Archive
 
 Most family-tree projects stall in one of two ways: either unverified aggregator trees accumulate duplicate namesakes and broken links, or rich family letters and recordings sit unread inside folders nobody opens. This kit solves both through a disciplined **seven-phase methodology**:
@@ -289,14 +297,14 @@ Review the SHA-256 diff manifest plan. Omit `--dry-run` to upload, then repeat w
 
 ### 3. Seed Your First Administrator
 
-Replace `archief@example.com` and the scopes below with your own email and family branch IDs:
+Replace `ADMIN_EMAIL_HERE` and the scopes below with your own email and family branch IDs:
 
 ```sh
 npx wrangler d1 execute family-archive --remote --command="$(cat <<'SQL'
 INSERT INTO users
   (email, name, greeting, relation, role, allowed_trees, default_root_id, added_at, updated_at)
 VALUES
-  ('archief@example.com', 'Archivaris', 'Welkom', 'Beheerder', 'admin',
+  ('ADMIN_EMAIL_HERE', 'Archivaris', 'Welkom', 'Beheerder', 'admin',
    '["van-der-meer","de-vries","bakker","jansen"]', 'demo-root',
    datetime('now'), datetime('now'));
 SQL

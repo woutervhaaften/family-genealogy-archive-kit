@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
 """
-Probabilistic Bayesian Genealogical Validator for the Family Genealogy Archive Kit.
+Probabilistic Bayesian Genealogical Validator (v5.0 — 12 Permanent Non-Circular Gates)
+for the Family Genealogy Archive Kit.
 
 Computes a transparent posterior verification score (35-99%) and structured
 evidence breakdown (NL + EN) for every person in the archive, combining:
-  1. Source-tier log-odds likelihood (primary civil/church archive, contemporary
-     newspaper, direct family documentation, published genealogy, monograph) with
-     diminishing-returns multi-domain corroboration across independent repositories.
-  2. Biological & chronological plausibility priors:
-     - birth <= death; lifespan <= 108 years
+  1. Non-circular source-tier log-odds likelihood (zero `confirmed` score floor,
+     `oral_testimony` separation, derivative `evidenceCluster` deduplication,
+     exclusion of context illustrations & unproven namesakes).
+  2. Source hygiene gates: secondary-portal & newspaper classification, URL-twin
+     type consistency, and holding-institution zero-aggregator hygiene.
+  3. Biological & chronological plausibility priors + global/nested event gates:
+     - birth <= death; lifespan <= 108 years; exact YYYY-MM-DD / YYYY-MM date contradictions
      - mother's age at child's birth in [14, 52], child born <= mother's death year
      - father's age at child's birth in [15, 78], child born <= father's death year + 1
      - spouse birth-year gap plausibility (<= 38 yrs)
-     - living status sanity check (no living person born before 1918)
-  3. Parent-chain DAG acyclicity check (3-color DFS across fatherId / motherId links).
+     - rolling 110-year living-status sanity check (never marked living with deathDate)
+     - global & nested post-death personal act check (exempting justified `entityScope`)
+  4. Parent-chain DAG acyclicity check (3-color DFS across fatherId / motherId links).
 
 Usage:
   python3 scripts/probabilistic_validator.py [--archive public/data/archive.json] [--write-report data/validation-report.json]
@@ -22,16 +26,68 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import math
 import re
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 
 REPO = Path(__file__).resolve().parent.parent
+VALIDATOR_VERSION = "5.0-generic-12-gate"
+ROLLING_LIVING_CUTOFF_YEAR = dt.date.today().year - 110
+
+_SECONDARY_PORTAL_HOSTS = (
+    "wikipedia.org",
+    "wikidata.org",
+    "geneanet.org",
+    "geni.com",
+    "wikitree.com",
+    "familysearch.org",
+    "ancestry.com",
+    "myheritage.",
+    "joodsmonument.nl",
+    "oorlogsbronnen.nl",
+    "stenenarchief.nl",
+    "compgen.de",
+)
+_NEWSPAPER_HOSTS = (
+    "resolver.kb.nl",
+    "delpher.nl",
+    "courant.nu",
+    "krantenbankzeeland.nl",
+    "zeitpunkt.nrw",
+)
+_ISO_DATE_RE = re.compile(r"^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$")
+
+
+def _normalize_url(url: str) -> str:
+    return url.strip().rstrip("/").lower()
+
+
+def _parse_exact_date(val: Any) -> Optional[Tuple[int, Optional[int], Optional[int]]]:
+    if not val:
+        return None
+    s = str(val).strip()
+    m = _ISO_DATE_RE.match(s)
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)) if m.group(2) else None, int(m.group(3)) if m.group(3) else None)
+
+
+def _dates_contradict(a: Optional[Tuple[int, Optional[int], Optional[int]]], b: Optional[Tuple[int, Optional[int], Optional[int]]]) -> bool:
+    if not a or not b:
+        return False
+    if a[0] != b[0]:
+        return True
+    if a[1] is not None and b[1] is not None and a[1] != b[1]:
+        return True
+    if a[1] == b[1] and a[2] is not None and b[2] is not None and a[2] != b[2]:
+        return True
+    return False
 
 
 def _prob_from_log_odds(lo: float) -> float:
@@ -55,11 +111,14 @@ def _repo_domain(src: Dict[str, Any]) -> str:
 
 def _source_weight(src: Dict[str, Any]) -> Tuple[float, str]:
     """Return (log-odds evidence weight, category) for a single source."""
-    stype = str(src.get("type") or "family_archive")
+    stype = str(src.get("type") or "other")
     url = str(src.get("url") or "")
     title = str(src.get("title") or "").lower()
     repo = str(src.get("repository") or "").lower()
 
+    if stype == "oral_testimony":
+        linked = url.startswith(("https://", "http://", "/documents/", "/sources/"))
+        return (1.35 if linked else 1.0), "oral_testimony"
     if stype == "primary_archive":
         if url.startswith("http") or url.startswith("/documents/") or url.startswith("/sources/"):
             return 3.1, "primary_url"
@@ -125,6 +184,7 @@ def score_and_validate_archive(
     sources: List[Dict[str, Any]],
     events: List[Dict[str, Any]],
     places: List[Dict[str, Any]],
+    stories: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     pmap = {p["id"]: p for p in people}
     smap = {s["id"]: s for s in sources}
@@ -132,6 +192,50 @@ def score_and_validate_archive(
     anomalies: List[Dict[str, Any]] = _detect_dag_cycles(people)
     tier_counts: Counter[str] = Counter()
     scores: List[int] = []
+
+    # Source hygiene gates (secondary portal, newspaper, URL-twin consistency, aggregator guard)
+    url_types: Dict[str, set[str]] = {}
+    for s in sources:
+        sid = str(s.get("id") or "")
+        stype = str(s.get("type") or "other")
+        url = str(s.get("url") or "").strip()
+        low_url = _normalize_url(url)
+        host = urlparse(url).netloc.lower().replace("www.", "") if url.startswith("http") else ""
+        if host and any(agg in host for agg in ("openarchieven.nl", "openarch.nl")):
+            anomalies.append({
+                "severity": "P0",
+                "type": "aggregator_url_leak",
+                "sourceId": sid,
+                "name": s.get("title", sid),
+                "detail": f"Aggregator URL must be resolved to holding institution: {url}",
+            })
+        if stype == "primary_archive" and host:
+            if any(h in host for h in _SECONDARY_PORTAL_HOSTS):
+                anomalies.append({
+                    "severity": "P1",
+                    "type": "secondary_portal_as_primary",
+                    "sourceId": sid,
+                    "name": s.get("title", sid),
+                    "detail": f"Secondary portal host '{host}' cannot be typed primary_archive",
+                })
+            elif any(h in host for h in _NEWSPAPER_HOSTS) and "staatscourant" not in str(s.get("title") or "").lower():
+                anomalies.append({
+                    "severity": "P1",
+                    "type": "newspaper_as_primary",
+                    "sourceId": sid,
+                    "name": s.get("title", sid),
+                    "detail": f"Newspaper host '{host}' should be typed newspaper, not primary_archive",
+                })
+        if low_url.startswith("http"):
+            url_types.setdefault(low_url, set()).add(stype)
+    for norm_u, stypes in url_types.items():
+        if len(stypes) > 1 and "primary_archive" in stypes:
+            anomalies.append({
+                "severity": "P1",
+                "type": "url_twin_type_drift",
+                "name": norm_u,
+                "detail": f"Identical URL has conflicting source types: {sorted(stypes)}",
+            })
 
     for p in people:
         pid = p["id"]
@@ -149,7 +253,17 @@ def score_and_validate_archive(
         dy = p.get("deathYear")
         is_living = bool(p.get("isLiving"))
         conf = str(p.get("confidence") or "probable")
-        p_srcs = [smap[sid] for sid in (p.get("sourceIds") or []) if sid in smap]
+        # Count a derivative chain only once, regardless of mirrors or copied IDs.
+        clusters: Dict[str, Dict[str, Any]] = {}
+        for sid in dict.fromkeys(p.get("sourceIds") or []):
+            source = smap.get(sid)
+            if not source or source.get("evidenceRole") in ("context_illustration", "unproven_namesake"):
+                continue
+            cluster = str(source.get("evidenceCluster") or "").strip()
+            key = f"cluster:{cluster}" if cluster else f"source:{sid}"
+            if key not in clusters or _source_weight(source)[0] > _source_weight(clusters[key])[0]:
+                clusters[key] = source
+        p_srcs = list(clusters.values())
 
         lo = 0.20
         factors: List[Dict[str, Any]] = []
@@ -160,7 +274,8 @@ def score_and_validate_archive(
         by_domain: Dict[str, List[Tuple[float, str, Dict[str, Any]]]] = {}
         for s in p_srcs:
             w, cat = _source_weight(s)
-            dom = _repo_domain(s)
+            cluster = str(s.get("evidenceCluster") or "").strip()
+            dom = f"cluster:{cluster}" if cluster else _repo_domain(s)
             by_domain.setdefault(dom, []).append((w, cat, s))
 
         primary_cnt = sum(1 for s in p_srcs if s.get("type") == "primary_archive")
@@ -183,17 +298,16 @@ def score_and_validate_archive(
             mult = 1.0 if idx == 0 else (0.65 if idx == 1 else 0.35)
             src_lo += c * mult
 
-        only_secondary = primary_cnt == 0 and news_cnt == 0 and fam_cnt == 0 and not is_living
+        dated_doc = any(s.get('type') == 'family_archive' and (s.get('date') or s.get('year')) for s in p_srcs)
+        only_secondary = primary_cnt == 0 and news_cnt == 0 and not dated_doc
         if only_secondary:
             src_lo = min(src_lo, 1.55)
-        if is_living and fam_cnt > 0:
-            src_lo = max(src_lo, 2.75)
 
         lo += src_lo
 
         if primary_cnt > 0:
             factors.append({
-                "labelNl": f"{primary_cnt} primaire archiefakte(n) (BS / DTB / rijksarchief)",
+                "labelNl": f"{primary_cnt} originele archiefakte(n) (BS / DTB / rijksarchief)",
                 "labelEn": f"{primary_cnt} primary archive record(s) (civil / church / state)",
                 "weight": round(min(40, primary_cnt * 15), 1),
                 "passed": True,
@@ -210,6 +324,14 @@ def score_and_validate_archive(
                 "labelNl": f"{fam_cnt} familiearchiefbron(nen)",
                 "labelEn": f"{fam_cnt} family archive source(s)",
                 "weight": round(min(25, fam_cnt * 10), 1),
+                "passed": True,
+            })
+        oral_count = sum(s.get('type') == 'oral_testimony' for s in p_srcs)
+        if oral_count:
+            factors.append({
+                "labelNl": f"Mondelinge overlevering ({oral_count}), geen officiële akte",
+                "labelEn": f"Oral testimony ({oral_count}), not a vital record",
+                "weight": 0,
                 "passed": True,
             })
         if pub_cnt > 0 or mono_cnt > 0:
@@ -335,14 +457,66 @@ def score_and_validate_archive(
                         if pid < spid:
                             anomalies.append({"severity": "P2", "type": "spouse_age_gap", "personId": pid, "name": p["displayName"], "detail": w_en})
 
-        if is_living and by and by < 1918:
+        if is_living and (dy or p.get("deathDate")):
+            bio_ok = False
+            lo -= 2.5
+            w_nl = "Staat als levend gemarkeerd terwijl een overlijdensdatum is geregistreerd"
+            w_en = "Marked as living despite having a death date recorded"
+            warnings_nl.append(w_nl)
+            warnings_en.append(w_en)
+            anomalies.append({"severity": "P0", "type": "living_with_death_date", "personId": pid, "name": p["displayName"], "detail": w_en})
+        elif is_living and by and by < ROLLING_LIVING_CUTOFF_YEAR:
             bio_ok = False
             lo -= 1.8
-            w_nl = f"Staat als levend gemarkeerd met geboortejaar {by}"
-            w_en = f"Marked as living with birth year {by}"
+            w_nl = f"Staat als levend gemarkeerd met geboortejaar {by} (vóór {ROLLING_LIVING_CUTOFF_YEAR})"
+            w_en = f"Marked as living with birth year {by} (before {ROLLING_LIVING_CUTOFF_YEAR})"
             warnings_nl.append(w_nl)
             warnings_en.append(w_en)
             anomalies.append({"severity": "P0", "type": "living_too_old", "personId": pid, "name": p["displayName"], "detail": w_en})
+
+        # Global + nested vital event exact-date contradiction & post-death personal act checks
+        p_bexact = _parse_exact_date(p.get("birthDate"))
+        p_dexact = _parse_exact_date(p.get("deathDate"))
+        if p_bexact and p_dexact and p_dexact < p_bexact:
+            bio_ok = False
+            anomalies.append({
+                "severity": "P0",
+                "type": "exact_death_before_birth",
+                "personId": pid,
+                "name": p["displayName"],
+                "detail": f"Exact deathDate {p.get('deathDate')} precedes birthDate {p.get('birthDate')}",
+            })
+        valid_scopes = {"posthumous_legacy", "company_entity", "memorial", "estate"}
+        for ev in p.get("events") or []:
+            if not isinstance(ev, dict):
+                continue
+            etype = str(ev.get("type") or "")
+            eyr = ev.get("year")
+            edate = _parse_exact_date(ev.get("date"))
+            if etype == "Birth" and p_bexact and edate and _dates_contradict(p_bexact, edate):
+                anomalies.append({
+                    "severity": "P0",
+                    "type": "exact_birth_date_contradiction",
+                    "personId": pid,
+                    "name": p["displayName"],
+                    "detail": f"Nested Birth event date {ev.get('date')} contradicts person birthDate {p.get('birthDate')}",
+                })
+            if etype == "Death" and p_dexact and edate and _dates_contradict(p_dexact, edate):
+                anomalies.append({
+                    "severity": "P0",
+                    "type": "exact_death_date_contradiction",
+                    "personId": pid,
+                    "name": p["displayName"],
+                    "detail": f"Nested Death event date {ev.get('date')} contradicts person deathDate {p.get('deathDate')}",
+                })
+            if dy and isinstance(eyr, int) and eyr > dy and etype != "Burial" and ev.get("entityScope") not in valid_scopes:
+                anomalies.append({
+                    "severity": "P0" if etype in ("Marriage", "Birth", "Death") else "P1",
+                    "type": "post_death_personal_event",
+                    "personId": pid,
+                    "name": p["displayName"],
+                    "detail": f"Event '{ev.get('title') or etype}' ({eyr}) occurs after deathYear ({dy}) without entityScope",
+                })
 
         if bio_ok and (by or dy):
             factors.append({
@@ -362,11 +536,10 @@ def score_and_validate_archive(
         # Calibrated qualitative score clamped to 35..99 (never 100% — genuine Bayesian humility)
         prob = _prob_from_log_odds(lo)
         score = int(round(prob * 100))
-        if primary_cnt >= 2 and bio_ok and conf == "confirmed":
-            score = min(99, max(score, 96))
-        elif primary_cnt >= 1 and bio_ok and conf == "confirmed":
-            score = min(98, max(score, 93))
-        elif only_secondary:
+        # Legacy confirmation never raises a score or cancels an anomaly.
+        if not primary_cnt or not bio_ok:
+            score = min(94, score)
+        if only_secondary:
             score = min(84, score)
         elif conf == "probable":
             score = min(85, score)
@@ -374,7 +547,7 @@ def score_and_validate_archive(
 
         if score >= 95:
             tier = "primary_proven"
-            sum_nl = "Zeer hoge zekerheid: ondersteund door directe primaire archiefakten of bevestigde gezinsgegevens zonder chronologische tegenstrijdigheden."
+            sum_nl = "Zeer hoge zekerheid: ondersteund door directe originele archiefakten of bevestigde gezinsgegevens zonder chronologische tegenstrijdigheden."
             sum_en = "Very high confidence: backed by direct primary archival records or confirmed family records with zero chronological conflicts."
         elif score >= 85:
             tier = "corroborated"
@@ -382,7 +555,7 @@ def score_and_validate_archive(
             sum_en = "High confidence: corroborated across multiple sources or contemporary newspaper and family archives."
         elif score >= 68:
             tier = "secondary_probable"
-            sum_nl = "Gemiddelde zekerheid: gebaseerd op gepubliceerde genealogie of secundaire archiefverwijzing; primaire scan nog niet rechtstreeks nagetrokken."
+            sum_nl = "Gemiddelde zekerheid: gebaseerd op gepubliceerde genealogie of secundaire archiefverwijzing; originele scan nog niet rechtstreeks nagetrokken."
             sum_en = "Medium confidence: based on published genealogy or secondary archival citations; original scan not yet directly verified."
         else:
             tier = "needs_review"
@@ -391,7 +564,11 @@ def score_and_validate_archive(
 
         p["verificationScore"] = score
         p["verificationTier"] = tier
+        previous = p.get("verificationDetails") or {}
+        certainty_fields = ("identityConfidence", "fatherLinkConfidence", "motherLinkConfidence",
+                            "certaintyNotesNl", "certaintyNotesEn")
         p["verificationDetails"] = {
+            **{key: p.get(key, previous.get(key)) for key in certainty_fields if key in p or key in previous},
             "score": score,
             "tier": tier,
             "summaryNl": sum_nl,
@@ -416,6 +593,7 @@ def score_and_validate_archive(
 
     mean_score = round(sum(scores) / len(scores), 1) if scores else 0.0
     return {
+        "validatorVersion": VALIDATOR_VERSION,
         "totalPeople": len(people),
         "meanScore": mean_score,
         "tiers": {

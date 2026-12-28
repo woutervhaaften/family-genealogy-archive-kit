@@ -361,7 +361,7 @@ export const InviteClaimView: React.FC<InviteClaimViewProps> = ({ token }) => {
                           autoComplete="email"
                           value={email}
                           onChange={(e) => setEmail(e.target.value)}
-                          placeholder={t('naam@voorbeeld.nl', 'name@example.com')}
+                          placeholder={t('Je e-mailadres', 'Your email address')}
                           className="w-full rounded-xl border border-[#DDD8CE] bg-[#FAF9F5] py-2.5 pr-3.5 pl-10 text-base text-[#1C1A17] transition placeholder:text-[#A39D91] focus:border-[#265D5A] focus:bg-white focus:outline-none sm:text-sm"
                         />
                       </div>

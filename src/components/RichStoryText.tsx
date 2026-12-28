@@ -211,7 +211,7 @@ function personAliases(p: Person): Map<string, PersonAliasEntry['tier']> {
   // An initial ("J. Bos") is too thin to stand for a whole first name.
   if (firstWord.replace(/\./g, '').length >= 2 && last) add(`${firstWord} ${last}`, 'short');
 
-  // "Anna Peters (born Bakker)" is also written as "Anna Bakker".
+  // A birth surname can also occur directly after the given name.
   const born = display.match(/\((?:born|geb\.?|geboren)\s+(\p{Lu}[^)]+)\)/iu)?.[1];
   for (const birthName of [born && cleanCandidateName(born), maiden]) {
     if (!birthName || !firstWord) continue;

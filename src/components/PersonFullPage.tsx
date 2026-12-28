@@ -58,6 +58,7 @@ import {
   useCopyShareUrl,
   validGallery,
   VerificationBadge,
+  PersonCertainty,
   withTextDates,
 } from './PersonDrawer';
 import { RichStoryText } from './RichStoryText';
@@ -929,6 +930,7 @@ const PersonArticle: React.FC<PersonFullPageProps> = ({
             )}
             <div className="mt-4 flex max-w-xl flex-col items-start gap-2">
               <VerificationBadge person={person} sources={sources} className="text-[12px]" />
+              <PersonCertainty person={person} />
               {hasPortrait && provenance && <PortraitProvenanceNote provenance={provenance} className="text-[12px]" />}
             </div>
             <div className="mt-6 flex flex-wrap gap-2.5">

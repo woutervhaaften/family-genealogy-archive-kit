@@ -140,7 +140,7 @@ def strip_nulls(obj: Any) -> Any:
 Raise `ValueError`/`RuntimeError` (never bare `assert`, which `python -O` strips) on **any** violation in the final emitted payload:
 1. **Referential integrity:** Every non-null `fatherId`/`motherId` exists in `people`; every person has `len(sourceIds) >= 1` after pruning unknown IDs; every `artifact.linkedPersonIds` and `pdfDossier.linkedPersonIds` references valid people.
 2. **Physical asset existence:** Every `artifact.imageUrl`, `person.portrait`, `place.heroImageUrl`, and `source.archivedCopyUrl` resolves to an existing file under `public/`.
-3. **Source schema allowlist:** Every source has `type in {"primary_archive", "newspaper", "family_archive", "published_genealogy", "monograph"}` and a non-empty `repository`.
+3. **Source schema allowlist:** Every source has `type in {"primary_archive", "newspaper", "family_archive", "oral_testimony", "published_genealogy", "monograph"}` and a non-empty `repository`. Never tag interviews, WhatsApp recollections, or family hearsay as `primary_archive`.
 4. **Zero-Aggregator gate:** `0` aggregator hostnames (`openarch`, `geneanet`) in `sources[].url`, `artifacts[].sourceUrl`, `footnotes[].url`, and `0` aggregator labels in `sources[].repository`.
 5. **Artifact classification:** Every artifact has a non-empty `category` in `VALID_CATEGORIES`.
 6. **Authoritative regression checks:** Pin critical verified lineage corrections (parent links, maiden names, divorce moves from `spouseIds` to `formerSpouseIds`, living status) so future wave merges can never silently regress solved facts.
@@ -149,42 +149,60 @@ Raise `ValueError`/`RuntimeError` (never bare `assert`, which `python -O` strips
 
 ---
 
-## 3. Qualitative Confidence Validation (*Zekerheid*)
+## 3. Validator v3 Permanent Gates — Non-Circular, Edge-Aware Validation (*Zekerheid*)
 
-Raw percentages like `93.4%` imply false statistical precision to family readers. Compute a transparent, deterministic heuristic log-odds score internally (`scripts/probabilistic_validator.py`), then present **four clean qualitative bands** in the UI with an expandable breakdown of exact sources, domains, and chronological checks.
+**Living-era access before ingestion:** Check Dutch civil registers against **100y birth / 75y marriage / 50y death**, then verify the actual annual release and inventory. Test online index gaps monthly by sampling common surnames in open volumes by municipality, act type and month against adjacent years. Log aggregate counts, not identities; silence is not negative evidence. For an own birth act under **art. 1:23b BW**, request a certified *afschrift* from the issuing municipality for parentage, not a limited *uittreksel* without descent. For deceased residents, route CBG requests by death date: *persoonskaart* from 1939 until **1 October 1994**, *persoonslijst* thereafter (including the transition date). Respect access delays; store private documents outside the public kit. See [access procedure and sources](research-strategies.md) §2.3.
 
-### 3.1 Evidence Scoring & Independent-Domain Diminishing Returns
+Raw percentages like `93.4%` imply false statistical precision to family readers, and naive heuristic validators suffer from circular score floors, stacked derivative books, and conflating a person's existence with the proof of their parent link. Compute a transparent, **non-circular, edge-aware** log-odds score (`scripts/probabilistic_validator.py`), then present **four clean qualitative bands** in the UI with an expandable breakdown of independent evidence clusters, edge certainty, and chronological checks.
+
+### 3.1 Non-Circular Evidence Scoring, `oral_testimony` Separation & Derivative Deduplication
+- **Rule 1 — Zero Circular Validation:** **NEVER** use a prior `confidence == "confirmed"` label as a score floor! Scores and qualitative certainty categories must compute strictly from independent verified evidence and chronological checks, never from legacy tags that simply echo earlier optimism.
+- **Rule 2 — Separate `oral_testimony` from `primary_archive`:** Interviews, recorded recollections, and family chat memories are valuable leads but **never** primary civil vital acts. Classify them strictly as `oral_testimony` with a distinct lower weight and an explicit cap below `primary_proven` unless corroborated by independent civil, church, or archival records.
+- **Rule 3 — Deduplicate Correlated Derivative Source Chains (`evidenceCluster`):** A historical book → later published genealogy → wave reading summary → biography all derive from the **same** underlying claim; counting them as 4 independent repositories inflates secondary lore into fake *Zeer hoog* certainty. Group known derivative chains (and multiple extractions of the same underlying archive inventory or URL) into **one `evidenceCluster`** before applying diminishing returns!
+- **Strip all context illustrations before scoring:** Check `evidenceRole: context_illustration` and inspect **both** `repository` and `repo` (even when both exist), title, reference, URL and object metadata. Museum prints, paintings, ship models, maps, topographical plates, street or church views and archival image-bank scenery are context, not proof. Check RCE, KITLV and museum catalogues even when a generic title hides the medium. Keep display assets; remove these IDs from proof links, counts, weights, clusters and corroboration. Review actual vital scans or identified portraits for the specific claims they support.
+- **Secondary-portal classifier:** Normalize case, punctuation, host, subdomains and metadata across the same fields. Demote Wikipedia, Wikidata, Geneanet, CompGen/DES (including casualty-list transcriptions), Oorlogsbronnen, Joods Monument profile pages, published pedigrees such as *Nederland's Patriciaat*, wave dossiers, JSON summaries and research notes even when labelled `primary_archive`. Treat index-only aggregators as finding aids. A separately inspected original scan needs its own citation and provenance; a file suffix, source ID, portal link or copied act title never grants primary status. Quarantine ambiguous records; add fixtures for each portal and each direct-scan exception.
 - **Base prior:** `L_0 = 0.20` (~55% neutral-positive prior).
 - **Source-tier log-odds weights (`_source_weight`):**
 
-| Source Type | Verifiable / Linked Weight | Unlinked / Standard Weight |
-|---|---:|---:|
-| `primary_archive` (BS / DTB / state archive) | `3.10` | `2.40` |
-| `family_archive` (direct family doc / memoir) | `2.60` | `2.10` |
-| `newspaper` (Delpher / KB / regional press) | `2.50` | `1.90` |
-| `published_genealogy` (e.g., *Nederland's Patriciaat*) | `1.75` | `1.25` |
-| `monograph` | `1.70` | `1.20` |
-| Other | `0.80` | `0.80` |
+| Source Type | Verifiable / Linked Weight | Unlinked / Standard Weight | Hard Certainty Cap |
+|---|---:|---:|---|
+| `primary_archive` (BS / DTB / state archive) | `3.10` | `2.40` | None (up to `99`) |
+| `family_archive` (dated family doc / contemporary passport / memoir) | `2.60` | `2.10` | None when dated primary artifact |
+| `newspaper` (Delpher / KB / regional press) | `2.50` | `1.90` | None when corroborated |
+| `published_genealogy` (e.g., *Nederland's Patriciaat*) | `1.75` | `1.25` | Secondary-only cap `<= 84` (*Gemiddeld*) |
+| `monograph` | `1.70` | `1.20` | Secondary-only cap `<= 84` (*Gemiddeld*) |
+| `oral_testimony` (family interview / oral history / chat memory) | `1.35` | `1.00` | Capped below `primary_proven` (`<= 84`) unless independently corroborated by civil/archival acts |
+| Other | `0.80` | `0.80` | Secondary-only cap `<= 84` |
 
-- **Per-domain diminishing returns (`_repo_domain`):** Group sources by independent repository domain (normalized host, `delpher`, or repository slug). Within one domain: `C_d = max(w_d) + min(0.7, 0.25 * (n_d - 1))`. Across domains (sorted descending): `L_sources = C_1 + 0.65 * C_2 + 0.35 * sum(C_3..N)`.
-- **Run scoring AFTER final institutional URL rewriting** so repository grouping reflects true holding institutions rather than a single aggregator host.
-- **Honest caps & floors:**
-  - Secondary-only non-living person (`primary == 0`, `newspaper == 0`, `family == 0`): cap `L_sources <= 1.55` and final score `<= 84` (cannot reach *Hoog* or *Zeer hoog* without primary/contemporary corroboration!).
-  - Living family member with direct family-archive record: floor `L_sources >= 2.75`.
+- **Per-cluster diminishing returns:** Group sources by independent `evidenceCluster` (collapsing derivative books/summaries and shared repository/inventory citations first, after final institutional URL rewriting). Within one derivative cluster: `C_d = max(w_d)`; no copy bonus. Across independent clusters (sorted descending): `L_sources = C_1 + 0.65 * C_2 + 0.35 * sum(C_3..N)`.
+- **Honest caps & floors (strictly evidence-driven, zero `confirmed` floor):**
+  - Secondary-only or `oral_testimony`-only non-living person (`primary == 0`, `newspaper == 0`, `dated_family_doc == 0`): cap `L_sources <= 1.55` and final score `<= 84` (cannot reach *Hoog* or *Zeer hoog* without primary or contemporary corroboration!).
   - Explicit annotation caps: `probable` (`<= 1.75`, final `<= 85`), `unverified_bridge` (`<= 0.85`), `context_unlinked` (`<= 0.40`).
-  - Logistic transform `P = 1 / (1 + exp(-L))`, clamped strictly to **`35..99`** (never `100%` — genuine historical humility). Confirmed persons with `bio_ok` and `>= 2` primary records calibrate to `96–99`; `>= 1` primary record to `93–98`.
+  - Logistic transform `P = 1 / (1 + exp(-L))`, clamped strictly to **`35..99`** (never `100%` — genuine historical humility).
 
-### 3.2 Qualitative *Zekerheid* / *Confidence* Bands
+### 3.2 Separating Person Identity Certainty vs. Parent-Link (Edge) Certainty
+A person can be 100% historically proven as an individual while their **parent-child edge** rests only on a probable inference or oral testimony. Never hide an unproven kinship bridge behind a person's high identity score:
+- Emit **`identityConfidence`** (certainty that the person existed with the cited vital facts) **separately** from **`fatherLinkConfidence`** and **`motherLinkConfidence`** (certainty that the specific parent-child edge is proven by a connecting primary record naming both generations), plus **`certaintyNotesNl`** and **`certaintyNotesEn`** explaining gaps. A missing edge assessment stays unknown, not inherited from identity.
+- An archive-wide generation headline (e.g., *"Up to 15 generations reconstructed, evidence-rated per link"*) must never claim *"16 Verified Generations"* if outer pre-1750 edges are secondary or `probable`.
+
+### 3.3 Qualitative *Zekerheid* / *Confidence* Bands
 
 | Internal Score | `verificationTier` | Dutch Label (*Zekerheid*) | English Label (*Confidence*) | Meaning |
 |---:|---|---|---|---|
-| `95–99` | `primary_proven` | **Zeer hoog** | **Very high** | Direct primary archival records or confirmed family records with zero chronological conflicts |
-| `85–94` | `corroborated` | **Hoog** | **High** | Corroborated across multiple independent sources or contemporary press/family archives |
-| `68–84` | `secondary_probable` | **Gemiddeld** | **Medium** | Published genealogy or secondary citation; primary scan not yet directly verified |
+| `95–99` | `primary_proven` | **Zeer hoog** | **Very high** | Direct independent primary archival records with zero chronological conflicts |
+| `85–94` | `corroborated` | **Hoog** | **High** | Corroborated across multiple independent clusters or contemporary press/dated family archives |
+| `68–84` | `secondary_probable` | **Gemiddeld** | **Medium** | Published genealogy, `oral_testimony`, or secondary citation; primary scan not yet directly verified |
 | `35–67` | `needs_review` | **Laag** | **Low** | Limited source coverage or unresolved date/kinship anomaly |
 
-### 3.3 DAG Acyclicity & Biological-Chronological P0 / P1 / P2 Checks
+### 3.4 DAG Acyclicity & Global and Nested Event Checks
 - **DAG Acyclicity (`dfs_cycle`):** Run 3-color DFS (`WHITE = 0`, `GRAY = 1`, `BLACK = 2`) over `fatherId` and `motherId` **after** all wave merges. A `BLACK` revisited node is legitimate pedigree collapse; a `GRAY` revisited node is an illegal cycle. Break/reject cycles and require `cycles_found == 0` before release.
+- **Chronology:** Inspect **both global `events[]` and nested `person.events[]`**, including inline-only records and conflicting duplicates. Resolve the subject before comparing dates.
+  - Use open bounds for `aft.` / `bef.`, uncertainty intervals for `ca.` and a baptism event for `bap.` (not exact birth). Preserve qualifiers even if a numeric year is present. Flag impossible ordering only for disjoint intervals; review ambiguity.
+  - **Exact-date contradiction gate:** Compare each subject's birth and death fields against corresponding events and each other across both stores. Compare `YYYY-MM-DD` / `YYYY-MM` at common precision: different months conflict; different days conflict only if both days are known. Reject impossible calendar dates and death before birth, including same-year reversals.
+  - **Subject gate:** Reject foreign-person `Death` leaks and parent-attached child `Birth` events even in plausible years. Compare subject IDs and named roles against `personIds` and the nested owner. Keep vital types only on the actual subject; retype a relative's contextual entry as `Other` or remove the wrong link.
+  - Parse historical date qualifiers accurately — `aft.`/`na`, `bef.`/`vóór`, `bap.`/`ged.`, `ca.`, and multi-year register ranges (e.g., `1874–1893`) — so valid ranged records are never flagged falsely while true date errors are caught.
+  - Record `entityScope: posthumous_legacy|company_entity|memorial|estate` only for justified non-personal events. Never exempt a personal vital event, marriage or wrong subject via a scope tag.
+  - Catch **parent-vs-couple marriage role flips** (a parent's name on a child's marriage act misattached as the parent's own post-death marriage) and **pre-birth primary-source pollution** (a primary vital act dated before a person's birth year attached to a younger namesake!).
 - **Biological & Chronological Sanity Rules:**
 
 | Severity | Check | Rule / Threshold | Log-Odds Penalty |
@@ -194,9 +212,10 @@ Raw percentages like `93.4%` imply false statistical precision to family readers
 | **P0** | Born after father's death | `birthYear > father.deathYear + 1` | `-2.5` |
 | **P0** | Mother age extreme | `age_mother < 13` or `> 56` | `-2.2` |
 | **P0** | Born after mother's death | `birthYear > mother.deathYear` | `-2.8` |
-| **P0** | Living person too old | `isLiving == True` and `birthYear < 1918` (use configurable rolling cutoff) | `-1.8` |
+| **P0** | Living person too old | `isLiving == True` and `birthYear < current_year - 110` (rolling cutoff) | `-1.8` |
 | **P0** | Invalid / duplicate place | Duplicate `place.id` or `lat ∉ [-90, 90]` / `lng ∉ [-180, 180]` | `0` (hard error) |
-| **P0** | Post-death marriage event (`post_death_marriage == 0`) | `marriageYear <= deathYear` on every person's timeline (catches A2A parent-vs-child marriage leaks) | `0` (hard error) |
+| **P0** | Post-death personal act / marriage (`post_death_marriage == 0`) | Personal events & marriages in BOTH global `events[]` and `person.events[]` must satisfy `eventYear <= deathYear`; apply scope exceptions only to non-personal context as above | `0` (hard error) |
+| **P0** | Pre-birth primary-source pollution | Flag primary vital acts dated `< birthYear` attached to a younger namesake (unless explicitly tagged parental/ancestral context) | `0` (hard error) |
 | **P1** | Child marriage leaked onto parent (`child_marriage_leak_on_parent == 0`) | Strip parent IDs from children's marriage event `personIds` during compilation (A2A marriage exports include parents as participants) | `0` (build strip + assert) |
 | **P1** | Birth date stored as marriage (`birth_date_as_marriage == 0`) | `birthYear + 14 <= marriageYear` and `marriage.date != birthDate` | `0` (build strip + assert) |
 | **P1** | Implausible lifespan | `deathYear - birthYear > 108` | `-2.2` |
@@ -205,6 +224,34 @@ Raw percentages like `93.4%` imply false statistical precision to family readers
 | **P2** | Large spouse age gap | `abs(birthYear - spouse.birthYear) > 38` (logged once via `pid < spid`; advisory) | `0` |
 
 Require `0` unreviewed P0/P1 anomalies before deployment.
+
+#### Validator v5 (12/12 Permanent Structural Gates)
+Beyond biological chronology and DAG acyclicity, every mature archive validator enforces these permanent non-circular gates (with a synthetic regression suite proving each gate fires on seeded defects and returns `0` false positives):
+1. **Zero `confirmed` score floor** + `oral_testimony` separation + derivative `evidenceCluster` deduplication.
+2. **Person vs. parent-link certainty split** (`identityConfidence` independent of `fatherLinkConfidence`/`motherLinkConfidence`).
+3. **Context illustration & `unproven_namesake` exclusion** from proof scoring (while preserving genuine primary archives like 1832 cadastral OAT/Minuutplans and institutional archive letters).
+4. **Secondary portal reclassification** (Wikipedia, Wikidata, Geneanet, CompGen/DES, Oorlogsbronnen, Joods Monument, Stenen Archief, secondary museum portals cannot be `primary_archive`).
+5. **Newspaper classification** (Delpher, DDB `zeitpunkt.nrw`, regional `courant.nu` must be `newspaper`, except official gazettes like *Staatscourant* royal decrees or physical archival letters/civil acts mentioning a newspaper).
+6. **URL-twin type consistency** (identical normalized institutional URLs across source rows cannot disagree on `source.type`).
+7. **Global + nested event exact-date contradiction gate** (`YYYY-MM-DD` / `YYYY-MM` compared at shared precision; no synthetic `YYYY-01-01` for `ca.` estimates).
+8. **Foreign-person `Death` leak & parent-attached child `Birth` leak detection** (subject-verified against `personIds` and titles).
+9. **Burial-as-Death separation** (`Burial` dates must not silently overwrite unknown `Death` dates).
+10. **Foreign marriage vs. later municipal registration split** (`Marriage` date vs. later Dutch transcription `Document`).
+11. **Story-to-person birth-year mismatch & stale prose date detection** (catching cleared/outdated vital dates lingering in biographies or stories, while exempting ship/firm/will titles and archive-wide namesake birth years).
+12. **Living-status & rolling `110y` privacy boundary check** (`isLiving` consistency with confirmed death dates and rolling age cutoff).
+
+### 3.5 Adversarial Forensic RSI Validation Gate & Mandatory Convergence Ledger
+Automated validators catch structural bugs, but subtle reasoning errors (e.g., over-confident pre-1750 bridges, homonym source pollution, or subtle date discrepancies between memorial and civil sources) require an **Adversarial Forensic RSI Loop** (full workflow in [research-strategies.md](research-strategies.md) §5.3):
+- Draw stratified high-risk slices across 6 strata (pre-1750 bridges, homonym pairs sharing sources, `oral_testimony` chains, global event-vs-lifespan boundaries, `company_entity`/posthumous events, flagship story claims).
+- Dispatch independent cross-vendor auditors (Opus 5.6 high + Astra 6.3 high) with CLI-enforced `--read-only` to **disprove** claims against authorized, redacted primary transcripts. Missing reviews, unresolved disagreements or exhausted samples mean blocked, not converged.
+- Apply **Dual Fixes** (remediate every verified data defect AND add a permanent deterministic validator check).
+- **True Convergence Stop-Rule:** Never stop after a fixed cycle count if the latest fresh sample still uncovers substantive new P0 or P1 defects. Fix them, codify the permanent validator gate, and run the next cycle on a fresh untouched stratum until a fresh stratified sample returns **`0` P0 and `0` substantive P1s**.
+
+Track every cycle in a mandatory **ARSI Convergence Ledger** (`research/arsi-convergence-ledger.md`):
+
+| Cycle | Sample | Models | New P0s | New P1s | Source Reclassifications | Primary Breakthroughs | New Permanent Validator Gates | Convergence Status |
+|---|---|---|---:|---|---:|---:|---|---|
+| N | Size + untouched strata | Opus 5.6 high + Astra 6.3 high | Count | Total / substantive | Count | Count | Rule + regression test | Iterating / blocked / converged |
 
 - **Graph Forensics, Schema Invariants & Necronym-Aware Duplicate-Person CI Gate (`graph_forensics.py`):** Enforce deterministic structural & schema invariants in CI before every release:
   1. `asym == 0` — every parent↔child and spouse↔spouse edge is strictly symmetric.

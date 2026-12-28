@@ -28,7 +28,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { Artifact, Lang, LifeEvent, Person, PortraitProvenance, SourceRecord } from '../types/genealogy';
+import { Artifact, ConfidenceTier, Lang, LifeEvent, Person, PortraitProvenance, SourceRecord } from '../types/genealogy';
 import {
   Box,
   cardName,
@@ -371,6 +371,32 @@ export const VerificationBadge: React.FC<{ person: Person; sources: SourceRecord
   );
 };
 
+export function PersonCertainty({ person }: { person: Person }) {
+  const { t } = useLanguage();
+  const details = person.verificationDetails;
+  const identity = person.identityConfidence ?? details?.identityConfidence;
+  const father = person.fatherId && (person.fatherLinkConfidence ?? details?.fatherLinkConfidence);
+  const mother = person.motherId && (person.motherLinkConfidence ?? details?.motherLinkConfidence);
+  const nl = person.certaintyNotesNl ?? details?.certaintyNotesNl;
+  const en = person.certaintyNotesEn ?? details?.certaintyNotesEn;
+  if (!identity && !father && !mother && !nl && !en) return null;
+
+  const labels: Record<ConfidenceTier, string> = {
+    confirmed: t('Bevestigd', 'Confirmed'),
+    probable: t('Waarschijnlijk', 'Probable'),
+    unverified_bridge: t('Niet bewezen', 'Unverified'),
+    context_unlinked: t('Niet gekoppeld', 'Unlinked'),
+  };
+  return (
+    <div className="w-full space-y-0.5 break-words text-xs leading-relaxed text-[#5C5850]">
+      {identity && <p>{t('Identiteit', 'Identity')}: {labels[identity]}</p>}
+      {father && <p>{t('Vaderband', 'Father link')}: {labels[father]}</p>}
+      {mother && <p>{t('Moederband', 'Mother link')}: {labels[mother]}</p>}
+      {(nl || en) && <p>{t(nl || en || '', en || nl || '')}</p>}
+    </div>
+  );
+}
+
 /** Where the portrait comes from, and whether the identification is verified. */
 export const PortraitProvenanceNote: React.FC<{ provenance: PortraitProvenance; className?: string }> = ({
   provenance,
@@ -423,6 +449,7 @@ export const PortraitProvenanceNote: React.FC<{ provenance: PortraitProvenance; 
 const SOURCE_TYPE: Record<SourceRecord['type'], { nl: string; en: string; cls: string }> = {
   primary_archive: { nl: 'Originele archiefbron', en: 'Primary archive', cls: 'bg-[#E8F1EE] text-[#2E6254]' },
   newspaper: { nl: 'Krantenarchief', en: 'Newspaper archive', cls: 'bg-[#EEF1E8] text-[#455B2D]' },
+  oral_testimony: { nl: 'Mondelinge overlevering', en: 'Oral testimony', cls: 'bg-[#FBF3E4] text-[#8A5A19]' },
   family_archive: { nl: 'Familiearchief', en: 'Family archive', cls: 'bg-[#EAEFF4] text-[#2E526B]' },
   published_genealogy: { nl: 'Gepubliceerde genealogie', en: 'Published genealogy', cls: 'bg-[#F5EFE2] text-[#7D5E2A]' },
   monograph: { nl: 'Historische studie', en: 'Historical study', cls: 'bg-[#F1EEF4] text-[#5B4573]' },
@@ -480,7 +507,7 @@ export const isRecording = (medium: SourceMedium | null) =>
 export const SourceBadge: React.FC<{ source: SourceRecord }> = ({ source }) => {
   const { t } = useLanguage();
   const medium = getSourceMedium(source);
-  const { nl, en, cls } = medium ? SOURCE_MEDIUM[medium] : (SOURCE_TYPE[source.type] ?? SOURCE_TYPE.primary_archive);
+  const { nl, en, cls } = medium && source.type !== 'oral_testimony' ? SOURCE_MEDIUM[medium] : (SOURCE_TYPE[source.type] ?? SOURCE_TYPE.primary_archive);
   const Icon = medium ? SOURCE_MEDIUM[medium].Icon : null;
   // Running time, only when the record states exactly one (a second one may be a scene timestamp).
   const times = isRecording(medium) ? recordText(source.reference).match(/\b(?:\d{1,2}:)?\d{1,2}:\d{2}\b/g) : null;
@@ -2327,6 +2354,7 @@ export const PersonDrawer: React.FC<PersonDrawerProps> = ({
             </div>
             <div className="mt-3 flex flex-wrap items-center gap-1.5">
               <VerificationBadge person={person} sources={linkedSources} />
+              <PersonCertainty person={person} />
             </div>
             {hasPortrait && person.portraitProvenance && (
               <div className="mt-2.5">

@@ -94,3 +94,24 @@ Vision Paleography flags `faint` / `wrong_crop`
 1. **Strict `robots.txt` & access compliance:** Only query public institutional JSON/IIIF endpoints; never bypass WAF, CAPTCHA, or proof-of-work gates.
 2. **Pre-token contact-sheet filter:** Inspect upgraded downloads on a labelled contact sheet (`<= 1200 px`, `<= 6–8` tiles) to discard register covers or wrong frames *before* spending Vision Paleography tokens.
 3. **Forced R2 replacement tracking:** Because `sync_media_to_r2.py` skips unchanged filenames unless hashes differ or forced, record every upgraded file path in `replaced_r2_paths.json` and run a forced R2 re-upload + verification pass so users immediately receive the `2400–5000 px` master scan.
+
+---
+
+## 5. Bulk VLM Transcription & Photo-Description Pipeline (v8.5)
+
+Reserve full 3-model blind consensus (§2) for high-stakes pre-1850 handwritten deeds and disputed lines. For **high-volume routine transcription and photo captioning** (19th/20th-century civil acts, Dutch *gezinskaarten*, Delpher clippings, and archival photographs), use a benchmark-backed cheap-VLM pipeline:
+
+### 5.1 Benchmark-Backed Cheap-Model Routing
+
+| Model | Role & Empirical Verdict | Where to Use / Avoid |
+|---|---|---|
+| **Gemini 4 Hydrogen** | **`9.4 / 10`** across Dutch *gezinskaarten*, 19th-century cursive handwriting, Delpher press, and factual photo captions — **zero hallucination** | **Default bulk VLM** for civil acts, household cards, newspaper clippings, and historical photo descriptions |
+| **Claude Haiku** | Reliable factual photo descriptions; weaker on dense cursive registers | **Photo-only fallback** when Hydrogen quota/capacity is saturated; avoid for cursive registers |
+| **Small / Luna-class models** | Hallucination-prone on cursive script; invents plausible Dutch names/dates | **Unsuitable for historical handwriting** — never route cursive deeds or *gezinskaarten* to Luna or non-vision models |
+
+### 5.2 Output Contract, `[onleesbaar]` Honesty & Mandatory Dual-Index Rebuild
+- **Clean searchable Markdown + enriched proof sheets:** Write structured Markdown transcripts under `raw-archive/transcripts/<batch>/` (YAML metadata header, verbatim text/structured fields, concise bilingual summary) and embed verified transcriptions into the corresponding local HTML proof sheets (`public/sources/*.html`) and gallery/artifact summaries.
+- **Explicit uncertainty (`[onleesbaar]`):** Instruct every bulk VLM prompt to emit `[onleesbaar]` whenever ink, contrast, or script is unclear — **NEVER guess surnames, given names, dates, or house numbers**. Preserve existing verified institutional metadata on low-legibility scans (§3) rather than replacing it with guessed prose.
+- **Mandatory release-wave dual-index rebuild:** New transcripts and photo descriptions remain invisible to the AI Family Archivist until indexed. On **every release wave** that adds or updates Markdown transcripts, *gezinskaarten*, civil proof sheets, or photo captions:
+  1. Rebuild **Cloudflare D1 FTS5** across 100% of deduplicated transcripts (`raw-archive/transcripts/`) and local HTML proof sheets with fail-closed branch scopes (`0` guessed scopes, `0` email/postcode leaks, `0` truncation).
+  2. Rebuild **semantic vector embeddings** (`scripts/build_chat_search_index.py` → matched `public/data/chat-vectors.bin` + `public/data/chat-vectors-meta.json`, verified in `dist/data/`) so hybrid RRF retrieval covers every newly transcribed record.

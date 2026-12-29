@@ -73,6 +73,12 @@ To preserve original handwritten archival scans (not only HTML index transcripts
 4. **Honest manual checklist for CAPTCHA/WAF-gated portals:** Some municipal portals (e.g., MAIS-Flexis viewers behind JS Turnstile/CAPTCHA such as Stadsarchief Rotterdam or Erfgoed Leiden) serve interactive bot challenges. **Never bypass or solve CAPTCHAs programmatically** — disable those hosts cleanly in the automated harvester and emit a structured, grouped `research/blocked-manual-scans-checklist.md` (with exact inventory numbers, record URLs, and person names) so the archive owner can download them manually in a browser if desired.
 5. **Cover-page & wrong-scan quarantine:** Offline paleography passes on harvested scans must inspect thumbnails/full pages and quarantine cover-only or unrelated-register scans in an explicit exclusion set (`SKIP_BAD_SCANS`) so they are never linked as documentary proof.
 
+### 2.4 Multi-Folio Aktenummer & IIIF Page Resolver (Zero Cover-Page Stops)
+Multi-page archival registers and IIIF books routinely place a leather binding, title page, or microfiche range card at `idx=0`. Never stop at frame `0`:
+1. **MAIS / Memorix multi-page registers:** Do **not** blindly save `idx=0`. Estimate the target frame via **proportional-jump** from the cited *aktenummer* (or date) over total register frames, then verify the landed *aktenummer* with Vision OCR / VLM before stepping locally (`±1..5` frames) to the exact deed folio.
+2. **Microfiche range-index sheet filter:** Skip **`< 90 KB`** microfiche range-index / divider sheets (which look like valid JPEGs by magic bytes but contain only a printed range label such as *"Akten 1–200"*).
+3. **DDB & Internet Archive IIIF manifests:** Always parse the cited page number (`p. > 1`) from the reference/METS/metadata and resolve the matching canvas index in the IIIF manifest rather than defaulting to canvas `0` (cover/masthead).
+
 ---
 
 ## 3. Local Archival Preservation (Dual-Link Evidence Model)
@@ -114,14 +120,26 @@ An HTML proof sheet that contains only minimal metadata (when a public scan exis
   - `blocked_by_waf_or_auth` — portal gated by WAF/CAPTCHA/login (logged in the manual download/reading-room checklist, never bypassed);
   - `missing_or_ui_chrome_stub` — **must be `0`** before release.
 
+### 3.3 Visual `scanHighlights` & PDF Page-1 Thumbnail Pipeline (v8.5)
+Multi-deed archival spreads (2–4 civil acts per two-page folio) often place the family's act in the bottom third of a tall image where a default top/center crop hides the relevant entry, while multi-page PDF dossiers show blank placeholders unless pre-rendered:
+- **Hybrid `scanHighlights` generation:**
+  1. Run native Apple Vision ANE OCR (`VNRecognizeTextRequest`) on printed/typed scans (Delpher newspapers, printed registers, books) to locate exact normalized bounding boxes (`x, y, w, h` in `0..1`) for target surnames, dates, and act headers.
+  2. Use VLM highlight boxes on multi-deed or handwritten archival folios where OCR cannot parse 18th/19th-century cursive.
+  3. **Box-area cap (`<= 0.45`):** Reject or tighten any highlight box covering `> 45%` of the scan area (`w * h <= 0.45`) so highlights genuinely focus attention instead of boxing the entire page.
+  4. **Auto-frame around `scanHighlights[0]`:** Render highlighted scans through `<HighlightedScanImage>` (with an explicit user toggle to show/hide highlight frames) so multi-deed folios automatically frame around `scanHighlights[0]` and entries hidden in the bottom third of a spread appear immediately.
+- **PDF Page-1 JPEG Thumbnails (`public/documents/thumbs/`):**
+  1. Render a **non-blank page-1 JPEG thumbnail** for every PDF in `public/documents/` (skipping blank flyleaves to the first ink-bearing page when page 1 is empty), sized **`<= 800 px`** max edge and **EXIF-stripped**, saved under `public/documents/thumbs/<slug>.jpg`.
+  2. **Exact parent-PDF ACL inheritance:** In `emit_worker_data.py` / `asset-scopes.json` (and D1 `archive_asset_scopes`), every thumbnail under `/documents/thumbs/*` MUST inherit the **exact branch ACLs of its parent PDF** — never broadening scope to `core` or `ALL_SCOPES`.
+
 ---
 
 ## 4. Mandatory Media Integrity, Deduplication & Visual QA Gate
 
 Never integrate downloaded archival scans, newspaper clippings, historical engravings, or portraits blindly into `public/artifacts/`. Every batch must pass **all four gates** before compilation:
 
-### Gate 1 — Byte Size, Magic Bytes & Full Decode (`PIL Image.load()`)
-- Reject files `< 15 KB` (or `< 5 KB` only for explicitly tiny verified stamps/thumbnails) and reject oversized raw dumps (`> 4 MiB` before archival resizing).
+### Gate 1 — Byte Size, Magic Bytes, Minimum Resolution & Full Decode (`PIL Image.load()`)
+- Reject files `< 15 KB` (or `< 90 KB` microfiche range-index sheets on multi-folio civil registers; `< 5 KB` only for explicitly tiny verified stamps/icons) and reject oversized raw dumps (`> 4 MiB` before archival resizing).
+- **Minimum scan resolution gate (`max(w, h) >= 800 px`):** Reject tiny archival scan thumbnails where `max(width, height) < 800 px`; route legitimate low-res hits to `lowres_reacquisition_queue.json` (IIIF self-healing) rather than promoting unreadable stamps as archival proof.
 - Verify true binary magic bytes (`\xff\xd8\xff` JPEG, `\x89PNG\r\n\x1a\n` PNG, `RIFF....WEBP` WebP, `%PDF-` PDF) — never trust HTTP `Content-Type` alone.
 - Open every raster image with Pillow and call **`img.load()`** (not just `Image.open()`, which is lazy) to catch truncated JPEGs and corrupt scans that pass header checks.
 
@@ -134,10 +152,11 @@ Never integrate downloaded archival scans, newspaper clippings, historical engra
 - Digital newspaper resolvers (Delpher, regional `courant.nu` archives) frequently return **page 1 (the front-page masthead)** when queried by issue URN instead of article/page URN.
 - Verify that the downloaded scan's page number matches the cited article page and that the target surname/announcement is actually visible on the cropped scan.
 
-### Gate 4 — Labelled Visual QA Contact-Sheet Review (`≤ 1200 px`, `≤ 6–8` tiles)
+### Gate 4 — Labelled Contact-Sheet Review & Stratified Visual Sample Audit (`n >= 64`)
 - Before integrating any new wave of scans, clippings, paintings, or place photos, render **labelled contact sheets** (`≤ 6–8` tiles per sheet, `≤ 1200 px` wide, filename + target person/year printed under each tile).
 - Visually inspect **every single tile** via `read_file`.
-- Exclude same-page content duplicates, front-page mastheads, wrong crops, corrupt/blank scans, placeholders, and **unproven namesakes** in an explicit structured exclusion manifest (`skip_media_basenames` or `{sha256, basename, reason, reviewer, date}` with standardized reasons: `duplicate`, `truncated`, `placeholder`, `wrong_page`, `unproven_namesake`).
+- **Pre-release stratified multimodal visual sample audit (`n >= 64`):** Before every major release, draw a fresh stratified sample (`n >= 64`) across archival repositories and media types (Delpher clippings, municipal civil folios, DDB/IA scans, PDF page-1 thumbs, portraits, and `scanHighlights` overlays) and visually verify readability, right-folio framing, highlight alignment, and zero cover-page/microfiche-index leaks via `read_file`.
+- Exclude same-page content duplicates, front-page mastheads, wrong crops, cover pages, `< 90 KB` microfiche dividers, corrupt/blank scans, placeholders, and **unproven namesakes** in an explicit structured exclusion manifest (`skip_media_basenames` or `{sha256, basename, reason, reviewer, date}` with standardized reasons: `duplicate`, `truncated`, `placeholder`, `wrong_page`, `cover_page`, `unproven_namesake`).
 
 ---
 

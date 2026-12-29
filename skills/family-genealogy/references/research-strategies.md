@@ -2,7 +2,7 @@
 
 A reusable, museum-grade field guide to deep archival discovery, open historical APIs, local paleography, and multi-model wave orchestration. Grounded in empirical evidence from a 66-wave (450+ technique) multi-country genealogy research marathon across Dutch, Frisian, German, Swiss, French, and Scottish lineages.
 
-> **Scope & Privacy.** All examples are anonymized or drawn from pre-1925 public historical record classes. Never query external archives for living individuals, never expose living-person PII (addresses, phone numbers, private remarks, unredacted household cards naming living children) in prompts, logs, or outputs, and never bypass access controls, CAPTCHAs, or proof-of-work gates.
+> **Scope & Privacy.** All examples are anonymized or drawn from pre-1925 public historical record classes. Never query external sources for living individuals outside the owner-commissioned §6.4–§6.5 tracks, never expose living-person PII (addresses, phone numbers, private remarks, unredacted household cards naming living children) in prompts, logs, or outputs, and never bypass access controls, CAPTCHAs, or proof-of-work gates.
 
 ---
 
@@ -181,8 +181,8 @@ Most family archives have been *stored* but never *read in full* — 80–90% of
   - **Online index gap detection:** Monthly, sample several common surnames unrelated to the case in already open registers. Compare aggregate counts month by month for the same municipality and act type with adjacent years and the register inventory. If multiple controls drop out together, log an index gap, inspect public scans or request a reading-room lookup; do not infer a missing act. Store counts only.
   - **Own birth act (art. 1:23b BW):** The subject can personally request a certified *afschrift* from the municipality that drew up the act, with identification. For parentage ask for this copy, not the limited *uittreksel*, which omits descent. A third party must check authority or legitimate interest with the registrar. [Municipal request guidance](https://www.rijksoverheid.nl/themas/familie-zorg-en-gezondheid/trouwen-samenlevingscontract-en-geregistreerd-partnerschap/vraag-en-antwoord/gemeenten/uittreksel-burgerlijke-stand-aanvragen). Never send IDs or private acts to search tools.
   - **Deceased residents only:** Route by date of death, not birth: [CBG NRO](https://cbg.nl/nro-eng/) *persoonskaart* from 1939 through September 1994; digital *persoonslijst* from **1 October 1994**. Check current release delays and redactions. Earlier children can be missing after conversion. Keep extracts private and redact living relatives.
-  - Enforce **strictly zero external archive or web queries on living persons** (treat anyone lacking primary death proof born `< ~110 years` ago as potentially living).
-  - Bridge living-era gaps lawfully without touching living individuals: check **deceased-parent marriage windows (`75y`)**, **historical newspapers** (anniversaries, business notices, deceased relatives' obituaries), **historical address directories (*Adresboeken*)**, and generate documented **official municipal / CBG *Persoonskaart* / *Persoonslijst* request checklists** (legally accessible after death) for relatives to submit directly.
+  - Enforce **zero external archive or web queries on living persons outside the owner-commissioned §6.4 portrait and §6.5 family-notice tracks** (treat anyone lacking primary death proof born `< ~110 years` ago as potentially living).
+  - Bridge living-era gaps through deceased relatives first: check **deceased-parent marriage windows (`75y`)**, **historical newspapers** (anniversaries, business notices, deceased relatives' obituaries), **historical address directories (*Adresboeken*)**, and generate documented **official municipal / CBG *Persoonskaart* / *Persoonslijst* request checklists** (legally accessible after death) for relatives to submit directly.
 - **Reverse address & firm searches:** Search `"street + number"` without the surname, firm variants (`& Zoon`, `Gebr.`, `Wed.`, `v/h`), and stable telephone numbers across *Adresboeken*, *Telefoonboeken*, *Handelsregister* notices, and regional newspapers. Remember directory data was typically compiled the year before publication.
 - **Anniversary & *Burgerlijke Stand* columns:** Compute `marriage_year + 12.5 / 25 / 40 / 50 / 60` and search `±10 days` in regional press for golden-wedding profiles, business jubilees, and municipal *Burgerlijke Stand* notices. Never publish private details of living people named in twentieth-century clippings.
 
@@ -370,7 +370,7 @@ Treat both archival discovery and web-app engineering as a **compounding closed-
 Broad automated research waves compound rapidly early on, then naturally flatten once open digital indexes are exhausted. **Stop broad automated sweeps** on a branch or channel when any of these criteria trigger:
 1. **Consecutive low-yield plateau:** Two consecutive properly paced, control-tested waves on the same API family yield `> 50%` duplicate/already-archived hits or `0` new direct-ancestor breakthroughs.
 2. **Archival horizon reached:** Surviving open civil/church/notarial indexes terminate at the pre-register horizon (typically 17th–18th c.) or cross into non-digitized foreign/private archives.
-3. **Statutory privacy wall:** Remaining branches are restricted or potentially living (§2.3). This stops discovery, not offline validation.
+3. **Statutory privacy wall:** Remaining branches are restricted or potentially living (§2.3). This stops archival discovery, not offline validation or the bounded §6.4–§6.5 tracks.
 
 **Where to pivot once broad waves stop:**
 - **Targeted foreign or reading-room archives:** Prepare concise archival-request dossiers (exact *toegangsnummer*, inventory number, folio) for physical reading rooms or foreign municipal registries.
@@ -411,7 +411,7 @@ Append one row per cycle to the private `research/arsi-convergence-ledger.md`. T
 
 ---
 
-## 6. Per-Person Consistency, Disproved Namesakes, Full-Text Indexing & Living Branches (v8.2)
+## 6. Per-Person Consistency, Disproved Namesakes, Full-Text Indexing, Living Branches & Parentele (v8.6)
 
 ### 6.1 Per-Person Source Exhaustiveness Scorecard (`person_coverage_audit.py`)
 Channel-by-channel research waves naturally concentrate evidence on prominent relatives while leaving hundreds of direct ancestors or collaterals with only a single record. Complement channel sweeps with a deterministic **Per-Person Source Exhaustiveness Scorecard** across six era-adjusted gates for every deceased person:
@@ -436,10 +436,31 @@ Never truncate or sample long PDFs, books, or archival dossiers in the AI archiv
 - Always archive open institutional career/monograph PDFs locally in `public/documents/` with non-blank page-1 JPEG thumbnails in `public/documents/thumbs/` (`<= 800 px`, EXIF-stripped, inheriting exact parent-PDF branch ACLs in `asset-scopes.json`), full extracted/OCR'd Markdown transcripts (`pdftotext` or `tesseract -l nld+eng`), and local links alongside external repository URLs.
 - Give the AI archivist's `read_document_content` tool BOTH contiguous `offset` paging AND an optional in-document `query` parameter so it can jump directly to matching passages inside 200–600 KB volumes without exhausting tool-call budgets.
 
-### 6.4 3-Tier Lawful Living-Branches Strategy (No Automated Social-Media Scraping)
-Mapping living collateral branches (cousins, grandchildren of great-uncles) is genuinely useful for knowing how modern relatives connect — **but automated scraping of Facebook, Instagram, or LinkedIn for living people is strictly prohibited**:
-- **Why:** Automated scraping violates platform terms and anti-bot controls, and publishing unconsented social profiles, photos, employers, or addresses of living individuals in a multi-user family web app breaches GDPR/AVG (the household exemption applies only to strictly private personal use, not shared multi-household web apps).
-- **Lawful 3-Tier Workflow:**
-  1. **Tier A — Historical Bridge (Deceased-Parent Records):** Use lawful historical records of deceased parents/grandparents (CBG family death notices, CBG *Persoonskaarten*/*Persoonslijsten*, existing printed/private family genealogies) as structural leads for branch structure up to recent decades.
-  2. **Tier B — Opt-In Branch Stewards (*Tak-beheerders*):** Invite 1–2 trusted contacts per collateral branch using personal invite links and the built-in contribution inbox to verify their branch, add living descendants with consent, and share family albums.
-  3. **Tier C — Privacy-Shielded Minimal Web Nodes & `["admin-only"]` Open-Web Portrait Pre-Review:** In the shared web app, store only minimal data for living people (name + optional birth year/branch relation); never expose unconsented social-media URLs, scraped photos, employers, or street addresses to family members. Any living-person portrait candidate found via **open public web ONLY** (`>= 2` independent corroboration signals, ZERO login/CAPTCHA/social-wall bypass) MUST be dual-saved (`public/portraits/` + `Portretten/`) and gated **fail-closed `["admin-only"]`** (`privacyReviewStatus: 'pending_owner_avg_review'`) until explicit owner AVG/GDPR sign-off (see [photo-provenance-and-motion-films.md](photo-provenance-and-motion-films.md)). Keep private contact notes strictly local inside the personal OneDrive vault.
+### 6.4 Lawful Living Branches & Full-Cohort Open-Web Portrait Discovery
+**Never scrape Facebook, Instagram, or LinkedIn, and never publish unconsented profiles, employers, or addresses.** The GDPR/AVG household exemption does not cover a shared multi-household web app. Map living branches in three tiers:
+1. **Tier A — Historical bridge:** Deceased parents' and grandparents' records (CBG family notices, *Persoonskaarten*/*Persoonslijsten*, family genealogies) plus modern notices (§6.5).
+2. **Tier B — Opt-in branch stewards (*Tak-beheerders*):** Invite 1–2 trusted contacts per collateral branch to verify it, add living descendants with consent, and share albums.
+3. **Tier C — Minimal web nodes:** Store only name + optional birth year/branch relation. Keep private contact notes in the local vault.
+
+**Full-cohort portrait discovery (only when the archive owner commissions it).** Never stop after sampling 10% of living descendants:
+1. **Build the cohort deterministically:** Select 100% of living adults without a portrait from the compiled JSON. Exclude everyone under 18 on the run date, and everyone whose adulthood is unproven. Honor opt-outs.
+2. **Shard:** Assign `~40–50` people per parallel worker, each ID to exactly one shard, with parent/spouse/sibling/birth/city context. Keep packets out of Git and on a confidential-data model route.
+3. **Search open pages:** Use search engines, image results, and company, team, university, municipal, club, and news pages. Publicly indexed LinkedIn/Facebook/Instagram **snippets** are only hints (profession, city, employer) for locating an open public page. Do not open the profile, take its image, or store the snippet. **Never bypass login walls, CAPTCHAs, or bot gates.**
+4. **Match:** Require `>= 2` independent signals tying the page to this person. A name alone or facial resemblance never counts, and two pages copying one bio count once. Ambiguous namesakes are rejected.
+5. **Close the ledger:** Log every ID as `approved` / `rejected` / `no_match` / `blocked`; the wave is complete only when the outcomes add up to the cohort.
+6. **Gate:** Follow the Tier B2 storage, QA, and `["admin-only"]` rules in [photo-provenance-and-motion-films.md](photo-provenance-and-motion-films.md) Part 1. Employer and city stay in the private QA record, never in the web node.
+
+### 6.5 Modern Obituary & Family-Notice Relationship Mining (`1985–2026`)
+Printed genealogies stop at publication. Public family notices bridge the gap that follows (e.g., `2014–2026`) and often name three generations at once.
+- **Sources:** National newspaper obituary aggregators, regional press, funeral-notice portals, and cemetery registries. Respect portal terms, pacing, and access gates.
+- **Query from known anchors:** Search surname + partner's surname, birth year, and town, starting with people whose vital status is unresolved or whose branch ends at the book's publication date.
+- **Resolve vital status:** Set `isLiving: false` with exact death date/place only when the notice matches `>= 2` known identifiers (birth date, partner, children, residence). No notice found is never proof of life.
+- **Map relationships:** Extract missing partners, children, and grandchildren. Notice order and brackets suggest couples and parentage but do not prove them: log partner-vs-child ambiguity, stepchildren, and nicknames as `hypothesis` until corroborated.
+- **Store minimally:** Cite the notice as `newspaper` or `secondary`, never `primary_archive`. Living people named in it get only the Tier C node. Omit correspondence addresses, condolences, and cause of death, and keep the unredacted notice in the private vault.
+
+### 6.6 Full Parentele ("All-Sons-Downward") Collateral Branch Expansion
+A *kwartierstaat* (ancestors upward) or a single direct line leaves most of the family unmapped. Work downward from every ancestral couple:
+1. **Audit dead ends:** List each couple's recorded children and flag every son or daughter without a documented marriage, descendants, or childless/infant death. Recover missing siblings first (§2.5). "All sons" follows the surname; trace daughters' lines too.
+2. **Shard by branch and era:** `1645–1850` DTB, notarial, and early civil registers; `1850–1950` civil registers, population registers, and Delpher; `1950–2026` notices (§6.5) and the open web (§6.4). Hand unresolved people to the next era's shard.
+3. **Check duplicates against the live JSON:** Before proposing an ID, compare normalized name variants, birth year, parents, and spouse, then repeat the check at merge because parallel shards can find the same person. Cousin marriages link existing IDs.
+4. **Cite every link:** Each parent-child link needs an explicit primary-source citation where records are open. Otherwise label the weaker source and its confidence honestly; disproved namesakes go to `unrelatedLines` (§6.2).

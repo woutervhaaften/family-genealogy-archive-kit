@@ -1,6 +1,6 @@
-# Portrait Provenance Protocol & Motion-Design Documentary Films
+# Portrait Provenance Protocol, Face-Archive Swarm & Motion-Design Documentary Films (v8.3)
 
-This handbook defines two tightly linked craft standards for archival genealogy apps: (1) a **zero-hallucination 4-tier portrait provenance gate** that prevents misidentified faces from ever entering cards, timelines, or films, and (2) a **deterministic 60fps motion-design documentary engine** with multi-voice narration that brings every person and branch to life without shipping gigabytes of stale MP4s.
+This handbook defines three tightly linked craft standards for archival genealogy apps: (1) a **zero-hallucination 4-tier portrait provenance gate** paired with a **multi-source face-portrait harvesting swarm** and **dual-location permanent face preservation** so real verified faces cover every branch without misidentification, (2) a **portraits-first, curated-only video affordance policy** that keeps `▶` play badges selective and uncluttered, and (3) a **deterministic 60fps motion-design documentary engine** with multi-voice narration that brings curated and richly documented lives to life without shipping gigabytes of stale MP4s.
 
 ---
 
@@ -9,9 +9,12 @@ This handbook defines two tightly linked craft standards for archival genealogy 
 Uncaptioned vintage photographs (e.g., loose studio prints or unlabelled scans in a relative's folder) are the #1 source of false-identity errors in family trees. Never attach a face to a person unless its identity is explicitly grounded.
 
 ### Data Model: Separate `source` from `basis`
-Model `PortraitProvenance` with two distinct fields plus a strict status enum:
-- **`source`:** Where the image file came from (archive, publication, album, donor, URL, year).
+Model `PortraitProvenance` with explicit provenance, extraction, QA, and privacy fields plus a strict status enum:
+- **`source`:** Where the image file came from (archive, publication, album, donor, file path/URL, year).
 - **`basis`:** *Why* we know this face depicts this specific person (printed caption, OCR-verified plate legend, signed memoir inscription, corroborated group photo).
+- **`extractionMethod`:** How the clean head-and-shoulders crop was produced (e.g., `album-face-crop`, `pdf-plate-crop`, `group-photo-crop`, `archive-portrait-download`).
+- **`qaSheetRef`:** Labelled visual QA contact-sheet identifier verified via `read_file` prior to integration.
+- **`privacyReviewStatus`:** Required for every living-relative portrait — default to `'pending_owner_avg_review'` until explicit owner AVG/GDPR sign-off.
 - **`status`:** `'verified' | 'inferred'` — missing/unknown provenance must default to `'inferred'`, never `'verified'`. Uncaptioned historical prints are **quarantined in *Archiefstukken* (`person.portrait = null`)** rather than assigned a third status value on `PortraitProvenance`.
 
 ### Evidence Ladder
@@ -30,11 +33,27 @@ Enforce the same provenance predicate (`person.portrait && person.portraitProven
 - Motion-design film portrait pools, `personRef` helpers, title cards, tree-climb nodes, duet splits, and person-film photo walls
 - Import/build scripts (never auto-promote imported portraits to `'verified'` regardless of source confidence)
 
-### Mandatory Visual & OCR Contact-Sheet QA Gate
-Before deploying any batch of portraits:
-1. **Render labelled HTML contact sheets** (`4 cols × 6 rows`, max `1200px` wide) via `browser-render shot` showing every portrait alongside full name, lifespan, provenance status, and filename. Visually inspect **every face** for era plausibility, gender, crop framing, orientation, and duplicate-face leaks.
-2. **Verify book-plate OCR directly:** For digitized books (e.g. KB/Delpher `:ocr` endpoints), fetch and read the live OCR text for every single plate page to guarantee two portraits on a double-portrait spread were never swapped.
-3. **Audit quarantine visibility:** Confirm every quarantined vintage print appears in the Artifact Gallery with its visible uncertainty note and zero link to `person.portrait`.
+### Systematic Multi-Source Face-Portrait Harvesting Swarm Pattern
+To achieve high portrait coverage across all family branches without misattribution or privacy violations, run face harvesting as a **parallel, strictly disjoint swarm** (`Tier A worker` + `Tier B worker` → independent `Verifier` visual QA → `Integrator` dual-location persistence & strict build):
+
+| Swarm Track | Scope & Allowed Sources | Mandatory Guardrails |
+|---|---|---|
+| **Tier A — Owned Local Family Vaults** *(deceased + living)* | Scanned family albums, family monographs/books/PDFs, clearly captioned group photos (individual head-and-shoulders face cropping), and explicitly named local album folders already authorized by the archive owner. | **NEVER guess faces in unlabeled group photos** — queue unlabeled candidates in a dedicated owner-tagging list instead. **NEVER trigger macOS TCC popups on system photo libraries** (e.g., Apple Photos) without explicit authorization. Strip EXIF metadata, never expose raw chat/device filenames, and tag every living-relative crop with `privacyReviewStatus: 'pending_owner_avg_review'`. |
+| **Tier B — Lawful Public Historical Archives** *(STRICTLY DECEASED ONLY)* | National/municipal *beeldbanken*, war/monument registries, Wikimedia Commons, RKD, museum/academic collections, and illustrated historical newspapers. | **ZERO queries on living persons.** Enforce **`>= 2.0s` polite pacing** per host, **zero WAF/CAPTCHA/login bypass**, and **zero social-media scraping** (Facebook/Instagram/LinkedIn). **Anti-relative-avatar DOM selector discipline:** lock extraction strictly to the main-subject portrait element/caption — **never scrape family-card thumbs, linked relative avatars, or gravestones/monuments**. |
+
+### Permanent Dual-Location Face-Archive Preservation Rule
+Every visually approved face portrait MUST be preserved permanently as a **clean, un-circled, EXIF-stripped head-and-shoulders JPEG** (**`>= 160×160 px`**, **`<= 800 px`** max edge; circular clipping belongs in UI CSS only, never baked into the stored file) in **BOTH** locations:
+1. **Web archive:** `public/portraits/<personId>.jpg` (served behind fail-closed asset scopes / private R2).
+2. **Canonical family backup vault:** `Portretten/` in OneDrive / cloud archive (observing the `<= 360`-char decoded SharePoint path limit and deterministic filename mapping so the family permanently keeps every harvested face portrait outside the web app).
+
+Wire `person.portrait` and structured `portraitProvenance` (`source`, `basis`, `extractionMethod`, `qaSheetRef`, plus `privacyReviewStatus: 'pending_owner_avg_review'` for living relatives) into production JSON **only after** passing all 4 QA gates below.
+
+### Mandatory 4-Gate Visual Contact-Sheet QA Gate
+Before wiring any batch of portraits into production JSON:
+1. **Gate 1 — Decode, Dimension & Framing Integrity:** Confirm clean un-circled head-and-shoulders JPEG, full decode via `PIL Image.load()`, dimensions `>= 160×160 px` and `<= 800 px` max edge, upright orientation, and stripped EXIF.
+2. **Gate 2 — Deduplication & Anti-Junk Rejection:** Run MD5/SHA-256 hash dedup against existing and staged portraits; reject gravestones, monument plaques, relative-card thumbnails, blank plates, and duplicate-face leaks across different people.
+3. **Gate 3 — Caption, Live `:ocr` & Privacy Lock:** Verify written/printed caption or anti-relative-avatar DOM provenance; for digitized books (e.g., KB/Delpher `:ocr`), fetch and read live `:ocr` for every plate page so double-portrait spreads are never swapped; confirm quarantined uncaptioned prints stay in *Archiefstukken* with `person.portrait = null` and visible uncertainty notes; confirm `privacyReviewStatus: 'pending_owner_avg_review'` on every living face.
+4. **Gate 4 — Labelled Visual Contact-Sheet Inspection (`read_file`):** Render labelled contact sheets with **max `8` tiles per `<= 1200 px` wide sheet**, printing **`personId | name | source | living flag | WxH`** (plus lifespan & provenance status) under every tile. An independent verifier MUST visually inspect **every tile via `read_file`** for era plausibility, gender, crop framing, sharpness, orientation, and identity match before any portrait is wired into production JSON.
 
 ### Offline Visual Forensics & Portrait Recovery (Zero Network Cost)
 Before launching external portrait hunts, mine what is already archived locally:
@@ -44,12 +63,15 @@ Before launching external portrait hunts, mine what is already archived locally:
 
 ---
 
-## Part 2 — Bridging the Tree to Story Films
+## Part 2 — Portraits-First, Curated-Only Video Affordance Policy
 
-In the default **Vertical Portrait-Card Kwartierstaat**, every person card (`186 × 178–186px`) acts as an effortless launchpad into their motion-design story:
-- **Verified portrait** sits in a `64px` circular frame with a `3px` white ring straddling the branch-tinted top header band (or a warm `Cormorant` monogram when no verified portrait exists).
-- A subtle **Play badge (`▶`)** on the lower-right rim of the portrait ring signals playable storytelling without cluttering the archival aesthetic.
-- On hover (desktop) or selection (mobile/desktop), a floating **`▶ Bekijk verhaal` / `▶ Watch story`** pill anchors cleanly to the card's bottom edge and launches the player immediately.
+Not every person in a family tree needs a video — but having real, verified face portraits across **all branches** (deceased ancestors and living relatives alike) immediately transforms how a family recognizes itself in the archive.
+
+- **Portraits-first across every card:** In the default **Vertical Portrait-Card Kwartierstaat** (`186 × 178–186px`), every verified face sits in a `64px` circular CSS mask (`rounded-full`) with a `3px` white ring straddling the branch-tinted top header band (falling back to a warm `Cormorant` monogram when no verified portrait exists).
+- **Curated-only `▶` video affordances:** Keep video/story play badges (`▶`) and `▶ Bekijk verhaal` / `▶ Watch story` CTAs **strictly selective** across tree cards, fan-chart tooltips, and person drawers via a single shared predicate (e.g., `personMediaAffordance.ts`):
+  - **Show `▶` ONLY when** the person has either (a) a **curated documentary film/script**, or (b) **substantive multi-source biographical depth** (rich narrative plus verified events, sources, and/or archival media that sustain a real documentary arc).
+  - **NEVER render `▶` by default on sparse, stub, or minimal living-person cards.** Sparse cards remain calm and uncluttered while still displaying their verified face portrait.
+- **Qualifying card interaction:** On eligible cards only, place a subtle **Play badge (`▶`)** on the lower-right rim of the portrait ring, and anchor a floating **`▶ Bekijk verhaal` / `▶ Watch story`** pill cleanly to the card's bottom edge on hover (desktop) or selection (mobile/desktop) to launch the player immediately.
 
 ---
 

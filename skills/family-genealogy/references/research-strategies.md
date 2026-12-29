@@ -408,3 +408,38 @@ Append one row per cycle to the private `research/arsi-convergence-ledger.md`. T
 - **Gates 4–6 (Secondary-portal & newspaper classification + URL-twin consistency):** Classify secondary portals before scoring: Wikipedia, Wikidata, Geneanet, CompGen/DES, Oorlogsbronnen, Joods Monument, Stenen Archief, secondary museum/artist portal summaries, published pedigrees, and derivative research notes cannot remain `primary_archive`. Classify Delpher, DDB `zeitpunkt.nrw`, and regional `courant.nu` press clippings as `newspaper` (except official government gazettes such as *Staatscourant* royal decrees or physical archival letters/civil death registers that merely mention a newspaper). Enforce **URL-twin type consistency**: identical normalized institutional URLs across sources must not drift between `primary_archive` and `newspaper`/`secondary`.
 - **Gates 7–9 (Global + nested chronology, exact dates & subject ownership):** Check global `events[]` and nested `person.events[]` independently. Interpret `aft.` / `bef.` as bounds, `ca.` as approximate, and `bap.` as baptism (never exact birth, and never store an estimated year as `YYYY-01-01`). For non-personal acts only, record `entityScope: posthumous_legacy|company_entity|memorial|estate`. Reject contradictory `YYYY-MM-DD` / `YYYY-MM` birth and death dates at shared precision, foreign-person `Death` leaks, parent-attached child `Birth` events, and `Burial` dates stored as `Death` dates.
 - **Gates 10–12 (Foreign marriage registration, prose/story consistency & living-status):** Separate foreign marriages from later Dutch municipal transcription/registration dates (`Marriage` vs. registration `Document`). Catch **story-to-person birth-year mismatches** (while exempting ship/firm/will titles and multi-person namesake years), **bio/event stale date contradictions** (e.g., cleared marriage dates lingering in prose or mixed-language event strings), and **living-person missing-death / stale-living anomalies** (rolling `110y` cutoff + confirmed deceased records). Maintain a synthetic unit-test suite covering all 12 gates so no gate regresses silently.
+
+---
+
+## 6. Per-Person Consistency, Disproved Namesakes, Full-Text Indexing & Living Branches (v8.2)
+
+### 6.1 Per-Person Source Exhaustiveness Scorecard (`person_coverage_audit.py`)
+Channel-by-channel research waves naturally concentrate evidence on prominent relatives while leaving hundreds of direct ancestors or collaterals with only a single record. Complement channel sweeps with a deterministic **Per-Person Source Exhaustiveness Scorecard** across six era-adjusted gates for every deceased person:
+1. **Primary institutional record** (civil act post-1811, DTB/notarial pre-1811, or population register).
+2. **Birth or baptism documentation** (date + holding-institution record).
+3. **Marriage documentation** (whenever `spouseIds` is non-empty).
+4. **Death or burial documentation** (whenever deceased or born before the rolling 110-year cutoff).
+5. **Local preserved copy** (at least one linked source with `archivedCopyUrl`, `pdfUrl`, or `scanImageUrl`, or a linked artifact).
+6. **Biographical & visual depth** (for post-1850 adults: newspaper/career/monograph sources; for 1860–2025 deceased adults: portrait availability audit).
+
+Group scores by **Direct Ancestors (`kwartierstaat`) vs. Collateral Relatives × Era × Branch**, and drive targeted catch-up waves from the highest-ROI under-documented list rather than repeating broad channel sweeps.
+
+### 6.2 Disproved-Namesake / Unrelated-Families Dossier (`unrelatedLines`)
+Whenever primary archives disprove a suspected link to a same-surname individual or branch, **preserve the negative proof** instead of discarding it or mixing it into the family graph:
+- Store disproved namesake branches in a dedicated top-level `unrelatedLines[]` register (branch-scoped, strictly excluded from bloodline trees, kinship paths, and person counts).
+- Record every traced generation, institutional permalink, comparison against the family bloodline, and honest methodological limit (e.g. a possible pre-1700 shared geographical origin).
+- Surface `unrelatedLines` in a calm section of *Kroniek* AND inside the AI archivist's search tools so relatives and future research sessions immediately see why the namesake was excluded and never repeat the investigation.
+
+### 6.3 Zero-Sampling 100% Full-Text D1 FTS Indexing & In-Document Tool Search
+Never truncate or sample long PDFs, books, or archival dossiers in the AI archivist's search database (a 16-chunk or 80-chunk cap silently skips prefaces, *Toelichting* pages, and multi-hundred-kilobyte wartime volumes):
+- Index **100% of every deduplicated transcript** (`max_chunks_per_doc = None`, deduplicating identical file copies by SHA-256) AND **100% of locally archived HTML source documents** (`public/sources/*.html`, strictly mapped to their authorized `tree_scope` via `asset-scopes.json`), always redacting personal emails and phone numbers before chunking.
+- Always archive open institutional career/monograph PDFs locally in `public/documents/` with page-1 cover thumbnails in `public/artifacts/`, full extracted/OCR'd Markdown transcripts (`pdftotext` or `tesseract -l nld+eng`), and local links alongside external repository URLs.
+- Give the AI archivist's `read_document_content` tool BOTH contiguous `offset` paging AND an optional in-document `query` parameter so it can jump directly to matching passages inside 200–600 KB volumes without exhausting tool-call budgets.
+
+### 6.4 3-Tier Lawful Living-Branches Strategy (No Automated Social-Media Scraping)
+Mapping living collateral branches (cousins, grandchildren of great-uncles) is genuinely useful for knowing how modern relatives connect — **but automated scraping of Facebook, Instagram, or LinkedIn for living people is strictly prohibited**:
+- **Why:** Automated scraping violates platform terms and anti-bot controls, and publishing unconsented social profiles, photos, employers, or addresses of living individuals in a multi-user family web app breaches GDPR/AVG (the household exemption applies only to strictly private personal use, not shared multi-household web apps).
+- **Lawful 3-Tier Workflow:**
+  1. **Tier A — Historical Bridge (Deceased-Parent Records):** Use lawful historical records of deceased parents/grandparents (CBG family death notices, CBG *Persoonskaarten*/*Persoonslijsten*, existing printed/private family genealogies) as structural leads for branch structure up to recent decades.
+  2. **Tier B — Opt-In Branch Stewards (*Tak-beheerders*):** Invite 1–2 trusted contacts per collateral branch using personal invite links and the built-in contribution inbox to verify their branch, add living descendants with consent, and share family albums.
+  3. **Tier C — Privacy-Shielded Minimal Web Nodes:** In the shared web app, store only minimal data for living people (name + optional birth year/branch relation); never store unconsented social-media URLs, scraped photos, employers, or street addresses. Keep any private contact notes strictly local inside the personal OneDrive vault.

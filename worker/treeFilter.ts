@@ -40,11 +40,57 @@ export function branchToTreeScope(branch: string | undefined, config?: TreeConfi
   return id && scopes.some((s) => s.id === id) ? id : null;
 }
 
+/** Set `privacyReviewStatus` to this value to keep a portrait, gallery photo or artifact with the admins. */
+export const PENDING_AVG_REVIEW_STATUS = 'pending_owner_avg_review';
+export const ADMIN_ONLY_ASSET_SCOPE = 'admin-only';
+
+function isPending(record: any): boolean {
+  return record?.privacyReviewStatus === PENDING_AVG_REVIEW_STATUS;
+}
+
+/** The mark may sit on the person or on the portrait's provenance. Either one is enough. */
+function hasPendingPortrait(person: any): boolean {
+  return isPending(person) || isPending(person?.portraitProvenance);
+}
+
+/** While a person is pending, gallery photos need their own explicit approval. */
+function isPendingGalleryItem(item: any, person: any): boolean {
+  return isPending(item) || (hasPendingPortrait(person) && item?.privacyReviewStatus !== 'approved');
+}
+
+/** Local files that only admins may open until the owner has reviewed them. */
+export function pendingMediaPaths(archive: { people?: any[]; artifacts?: any[] }): Set<string> {
+  const urls: unknown[] = [];
+  for (const person of archive.people || []) {
+    if (hasPendingPortrait(person)) urls.push(person.portrait);
+    for (const item of Array.isArray(person?.gallery) ? person.gallery : []) {
+      if (isPendingGalleryItem(item, person)) urls.push(item?.url);
+    }
+  }
+  for (const artifact of archive.artifacts || []) {
+    if (isPending(artifact)) urls.push(artifact.imageUrl, artifact.archivedCopyUrl);
+  }
+  const paths = new Set<string>();
+  for (const url of urls) {
+    if (typeof url !== 'string' || !url.startsWith('/')) continue;
+    const path = url.split(/[?#]/, 1)[0]!;
+    paths.add(path);
+    try {
+      // The media route looks up the decoded path first.
+      paths.add(decodeURIComponent(path));
+    } catch {
+      // Not percent-encoded; the literal path is already listed.
+    }
+  }
+  return paths;
+}
+
 export function filterArchiveForTrees(
   archive: any,
   allowedTrees: TreeScope[],
   preferredRootId?: string | null,
   config?: TreeConfig,
+  isAdmin = false,
 ): any {
   const allowed = new Set(normalizeTreeScopes(allowedTrees, config));
   const full = allowed.size > 0 && scopeIds(config).every((id) => allowed.has(id));
@@ -59,6 +105,7 @@ export function filterArchiveForTrees(
 
   // 2. Filter artifacts (at least one linked person allowed, OR category/source matches allowed tree)
   const filteredArtifacts = (archive.artifacts || []).filter((a: any) => {
+    if (!isAdmin && isPending(a)) return false;
     if (a.branch && !branchAllowed(a.branch)) return false;
     const linked: string[] = a.linkedPersonIds || [];
     if (linked.length > 0) {
@@ -131,7 +178,8 @@ export function filterArchiveForTrees(
       })
       .map(sanitizeEvent);
     const gallery = Array.isArray(p.gallery)
-      ? p.gallery.filter((item: any) => !item.branch || branchAllowed(item.branch))
+      ? p.gallery.filter((item: any) =>
+          (!item.branch || branchAllowed(item.branch)) && (isAdmin || !isPendingGalleryItem(item, p)))
       : undefined;
     // A certainty note can name relatives outside a partial viewer's scope.
     const visibleCertainty = (record: any) => ({
@@ -159,6 +207,7 @@ export function filterArchiveForTrees(
       artifactIds,
       sourceIds,
       events,
+      ...(!isAdmin && hasPendingPortrait(p) ? { portrait: undefined, portraitProvenance: undefined } : {}),
     };
   });
 

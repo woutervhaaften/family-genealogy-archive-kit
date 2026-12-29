@@ -3031,9 +3031,12 @@ async function handleRequest(request: Request, env: Env, ctx?: ExecutionContext)
     // A static demo ACL may authorize static assets only. A bound bucket requires D1.
     const scopesMap = await getAssetScopesFromDb(env.DB, undefined, env.MEDIA_BUCKET ? undefined : async () => {
       const response = await env.ASSETS.fetch(new Request(`${url.origin}/data/asset-scopes.json`));
-      return response.ok ? await response.json() as Record<string, unknown> : {};
+      return {
+        scopes: response.ok ? await response.json() as Record<string, unknown> : {},
+        archive: await staticArchive(),
+      };
     });
-    if (!isAssetPathAllowed(scopesMap, pathname, auth.member.allowedTrees)) {
+    if (!isAssetPathAllowed(scopesMap, pathname, auth.member.allowedTrees, auth.member.role)) {
       return jsonResponse({ error: 'Forbidden' }, 403);
     }
     return servePrivateMediaR2First(request, pathname, env.MEDIA_BUCKET, env.ASSETS);

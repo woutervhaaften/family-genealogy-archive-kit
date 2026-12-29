@@ -20,10 +20,13 @@
 
 import demo from '../config/archive-config.example.json';
 import {
+  ADMIN_ONLY_ASSET_SCOPE,
+  PENDING_AVG_REVIEW_STATUS,
   branchToTreeScope,
   scopeIds,
   filterArchiveForTrees,
   normalizeTreeScopes,
+  pendingMediaPaths,
   type TreeScope,
 } from './treeFilter';
 import type { FilteredArchive } from './chatTypes';
@@ -218,7 +221,7 @@ const GENERIC_FALLBACK_CONFIG: ArchiveSiteConfig = {
 //       full-tree ~22 MiB payloads are NEVER pinned in Worker isolate RAM.
 
 // Bump when ACLs or payload semantics change independently of the D1 version.
-const ACL_PAYLOAD_REV = 'r2';
+const ACL_PAYLOAD_REV = 'r3';
 const MAX_SCOPED_CACHE_ENTRIES = 2;
 const MAX_SCOPED_CACHE_BYTES = 4 * 1024 * 1024;
 const MAX_ETAG_CACHE_ENTRIES = 32;
@@ -839,14 +842,16 @@ const CORE_WIRE = {
 } as const;
 
 const BOOT_WIRE = 'boot-v1';
-// 28 projected fields = 56 SQLite json_object() arguments (comfortably under D1's 100-arg limit).
+// 28 fields plus 2 for the review gate = 60 SQLite json_object() arguments (comfortably under D1's 100-arg limit).
 const BOOT_PERSON_FIELDS = [
   'id', 'displayName', 'firstName', 'lastName', 'maidenName', 'nickname', 'gender', 'branch',
   'birthYear', 'deathYear', 'birthDate', 'deathDate', 'birthPlace', 'deathPlace', 'isLiving',
   'fatherId', 'motherId', 'parentIds', 'spouseIds', 'formerSpouseIds', 'childrenIds', 'portrait',
   'confidence', 'verificationScore', 'verificationTier', 'linkedToFamily', 'sourceIds', 'artifactIds',
 ] as const;
-const BOOT_PEOPLE_SQL = `json_object(${BOOT_PERSON_FIELDS.map(key =>
+// The tree filter needs the review status to hold back a pending portrait. Neither field reaches the wire.
+const BOOT_SQL_FIELDS = [...BOOT_PERSON_FIELDS, 'privacyReviewStatus', 'portraitProvenance'] as const;
+const BOOT_PEOPLE_SQL = `json_object(${BOOT_SQL_FIELDS.map(key =>
   `'${key}', data_json -> '$.${key}'`).join(', ')}) AS data_json`;
 
 function compactBoot(
@@ -1085,13 +1090,13 @@ async function staticEtag(json: string, prefix = ''): Promise<string> {
 export async function getScopedArchiveDatasetFromDb(
   db: D1Database,
   allowedTrees: string[],
-  _role: string,
+  role: string,
   preferredRootId?: string | null,
   staticArchive?: StaticArchiveLoader,
 ): Promise<Pick<ScopedArchiveResult, 'dataset' | 'version'>> {
   const config = await getArchiveConfig(db);
   const scopes = normalizeTreeScopes(allowedTrees, config).sort();
-  const dataset = await loadScopedArchive(db, config, scopes, preferredRootId, 'full', staticArchive);
+  const dataset = await loadScopedArchive(db, config, scopes, preferredRootId, 'full', role === 'admin', staticArchive);
   return { dataset, version: config.version };
 }
 
@@ -1132,7 +1137,7 @@ export async function getScopedArchiveFromDb(
     };
   }
 
-  const scoped = await loadScopedArchive(db, config, sortedScopes, preferredRootId, mode, staticArchive);
+  const scoped = await loadScopedArchive(db, config, sortedScopes, preferredRootId, mode, role === 'admin', staticArchive);
   const dataset =
     mode === 'boot'
       ? compactBoot(scoped, lang)
@@ -1158,6 +1163,7 @@ async function loadScopedArchive(
   sortedScopes: TreeScope[],
   preferredRootId: string | null | undefined,
   mode: ArchivePayloadMode,
+  isAdmin: boolean,
   staticArchive?: StaticArchiveLoader,
 ): Promise<ScopedArchiveResult['dataset']> {
   const { version } = fullConfig;
@@ -1202,7 +1208,7 @@ async function loadScopedArchive(
   }
 
   if (version === '0' && staticArchive) {
-    return scopeDataset(await staticArchive(), fullConfig, sortedScopes, preferredRootId);
+    return scopeDataset(await staticArchive(), fullConfig, sortedScopes, isAdmin, preferredRootId);
   }
 
   // Always include 'core' in SQL candidate fetch so shared bridge records are fetched,
@@ -1285,7 +1291,7 @@ async function loadScopedArchive(
     filmAudioManifest,
   };
 
-  const filtered = scopeDataset(assembledCandidate, fullConfig, sortedScopes, preferredRootId);
+  const filtered = scopeDataset(assembledCandidate, fullConfig, sortedScopes, isAdmin, preferredRootId);
   // A full register can include unreferenced sources. Only use its seeded count at full scope.
   const total = (rawMeta.stats as { totalSources?: number } | undefined)?.totalSources;
   if (deferDetails && isFullScope && typeof total === 'number' && total > stubIds.size && filtered.meta?.stats) {
@@ -1298,6 +1304,7 @@ function scopeDataset(
   assembledCandidate: unknown,
   fullConfig: ArchiveSiteConfig,
   sortedScopes: TreeScope[],
+  isAdmin: boolean,
   preferredRootId?: string | null,
 ): ScopedArchiveResult['dataset'] {
   // Defense-in-depth: apply canonical server-side tree filter over SQL-fetched candidates
@@ -1306,6 +1313,7 @@ function scopeDataset(
     sortedScopes,
     preferredRootId,
     fullConfig,
+    isAdmin,
   ) as ScopedArchiveResult['dataset'];
 
   const allowedPeopleIds = new Set<string>(
@@ -1395,7 +1403,7 @@ async function getScopedDetailFromDb(
   const useStatic = version === '0' && !!staticArchive;
   const candidates = useStatic ? await staticArchive() : await readDetailCandidates(db, kind, id, key.sortedScopes);
   if (!candidates) return null;
-  const scoped = filterArchiveForTrees(candidates, key.sortedScopes, null, config) as FilteredArchive;
+  const scoped = filterArchiveForTrees(candidates, key.sortedScopes, null, config, role === 'admin') as FilteredArchive;
   const item: StoryRow & ArtifactRow | undefined = kind === 'story'
     ? scoped.stories.find(story => story.id === id)
     : scoped.artifacts.find(artifact => artifact.id === id);
@@ -1525,7 +1533,7 @@ export async function getScopedArchiveResourceFromDb(
   const full = scopes.size > 0 && config.treeScopes.every((scope) => scopes.has(scope.id));
 
   if (version === '0') {
-    const scoped = scopeDataset(await staticArchive(), config, sortedScopes);
+    const scoped = scopeDataset(await staticArchive(), config, sortedScopes, role === 'admin');
     const person = personId ? scoped.people.find((p) => p.id === personId) : undefined;
     if (personId && !person) return null;
     const ids = person && personSourceIds(person as unknown as ResourceRow);
@@ -1577,11 +1585,13 @@ export async function getScopedArchiveResourceFromDb(
 /**
  * Loads fail-closed asset ACLs from D1 `archive_asset_scopes`, cached per isolate
  * keyed on `archive_version`. Missing paths MUST be treated as forbidden (fail-closed).
+ * Media of records that still await privacy review also gets the `admin-only` marker, read
+ * from the records themselves so the gate does not depend on how the ACL rows were built.
  */
 export async function getAssetScopesFromDb(
   db: D1Database,
   knownVersion?: string,
-  staticScopes?: () => Promise<Record<string, unknown>>,
+  staticFallback?: () => Promise<{ scopes: Record<string, unknown>; archive: unknown }>,
 ): Promise<Map<string, Set<string>>> {
   const version = knownVersion ?? (await getArchiveVersion(db));
   if (cachedAssetScopesMap && cachedAssetScopesVersion === version) {
@@ -1589,15 +1599,21 @@ export async function getAssetScopesFromDb(
   }
 
   const map = new Map<string, Set<string>>();
-  const validScopeSet = new Set(scopeIds(await getArchiveConfig(db, version)));
-  if (version === '0' && staticScopes) {
+  const validScopeSet = new Set([...scopeIds(await getArchiveConfig(db, version)), ADMIN_ONLY_ASSET_SCOPE]);
+  const holdPendingMedia = (archive: Parameters<typeof pendingMediaPaths>[0]) => {
+    for (const path of pendingMediaPaths(archive)) {
+      map.set(path, new Set([...(map.get(path) ?? []), ADMIN_ONLY_ASSET_SCOPE]));
+    }
+  };
+  if (version === '0' && staticFallback) {
     try {
-      const manifest = await staticScopes();
-      for (const [path, values] of Object.entries(manifest)) {
+      const { scopes, archive } = await staticFallback();
+      for (const [path, values] of Object.entries(scopes)) {
         if (!Array.isArray(values)) continue;
         const valid = values.filter((id): id is string => typeof id === 'string' && validScopeSet.has(id));
         if (valid.length) map.set(path, new Set(valid));
       }
+      holdPendingMedia(archive as Parameters<typeof pendingMediaPaths>[0]);
       return map;
     } catch {
       return new Map();
@@ -1624,6 +1640,13 @@ export async function getAssetScopesFromDb(
       }
       if (rows.length < pageSize) break;
     }
+    const [people, artifacts] = await Promise.all((['archive_people', 'archive_artifacts'] as const).map(async (table) => {
+      const res = await db.prepare(`SELECT data_json FROM ${table} WHERE instr(data_json, ?) > 0`)
+        .bind(PENDING_AVG_REVIEW_STATUS).all<{ data_json: string }>();
+      // An unreadable record throws, so its media is denied instead of silently released.
+      return res.results.map((row) => JSON.parse(row.data_json));
+    }));
+    holdPendingMedia({ people, artifacts });
   } catch {
     // Fail-closed: return empty map on read error (caller denies all private assets)
     return new Map<string, Set<string>>();
@@ -1639,11 +1662,13 @@ export async function getAssetScopesFromDb(
 
 /**
  * Helper for fail-closed static asset access check against a `getAssetScopesFromDb` Map.
+ * An `admin-only` path is closed to every other role, whatever trees they may see.
  */
 export function isAssetPathAllowed(
   scopeMap: ReadonlyMap<string, ReadonlySet<string>>,
   pathname: string,
   allowedTrees: string[],
+  role: string,
 ): boolean {
   let decodedPath: string;
   try {
@@ -1653,6 +1678,10 @@ export function isAssetPathAllowed(
   }
   const required = scopeMap.get(decodedPath) ?? scopeMap.get(pathname);
   if (!required || required.size === 0) return false;
+  if (required.has(ADMIN_ONLY_ASSET_SCOPE)) {
+    if (role !== 'admin') return false;
+    if (required.size === 1) return true;
+  }
   for (const tree of allowedTrees) {
     if (required.has(tree)) return true;
   }

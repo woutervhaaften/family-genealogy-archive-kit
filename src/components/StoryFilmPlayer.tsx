@@ -43,9 +43,9 @@ const TRANSITION = 0.75;
 const SILENT_FFT = new Float32Array(FFT_BANDS);
 
 const VOICE: Record<FilmSpeaker, { name: string; nl: string; en: string; color: string }> = {
-  narrator_main: { name: 'Willem', nl: 'Verteller', en: 'Narrator', color: FILM.goldLight },
-  narrator_female: { name: 'Marlies', nl: 'Co-verteller', en: 'Co-narrator', color: '#E3A98F' },
-  historian: { name: 'Tijs', nl: 'Historicus', en: 'Historian', color: '#9CCBBE' },
+  narrator_main: { name: 'Bram', nl: 'Verteller', en: 'Narrator', color: FILM.goldLight },
+  narrator_female: { name: 'Sanne', nl: 'Co-verteller', en: 'Co-narrator', color: '#E3A98F' },
+  historian: { name: 'Daan', nl: 'Historicus', en: 'Historian', color: '#9CCBBE' },
   elder_male: { name: '', nl: 'Citaat', en: 'Quotation', color: '#D9C3A0' },
   witness_female: { name: '', nl: 'Citaat', en: 'Quotation', color: '#EBC4CB' },
 };

@@ -86,14 +86,33 @@ Every external citation in the web app should offer **two links**:
 | Source Type | Local Archival Artifacts | Handling Rules |
 |---|---|---|
 | **A2A civil & church records** | `raw-archive/downloaded-sources-json/<slug>.json`<br>`public/sources/<slug>.html`<br>`public/sources/scans/<slug>-<sha10>.<ext>` | Render a self-contained, script-free HTML evidence sheet (`noindex, nofollow`) showing holding institution, direct URL, event/date/place/act number, structured table of persons/roles/ages/occupations/witnesses, embedded scan preview (if downloaded), raw A2A JSON excerpt, original-bytes SHA-256, and archival timestamp. |
-| **Delpher / KB newspapers** | `public/sources/<slug>.html`<br>`public/artifacts/<slug>.<ext>` (for verified clippings) | Fetch OCR text via `resolver.kb.nl/resolve?urn=<urn>:ocr` (or regional newspaper APIs) and render a clean archival clipping HTML sheet with persistent KB URN and article metadata. |
-| **Museums, monuments, biographies, Wikipedia** | `public/sources/<slug>.html` | Fetch metadata (title, description, clean extracted text blocks) into a clean archival HTML sheet. |
+| **Delpher / KB newspapers** | `public/sources/<slug>.html`<br>`public/sources/scans/delpher/<sourceId>.jpg`<br>`public/artifacts/<slug>.<ext>` (for promoted clippings) | Resolve strictly via official KB `resolver.kb.nl` endpoints (DIDL XML + clean `:ocr` XML + `:image` JP2→ALTO-cropped JPEG clipping; see §3.2) and render a self-contained proof sheet embedding `<img src="/sources/scans/delpher/<sourceId>.jpg">` with lightbox zoom + clean OCR text (**0% Delpher webpage UI chrome**). |
+| **Municipal, national & museum archives** | `public/sources/<slug>.html`<br>`public/sources/scans/municipal/<sourceId>.jpg` | Resolve open IIIF / Memorix / Picturae / De Ree / museum image APIs to download the actual binary scan JPEG alongside clean metadata/transcription; never stop at text-only HTML when a public scan exists (see §3.2). |
 | **Research-wave images & PDFs** | `public/artifacts/<filename>`<br>`public/documents/dossiers/<filename>.pdf` | Copy verified media after passing the deduplication, decode, and visual QA gates (§4). |
 
 - **Slug normalization:** Replace `[^A-Za-z0-9._-]+` with `_`, cap at 140 characters, and keep deterministic 1-to-1 mapping back to `source.id` so scan promotion never silently drops a renamed slug.
 - **Bot / Cloudflare protection:** Never bypass CAPTCHA, Turnstile, or proof-of-work challenges. Detect HTTP error responses **and** HTTP 200 interstitial/challenge pages (e.g., `"Just a moment..."`, `"cf-browser-verification"`) and mark them `archived-with-warning` / `blocked-by-bot-gate` rather than saving error pages as valid evidence. Support `--resume` to retry transient warnings.
 - **Checksums & atomic manifest:** Store **both** `originalSha256` (hash of the raw upstream JSON/image/text bytes, stable across re-renders) and `sheetSha256` (hash of the generated HTML sheet). Checkpoint the manifest (`research/19-original-sources-manifest.json`) atomically via temp-file + rename every 200 records.
 - **D1 & OneDrive wiring:** Emit `archivedCopyUrl` into `public/data/archive.json`, register every `/sources/*` and `/sources/scans/*` path in `public/data/asset-scopes.json`, seed Cloudflare D1 `source_documents` (`migrations/0002_seed_sources.sql`), and mirror every sheet + raw scan into the private OneDrive/SharePoint vault (using identical canonical filenames so D1 `onedrive_rel_path` matches the actual vault path).
+
+### 3.2 Mandatory Binary-Scan + Clean-OCR Archival Gate (No Metadata-Only or UI-Chrome Stubs)
+An HTML proof sheet that contains only minimal metadata (when a public scan exists) or scraped website UI chrome — such as `"Download als plaatje (jpg)"`, `"Download als tekstbestand (txt)"`, cookie banners, or navigation shells — is **NOT** a valid archival copy.
+
+- **Validator & FTS hard failure:** The build/source validator MUST fail if any local proof sheet contains scraped UI-chrome markers or if a Delpher/open-archive citation lacks `archivedCopyUrl`. Full-text search (D1 FTS5) MUST rebuild after replacing stubs so zero UI-chrome noise remains searchable by the AI archivist.
+- **Delpher / KB Official Resolver Recipe (Zero CAPTCHA, Zero Browser Scraping):**
+  Deduplicate all Delpher URNs (`ddd:`, `dpo:`, `dts:`) by issue and page so each DIDL XML and page scan is fetched **once**, using polite bounded concurrency (`4–6` workers with jitter/backoff and temporary cache cleanup):
+  1. **Issue DIDL XML:** `https://resolver.kb.nl/resolve?urn=<issue_urn>` (e.g., `ddd:<issue>:mpeg21`) — maps every article URN (`:aNNNN`) to its exact page (`:pXXX`), `:alto`/`:zoning` coordinates, and `:image`.
+  2. **Clean Article OCR XML:** `https://resolver.kb.nl/resolve?urn=<article_urn>:ocr` (`HTTP 200`, `text/xml`, **0% UI chrome**).
+  3. **Original Newspaper Page Scan (`image/jp2`):** `https://resolver.kb.nl/resolve?urn=<page_urn>:image` (`HTTP 200`, `image/jp2`). Decode natively with Pillow + OpenJPEG (or macOS `sips` fallback), verify `PrintSpace`-to-pixel coordinate scaling on a small pilot contact sheet (`read_file`) before running the full corpus, crop the exact article clipping with generous padding (`<= 1600 px` max width, crisp JPEG quality 85), save permanently to `public/sources/scans/delpher/<sourceId>.jpg`, embed `<img src="/sources/scans/delpher/<sourceId>.jpg">` with click-to-zoom lightbox + full clean KB `:ocr` text inside the local proof sheet, upload to private R2, and back up in OneDrive.
+- **Municipal, National & Museum Archive Binary Scan Recipe:**
+  1. Never stop at HTML index text when a holding institution exposes a digitized scan. Resolve open **IIIF / Memorix / Picturae / De Ree / museum API** image endpoints (`>= 0.5–1.5 s` polite pacing per host, descriptive `User-Agent`).
+  2. Save crisp readable JPEGs (`<= 1800 px` max edge, quality 85) under `public/sources/scans/municipal/<sourceId>.jpg`, embed `<img src="/sources/scans/municipal/<sourceId>.jpg">` with lightbox zoom in the local proof sheet, and visually inspect `<= 8`-tile `<= 1200 px` contact sheets via `read_file` across every harvested archive platform.
+  3. **Zero WAF/CAPTCHA/login bypass:** If a host serves Turnstile/CAPTCHA/403 WAF or requires login/email delivery, stop immediately on that host and record it honestly.
+- **Mandatory Binary Scan Coverage Scorecard:** Every archival sweep MUST emit a per-repository coverage table separating:
+  - `embedded_scan` — verified binary scan JPEG downloaded, embedded in local proof sheet, synced to R2 + OneDrive;
+  - `index_only_no_public_scan` — open institutional record archived locally as a clean HTML proof sheet explicitly noting no public digital scan exists;
+  - `blocked_by_waf_or_auth` — portal gated by WAF/CAPTCHA/login (logged in the manual download/reading-room checklist, never bypassed);
+  - `missing_or_ui_chrome_stub` — **must be `0`** before release.
 
 ---
 

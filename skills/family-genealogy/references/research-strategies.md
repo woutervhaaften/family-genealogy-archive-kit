@@ -411,7 +411,13 @@ Append one row per cycle to the private `research/arsi-convergence-ledger.md`. T
 
 ---
 
-## 6. Per-Person Consistency, Disproved Namesakes, Full-Text Indexing, Living Branches & Parentele (v8.6)
+## 6. Per-Person Consistency, Hop-First Depth, Disproved Namesakes, Full-Text Indexing, Living Branches & Parentele (v8.7)
+
+### 6.0 Mandatory BFS Hop-1 → Hop-5 Priority Law (Depth Before Distant Breadth)
+Unbounded breadth waves routinely add hundreds of Hop 8–16 distant collaterals with empty biographies (`< 20 chars`) and unarchived URLs while close relatives at Hop 3–5 around the root person still lack portraits, complete biographies, or primary obituary scans. Before launching any Hop 6+ expansion wave:
+1. Compute the exact undirected **BFS hop distance** from the root person (`fatherId`, `motherId`, `childrenIds`, `spouseIds`).
+2. Emit a per-hop scorecard (`Hop 0 → Hop 5`) tracking `total`, `portraits_present`, `empty_bios (< 20 chars)`, `thin_bios (20–79 chars)`, and `sources_missing_local_copy`.
+3. Enforce **depth before distant breadth**: close `Hop 0 → Hop 3` gaps first, then `Hop 4 → Hop 5`, and enforce `hop_0_5_empty_bios == 0` in `probabilistic_validator.py --strict` (Validator v6).
 
 ### 6.1 Per-Person Source Exhaustiveness Scorecard (`person_coverage_audit.py`)
 Channel-by-channel research waves naturally concentrate evidence on prominent relatives while leaving hundreds of direct ancestors or collaterals with only a single record. Complement channel sweeps with a deterministic **Per-Person Source Exhaustiveness Scorecard** across six era-adjusted gates for every deceased person:
@@ -442,13 +448,16 @@ Never truncate or sample long PDFs, books, or archival dossiers in the AI archiv
 2. **Tier B — Opt-in branch stewards (*Tak-beheerders*):** Invite 1–2 trusted contacts per collateral branch to verify it, add living descendants with consent, and share albums.
 3. **Tier C — Minimal web nodes:** Store only name + optional birth year/branch relation. Keep private contact notes in the local vault.
 
-**Full-cohort portrait discovery (only when the archive owner commissions it).** Never stop after sampling 10% of living descendants:
-1. **Build the cohort deterministically:** Select 100% of living adults without a portrait from the compiled JSON. Exclude everyone under 18 on the run date, and everyone whose adulthood is unproven. Honor opt-outs.
-2. **Shard:** Assign `~40–50` people per parallel worker, each ID to exactly one shard, with parent/spouse/sibling/birth/city context. Keep packets out of Git and on a confidential-data model route.
-3. **Search open pages:** Use search engines, image results, and company, team, university, municipal, club, and news pages. Publicly indexed LinkedIn/Facebook/Instagram **snippets** are only hints (profession, city, employer) for locating an open public page. Do not open the profile, take its image, or store the snippet. **Never bypass login walls, CAPTCHAs, or bot gates.**
-4. **Match:** Require `>= 2` independent signals tying the page to this person. A name alone or facial resemblance never counts, and two pages copying one bio count once. Ambiguous namesakes are rejected.
-5. **Close the ledger:** Log every ID as `approved` / `rejected` / `no_match` / `blocked`; the wave is complete only when the outcomes add up to the cohort.
-6. **Gate:** Follow the Tier B2 storage, QA, and `["admin-only"]` rules in [photo-provenance-and-motion-films.md](photo-provenance-and-motion-films.md) Part 1. Employer and city stay in the private QA record, never in the web node.
+**Two-Layer Living Portrait Discovery (only when the archive owner commissions it).** Never stop after sampling 10% of living descendants, and always prioritize **`Hop 0 → Hop 3`, then `Hop 4 → Hop 5`, before `Hop 6+`**:
+1. **Build the cohort deterministically (with Private-Owner vs. Public-Kit Scope Split):**
+   - *Public / default starter-kit posture:* select 100% of living **adults** (`>= 18y`) without a portrait; exclude minors and unproven adulthood; honor opt-outs.
+   - *Owner-curated private invite-only family archive:* when the owner explicitly authorizes full family coverage including younger relatives (`--include-minors` / `owner_authorized_private_archive: true`), include all ages in the private queue while keeping every file strictly behind fail-closed auth (`["admin-only"]` or owner-approved branch scope) — NEVER in public repos, starter kits, or unauthenticated assets.
+2. **Shard by BFS hop then branch:** Assign each eligible key once per track. Keep the identity map and private disambiguation context locally restricted, never in search queries, shared logs or Git. Use only a confidential-data route (`business`) for private data; use strictly sanitized public-web sandboxes for open-search runs.
+3. **Layer 1 — Automated Open-Web & Search-Engine Discovery:** Query open search engines (Google/Bing/DDG, `site:instagram.com`, `site:tiktok.com`, `site:facebook.com`, `site:linkedin.com`, Google Images) and open public pages (company, team, university, school, sports club, municipal, and news pages). Publicly indexed social-platform URLs/snippets are discovery leads pointing to open public pages or owner verification — **NEVER automate logins, scrape behind auth walls, or bypass CAPTCHAs/WAFs.**
+4. **Layer 2 — Owner-Assisted Markdown Checklist + Local Drop-Folder Importer:** Because Facebook, Instagram, TikTok, and Google Photos reveal the richest family photos only inside the owner's own signed-in browser, generate a **Hop-sorted Markdown checklist** (`Hop 3 → Hop 4 → Hop 5 → Hop 6+`) with 1-click search links per missing relative for Google Images, Instagram, Facebook, TikTok, LinkedIn, and Google Photos. Pair it with a deterministic local drop-folder importer (`scripts/import_owner_portraits.py` reading `~/Downloads/stamboom-portretten/<personId>.<ext>`) that crops head-and-shoulders, strips EXIF, renders `<= 8`-tile QA contact sheets, dual-saves (`public/portraits/` + `Portretten/`), and wires `owner-browser-drop` provenance.
+5. **Match:** Require `>= 2` independent signals tying any Layer-1 page to the person. A name alone or facial resemblance never counts, and two pages copying one bio count once. Ambiguous namesakes are rejected.
+6. **Reconcile the ledger:** Follow [living coverage](living-coverage.md) separately for portraits and sourced biographies. Check the unique IDs against the current roster after every expansion. Record blocked and deferred cases as outstanding. Treat approval, import and visibility as separate checks; matching totals alone never close a wave.
+7. **Gate:** Follow the Tier B2 storage, QA, and `["admin-only"]` rules in [photo-provenance-and-motion-films.md](photo-provenance-and-motion-films.md) Part 1. Employer and city stay in the private QA record, never in the web node.
 
 ### 6.5 Modern Obituary & Family-Notice Relationship Mining (`1985–2026`)
 Printed genealogies stop at publication. Public family notices bridge the gap that follows (e.g., `2014–2026`) and often name three generations at once.

@@ -230,7 +230,7 @@ A person can be 100% historically proven as an individual while their **parent-c
 
 Require `0` unreviewed P0/P1 anomalies before deployment.
 
-#### Validator v5 (12/12 Permanent Structural Gates)
+#### Validator v6 (12/12 Non-Circular Epistemic Gates + 4 Post-Ingest & Depth Release Ratchets)
 Beyond biological chronology and DAG acyclicity, every mature archive validator enforces these permanent non-circular gates (with a synthetic regression suite proving each gate fires on seeded defects and returns `0` false positives):
 1. **Zero `confirmed` score floor** + `oral_testimony` separation + derivative `evidenceCluster` deduplication.
 2. **Person vs. parent-link certainty split** (`identityConfidence` independent of `fatherLinkConfidence`/`motherLinkConfidence`).
@@ -244,6 +244,10 @@ Beyond biological chronology and DAG acyclicity, every mature archive validator 
 10. **Foreign marriage vs. later municipal registration split** (`Marriage` date vs. later Dutch transcription `Document`).
 11. **Story-to-person birth-year mismatch & stale prose date detection** (catching cleared/outdated vital dates lingering in biographies or stories, while exempting ship/firm/will titles and archive-wide namesake birth years).
 12. **Living-status & rolling `110y` privacy boundary check** (`isLiving` consistency with confirmed death dates and rolling age cutoff).
+13. **Zero unarchived Mensenlinq obituaries (`mensenlinq_unarchived == 0`):** Every specific Mensenlinq family-notice URL must have a verified local `scanImageUrl` AND `archivedCopyUrl` on disk.
+14. **Zero uncaptured Delpher article scans (`delpher_article_missing_scan == 0`):** Every KB/Delpher `:mpeg21:a` article citation must have a verified local binary scan (`scanImageUrl`) AND clean `:ocr` proof sheet (`archivedCopyUrl`).
+15. **BFS Hop 0–5 Biography Completeness (`hop_0_5_empty_bios == 0`):** Zero people within 5 hops of the root person may have an empty biography (`< 20 chars`); archive-wide `empty_bios` and `missing_archived_copy` enforce strict non-regression ratchets so new waves can never reintroduce unarchived URLs or empty-bio stubs.
+16. **Physical `archivedCopyUrl` & `scanImageUrl` Integrity:** Every populated `archivedCopyUrl` and `scanImageUrl` must resolve to an existing non-empty file under `public/`, with `0` UI-chrome stubs.
 
 ### 3.5 Adversarial Forensic RSI Validation Gate & Mandatory Convergence Ledger
 Automated validators catch structural bugs, but subtle reasoning errors (e.g., over-confident pre-1750 bridges, homonym source pollution, or subtle date discrepancies between memorial and civil sources) require an **Adversarial Forensic RSI Loop** (full workflow in [research-strategies.md](research-strategies.md) §5.3):
